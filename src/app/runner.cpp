@@ -24,9 +24,11 @@ QString CellRecord::notes() const {
 Runner::Runner(std::shared_ptr<Instrument> inst, const Sequence &seq, const CellRecord &cell, const QString &folder, QObject *parent)
     : QObject(parent), inst_(std::move(inst)), seq_(seq), cell_(cell), folder_(folder) {
     qRegisterMetaType<echem::Point>("echem::Point");
+    seq_.steps.detach();   // the run's own copy: later edits in Set up never reach it
 }
 
 Runner::~Runner() {
+    disconnect(this, nullptr, nullptr, nullptr);   // nothing more reaches the window from a run being deleted
     stop();
     if (thread_) thread_->wait();
 }
@@ -142,9 +144,16 @@ bool Runner::runStep(int k, Step s, const QString &file, const QString &title, Q
     saved.start();
     QString err;
     s.areaCm2 = cell_.areaCm2;
+    // no file for a step stopped before its first point; a step cut short by Stop is marked as aborted in its file
     auto save = [&] {
+        if (pts->isEmpty()) return true;
         QString e;
-        if (!writeDta(path, s, *pts, cell_.name + QStringLiteral(" · ") + title, ocp_, cell_.notes(), inst_->name(), &e)) log(e);
+        if (writeDta(path, s, *pts, cell_.name + QStringLiteral(" · ") + title, ocp_, cell_.notes(), inst_->name(), &e,
+                     stopAll_ && !pts->isEmpty()))
+            return true;
+        log(e);
+        if (error_.isEmpty()) error_ = e;
+        return false;
     };
     const bool ok = inst_->run(
         s, ocp_,
@@ -159,11 +168,16 @@ bool Runner::runStep(int k, Step s, const QString &file, const QString &title, Q
             }
         },
         halt_, &err);
-    save();
-    if (!files_.contains(file)) files_ << file;
+    const bool saved_ok = save();
+    if (!pts->isEmpty() && saved_ok && !files_.contains(file)) files_ << file;
     emit stepDone(k, path);
+    if (!saved_ok) {   // the data cannot be kept: no point measuring on
+        stopAll_ = true;
+        return false;
+    }
     if (!ok && !err.isEmpty()) {
         log(QStringLiteral("%1: %2").arg(title, err));
+        if (error_.isEmpty()) error_ = QStringLiteral("%1: %2").arg(title, err);
         stopAll_ = true;
         return false;
     }
@@ -178,13 +192,21 @@ void Runner::work() {
         Step probe;
         probe.kind = Technique::Ocp;
         probe.duration = 0;
-        std::atomic_bool no{false};
-        inst_->run(probe, 0, [this](const Point &p) { ocp_ = p.v; }, no, &error);
+        ocp_ = kNaN;
+        if (!inst_->run(probe, 0, [this](const Point &p) { ocp_ = p.v; }, stopAll_, &error) || !std::isfinite(ocp_)) {
+            // nothing is applied without a known open circuit (every "vs OCP" potential depends on it)
+            if (error.isEmpty()) error = QStringLiteral("The open circuit could not be read: nothing was applied to the cell.");
+            log(error);
+            writeRecord(QStringLiteral("stopped"));
+            emit finished(false, error);
+            return;
+        }
     }
     log(QStringLiteral("Open circuit %1 mV").arg(ocp_ * 1e3, 0, 'f', 2));
     for (int k = 0; k < seq_.steps.size() && !stopAll_; ++k) {
         const SequenceStep &q = seq_.steps[k];
         halt_ = false;
+        if (stopAll_) break;   // a Stop between the check above and the reset: not lost
         QVector<Point> pts;
         const QString file = stepFileName(k, q);
         if (q.step.kind == Technique::Current && q.stableIfPct > 0) {
@@ -219,19 +241,21 @@ void Runner::work() {
                 if (r == rounds) log(QStringLiteral("Not yet steady after %1 rounds: going on; the analysis will show it.").arg(rounds));
                 last = rl;
             }
-            if (q.analysed) analysed_ << QDir(folder_).filePath(file);
-            continue;
+            continue;   // the conditioning's files are rounds, not one analysed file
         }
         if (q.step.kind == Technique::Hold && q.eisEveryS > 0 && q.eisEveryS < q.step.duration) {
             // the hold in parts, with a spectrum at the same potential between them; the hold's file runs on
             Step part = q.step;
             int n = 0;
             QVector<double> estimates;
-            for (double t0 = 0; t0 < q.step.duration && !halt_ && !stopAll_; t0 += q.eisEveryS) {
+            // the cell stays polarised during each spectrum (taken at the hold's potential): its time counts, so the
+            // hold's file and the spectra share one clock
+            for (double t0 = 0; t0 < q.step.duration && !halt_ && !stopAll_;) {
                 part.t0 = t0;
                 part.duration = std::min(q.eisEveryS, q.step.duration - t0);
                 if (!runStep(k, part, file, q.step.name, &pts)) break;
-                if (halt_ || t0 + q.eisEveryS >= q.step.duration) break;
+                t0 += part.duration;
+                if (halt_ || t0 >= q.step.duration) break;
                 // the spectrum: as the sequence's first spectrum, at the hold's potential
                 Step e;
                 e.kind = Technique::Eis;
@@ -241,15 +265,17 @@ void Runner::work() {
                         break;
                     }
                 e.vdc = q.step.value;
-                e.t0 = t0 + q.eisEveryS;   // how long the cell had been polarised (written to the file)
+                e.t0 = t0;   // how long the cell had been polarised (written to the file)
                 e.vsOcp = q.step.vsOcp;
                 ++n;
                 e.name = QStringLiteral("%1 spectrum %2").arg(q.step.name).arg(n);
                 QVector<Point> spts;
-                const QString title = QStringLiteral("Spectrum during (%1)").arg(duration(t0 + q.eisEveryS));
+                const QString title = QStringLiteral("Spectrum during (%1)").arg(duration(t0));
                 const QString sfile = QStringLiteral("%1 %2 spectrum %3.DTA").arg(k + 1, 2, 10, QChar('0')).arg(q.step.name).arg(n);
                 if (!runStep(k, e, sfile, title, &spts)) break;
+                if (spts.isEmpty() || halt_ || stopAll_) break;
                 during_ << QDir(folder_).filePath(sfile);
+                t0 += spts.last().t;   // the spectrum's own length
                 emit stepStarted(k, q.step.name);
                 // t₊ estimated now (Bruce–Vincent with the spectrum before and this one); the analysis does it properly
                 double rh = kNaN, rl = kNaN;
@@ -259,8 +285,8 @@ void Runner::work() {
                     const double iss = std::abs(lastMinuteCurrent(pts));
                     const double tp = iss * (dv - i0 * ri0) / (i0 * (dv - iss * ri));
                     if (std::isfinite(tp) && tp > 0 && tp < 1) {
-                        log(QStringLiteral("t₊ ≈ %1 after %2").arg(tp, 0, 'f', 3).arg(duration(t0 + q.eisEveryS)));
-                        if (!estimates.isEmpty() && std::abs(tp - estimates.last()) < 0.01 && t0 + q.eisEveryS >= 2 * 3600) {
+                        log(QStringLiteral("t₊ ≈ %1 after %2").arg(tp, 0, 'f', 3).arg(duration(e.t0)));
+                        if (!estimates.isEmpty() && std::abs(tp - estimates.last()) < 0.01 && e.t0 >= 2 * 3600) {
                             log(QStringLiteral("t₊ steady: the polarisation ends here."));
                             estimates << tp;
                             break;
@@ -277,10 +303,10 @@ void Runner::work() {
             double rh = kNaN, rl = kNaN;
             if (ends(pts, &rh, &rl)) before_ = {rh, rl};
         }
-        if (q.analysed) analysed_ << QDir(folder_).filePath(file);
+        if (q.analysed && files_.contains(file)) analysed_ << QDir(folder_).filePath(file);
     }
     analysed_ << during_;   // after the analysed steps' files: the spectra taken during a polarisation
     const bool completed = !stopAll_;
     writeRecord(completed ? QStringLiteral("finished") : QStringLiteral("stopped"));
-    emit finished(completed, error);
+    emit finished(completed, error.isEmpty() ? error_ : error);
 }

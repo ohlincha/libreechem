@@ -19,6 +19,7 @@
 #include <QFileDialog>
 #include <QDialog>
 #include <QDialogButtonBox>
+#include <QCloseEvent>
 #include <QFileInfo>
 #include <QHeaderView>
 #include <QPageLayout>
@@ -338,8 +339,11 @@ void MainWindow::startRun() {
     if (inst_->simulated()) inst_ = std::make_shared<echem::SimInstrument>(seq.simCell, speed_);
     QString cellDir = cell.name;
     cellDir.replace(QRegularExpression(QStringLiteral("[/\\\\:*?\"<>|]")), QStringLiteral("-"));
-    const QString folder = QDir(dataRoot()).filePath(QStringLiteral("cells/%1/%2 %3")
-                                                         .arg(cellDir, QDateTime::currentDateTime().toString(QStringLiteral("yyyy-MM-dd HHmm")), seq.name));
+    // a folder of its own for every run, never one used before
+    const QString base = QDir(dataRoot()).filePath(QStringLiteral("cells/%1/%2 %3")
+                                                       .arg(cellDir, QDateTime::currentDateTime().toString(QStringLiteral("yyyy-MM-dd HHmmss")), seq.name));
+    QString folder = base;
+    for (int n = 2; QFileInfo::exists(folder); ++n) folder = QStringLiteral("%1 (%2)").arg(base).arg(n);
     delete runner_;
     runner_ = new Runner(inst_, seq, cell, folder, this);
     measure_->begin(seq, cell, inst_->name(), inst_->simulated() ? speed_ : 1);
@@ -351,15 +355,33 @@ void MainWindow::startRun() {
 }
 
 void MainWindow::runFinished(bool completed, const QString &error) {
+    if (sender() != runner_ || !runner_) return;   // a run already replaced
+    runner_->wait();   // the worker has returned: the run's files and lists are final
     measure_->end(completed, error);
-    const echem::Sequence seq = setup_->sequence();
+    // the run's own method and cell (Set up may have changed since Start); a stopped run's files are still opened, and
+    // their checks say they are incomplete
+    const echem::Sequence &seq = runner_->sequence();
     if (seq.page >= 0 && seq.page < pages_.size() && !runner_->analysedFiles().isEmpty()) {
-        pages_[seq.page]->setSample(setup_->cell().name);
+        pages_[seq.page]->setSample(runner_->cell().name);
         openFiles(seq.page, runner_->analysedFiles());
-        if (Page *p = pages_[seq.page]; p && !runner_->analysedFiles().isEmpty()) Q_UNUSED(p);
     }
     if (resultsWhenDone_) showView(2);
-    QTimer::singleShot(0, this, [this] { updateHeader(); });
+    updateHeader();
+}
+
+void MainWindow::closeEvent(QCloseEvent *e) {
+    if (runner_ && runner_->running()) {
+        if (!qEnvironmentVariableIsSet("LIBREECHEM_SHOT") &&   // screenshots quit on their own
+            QMessageBox::question(this, QStringLiteral("Measurement running"),
+                                  QStringLiteral("A measurement is running. Stop it and quit? The data so far are kept."),
+                                  QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes) {
+            e->ignore();
+            return;
+        }
+        runner_->stop();
+        runner_->wait();
+    }
+    e->accept();
 }
 
 Page *MainWindow::page() const { return pages_.value(stack_->currentIndex()); }
@@ -461,7 +483,7 @@ void MainWindow::refresh() {
         if (stops)
             html += QStringLiteral("<p style='margin:0 0 8px 0;font-size:15px'><b style='color:%1'>Not usable.</b> "
                                    "Each point in red says what to change before measuring again.</p>").arg(th.bad.name());
-        else if (warns)
+        else if (warns && r.reportable())
             html += QStringLiteral("<p style='margin:0 0 8px 0;font-size:15px'><b style='color:%1'>Usable, with care.</b> "
                                    "Report the warnings with the value.</p>").arg(th.warn.name());
         else if (r.reportable())

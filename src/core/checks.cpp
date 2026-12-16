@@ -48,6 +48,7 @@ QString pct(double f) { return QStringLiteral("%1 %").arg(f * 100, 0, 'f', f < 0
 Findings checkSpectrum(const EisData &e, const KkResult &kk) {
     Findings out;
     for (const QString &a : e.meta.assumptions) out << make(Finding::Note, a);
+    if (e.meta.aborted) out << make(Finding::Stop, QStringLiteral("This measurement was stopped before its end: the data are incomplete. Measure again."));
     const Spectrum &s = e.s;
     const int n = int(s.freq.size());
     if (n == 0) {
@@ -292,6 +293,7 @@ Findings checkFit(const Circuit &c, const FitResult &r) {
 Findings checkCurve(const Curve &c) {
     Findings out;
     for (const QString &a : c.meta.assumptions) out << make(Finding::Note, a);
+    if (c.meta.aborted) out << make(Finding::Stop, QStringLiteral("This measurement was stopped before its end: the data are incomplete. Measure again."));
     const int n = int(c.i.size());
     if (n == 0) {
         out << make(Finding::Stop, QStringLiteral("The file holds no points."));

@@ -326,7 +326,11 @@ void SetupView::rebuildSteps() {
 void SetupView::rebuildSettings() {
     const int k = current();
     delete settings_->layout();
-    for (QWidget *w : settings_->findChildren<QWidget *>(QString(), Qt::FindDirectChildrenOnly)) w->deleteLater();
+    for (QWidget *w : settings_->findChildren<QWidget *>(QString(), Qt::FindDirectChildrenOnly)) {
+        w->blockSignals(true);   // an old field's last edit (focus leaving it) must not write into the new step
+        w->hide();
+        w->deleteLater();
+    }
     up_->setEnabled(k > 0);
     down_->setEnabled(k >= 0 && k + 1 < seq_.steps.size());
     if (k < 0 || k >= seq_.steps.size()) {
@@ -351,15 +355,18 @@ void SetupView::rebuildSettings() {
         seqInfo_->setText(QStringLiteral("%1 %2 · %3 steps").arg(timeWord(seq_), duration(seq_.expectedSeconds())).arg(seq_.steps.size()));
         updateChecks();
     };
-    auto num = [&](const QString &label, double v, double lo, double hi, int dec, const QString &suffix, std::function<void(double)> set) {
+    // each field writes through the step's index, looked up when it changes (never a pointer kept into the sequence)
+    auto num = [&](const QString &label, double v, double lo, double hi, int dec, const QString &suffix,
+                   std::function<void(SequenceStep &, double)> set) {
         auto *b = new QDoubleSpinBox(settings_);
         b->setRange(lo, hi);
         b->setDecimals(dec);
         b->setSuffix(suffix);
         b->setValue(v);
         b->setKeyboardTracking(false);
-        connect(b, &QDoubleSpinBox::valueChanged, this, [set, changed](double x) {
-            set(x);
+        connect(b, &QDoubleSpinBox::valueChanged, this, [this, k, set, changed](double x) {
+            if (k >= seq_.steps.size()) return;
+            set(seq_.steps[k], x);
             changed();
         });
         form_->addRow(label, b);
@@ -375,69 +382,70 @@ void SetupView::rebuildSettings() {
         });
         form_->addRow(QString(), c);
     };
-    Step *s = &q.step;
+    const Step *s = &q.step;   // for reading the current values only
     switch (s->kind) {
     case Technique::Ocp:
-        num(QStringLiteral("At most"), s->duration / 60, 0.1, 10000, 1, QStringLiteral(" min"), [s](double x) { s->duration = x * 60; });
-        num(QStringLiteral("Point every"), s->interval, 0.01, 3600, 2, QStringLiteral(" s"), [s](double x) { s->interval = x; });
-        num(QStringLiteral("Stable below"), s->settleMvPerMin, 0, 100, 2, QStringLiteral(" mV/min"), [s](double x) { s->settleMvPerMin = x; });
+        num(QStringLiteral("At most"), s->duration / 60, 0.1, 10000, 1, QStringLiteral(" min"), [](SequenceStep &q_, double x) { q_.step.duration = x * 60; });
+        num(QStringLiteral("Point every"), s->interval, 0.01, 3600, 2, QStringLiteral(" s"), [](SequenceStep &q_, double x) { q_.step.interval = x; });
+        num(QStringLiteral("Stable below"), s->settleMvPerMin, 0, 100, 2, QStringLiteral(" mV/min"), [](SequenceStep &q_, double x) { q_.step.settleMvPerMin = x; });
         break;
     case Technique::Eis:
-        num(QStringLiteral("From"), s->fStart, 1e-4, 1e6, 4, QStringLiteral(" Hz"), [s](double x) { s->fStart = x; });
-        num(QStringLiteral("To"), s->fEnd, 1e-4, 1e6, 4, QStringLiteral(" Hz"), [s](double x) { s->fEnd = x; });
-        num(QStringLiteral("Points/decade"), s->perDecade, 1, 100, 0, QString(), [s](double x) { s->perDecade = x; });
-        num(QStringLiteral("Amplitude"), s->vacMv, 0.1, 1000, 1, QStringLiteral(" mV rms"), [s](double x) { s->vacMv = x; });
-        num(QStringLiteral("DC potential"), s->vdc * 1e3, -10000, 10000, 1, QStringLiteral(" mV"), [s](double x) { s->vdc = x / 1e3; });
+        num(QStringLiteral("From"), s->fStart, 1e-4, 1e6, 4, QStringLiteral(" Hz"), [](SequenceStep &q_, double x) { q_.step.fStart = x; });
+        num(QStringLiteral("To"), s->fEnd, 1e-4, 1e6, 4, QStringLiteral(" Hz"), [](SequenceStep &q_, double x) { q_.step.fEnd = x; });
+        num(QStringLiteral("Points/decade"), s->perDecade, 1, 100, 0, QString(), [](SequenceStep &q_, double x) { q_.step.perDecade = x; });
+        num(QStringLiteral("Amplitude"), s->vacMv, 0.1, 1000, 1, QStringLiteral(" mV rms"), [](SequenceStep &q_, double x) { q_.step.vacMv = x; });
+        num(QStringLiteral("DC potential"), s->vdc * 1e3, -10000, 10000, 1, QStringLiteral(" mV"), [](SequenceStep &q_, double x) { q_.step.vdc = x / 1e3; });
         vsBox(s->vsOcp);
         break;
     case Technique::Hold:
-        num(QStringLiteral("Potential"), s->value * 1e3, -10000, 10000, 1, QStringLiteral(" mV"), [s](double x) { s->value = x / 1e3; });
+        num(QStringLiteral("Potential"), s->value * 1e3, -10000, 10000, 1, QStringLiteral(" mV"), [](SequenceStep &q_, double x) { q_.step.value = x / 1e3; });
         vsBox(s->vsOcp);
-        num(QStringLiteral("Duration"), s->duration / 3600, 0.01, 1000, 2, QStringLiteral(" h"), [s](double x) { s->duration = x * 3600; });
-        num(QStringLiteral("Point every"), s->interval, 0.01, 3600, 2, QStringLiteral(" s"), [s](double x) { s->interval = x; });
-        num(QStringLiteral("Spectra during"), q.eisEveryS / 60, 0, 10000, 0, QStringLiteral(" min"), [&q](double x) { q.eisEveryS = x * 60; })
+        num(QStringLiteral("Duration"), s->duration / 3600, 0.01, 1000, 2, QStringLiteral(" h"), [](SequenceStep &q_, double x) { q_.step.duration = x * 3600; });
+        num(QStringLiteral("Point every"), s->interval, 0.01, 3600, 2, QStringLiteral(" s"), [](SequenceStep &q_, double x) { q_.step.interval = x; });
+        num(QStringLiteral("Spectra during"), q.eisEveryS / 60, 0, 10000, 0, QStringLiteral(" min"), [](SequenceStep &q_, double x) { q_.eisEveryS = x * 60; })
             ->setSpecialValueText(QStringLiteral("none"));
         {
             auto *c = new QCheckBox(QStringLiteral("Stop when t₊ is steady"), settings_);
             c->setChecked(q.untilSteady);
             c->setToolTip(QStringLiteral("t₊ is estimated from each spectrum during the polarisation; the run ends when two in a row "
                                          "agree within 0.01 (after at least 2 h). Duration is then the longest it may take."));
-            connect(c, &QCheckBox::toggled, this, [&q, changed](bool on) {
-                q.untilSteady = on;
+            connect(c, &QCheckBox::toggled, this, [this, k, changed](bool on) {
+                if (k >= seq_.steps.size()) return;
+                seq_.steps[k].untilSteady = on;
                 changed();
             });
             form_->addRow(QString(), c);
         }
         break;
     case Technique::Current:
-        num(QStringLiteral("Current"), s->value * 1e6, -1e6, 1e6, 3, QStringLiteral(" µA"), [s](double x) { s->value = x / 1e6; });
+        num(QStringLiteral("Current"), s->value * 1e6, -1e6, 1e6, 3, QStringLiteral(" µA"), [](SequenceStep &q_, double x) { q_.step.value = x / 1e6; });
         {
             const bool was = s->reverseS > 0;
-            num(QStringLiteral("Reverse every"), s->reverseS / 60, 0, 10000, 1, QStringLiteral(" min"), [this, s, was](double x) {
-                s->reverseS = x * 60;
-                if ((s->reverseS > 0) != was) QTimer::singleShot(0, this, [this] { rebuildSettings(); });   // other fields apply
+            num(QStringLiteral("Reverse every"), s->reverseS / 60, 0, 10000, 1, QStringLiteral(" min"), [this, was](SequenceStep &q_, double x) {
+                q_.step.reverseS = x * 60;
+                if ((q_.step.reverseS > 0) != was) QTimer::singleShot(0, this, [this] { rebuildSettings(); });   // other fields apply
             })->setSpecialValueText(QStringLiteral("never"));
         }
         if (s->reverseS > 0) {
-            num(QStringLiteral("Cycles"), s->cycles, 1, 1000, 0, QString(), [s](double x) { s->cycles = int(x); });
-            num(QStringLiteral("Repeat until R"), q.stableIfPct, 0, 100, 1, QStringLiteral(" % steady"), [&q](double x) { q.stableIfPct = x; })
+            num(QStringLiteral("Cycles"), s->cycles, 1, 1000, 0, QString(), [](SequenceStep &q_, double x) { q_.step.cycles = int(x); });
+            num(QStringLiteral("Repeat until R"), q.stableIfPct, 0, 100, 1, QStringLiteral(" % steady"), [](SequenceStep &q_, double x) { q_.stableIfPct = x; })
                 ->setSpecialValueText(QStringLiteral("once"));
-            num(QStringLiteral("At most"), q.maxRounds, 1, 100, 0, QStringLiteral(" rounds"), [&q](double x) { q.maxRounds = int(x); });
+            num(QStringLiteral("At most"), q.maxRounds, 1, 100, 0, QStringLiteral(" rounds"), [](SequenceStep &q_, double x) { q_.maxRounds = int(x); });
         } else {
-            num(QStringLiteral("Duration"), s->duration / 3600, 0.01, 1000, 2, QStringLiteral(" h"), [s](double x) { s->duration = x * 3600; });
+            num(QStringLiteral("Duration"), s->duration / 3600, 0.01, 1000, 2, QStringLiteral(" h"), [](SequenceStep &q_, double x) { q_.step.duration = x * 3600; });
         }
-        num(QStringLiteral("Point every"), s->interval, 0.01, 3600, 2, QStringLiteral(" s"), [s](double x) { s->interval = x; });
+        num(QStringLiteral("Point every"), s->interval, 0.01, 3600, 2, QStringLiteral(" s"), [](SequenceStep &q_, double x) { q_.step.interval = x; });
         break;
     case Technique::Sweep:
-        num(QStringLiteral("Start"), s->vInit, -10, 10, 3, QStringLiteral(" V"), [s](double x) { s->vInit = x; });
-        num(s->lsv ? QStringLiteral("End") : QStringLiteral("Limit 1"), s->v1, -10, 10, 3, QStringLiteral(" V"), [s](double x) { s->v1 = x; });
+        num(QStringLiteral("Start"), s->vInit, -10, 10, 3, QStringLiteral(" V"), [](SequenceStep &q_, double x) { q_.step.vInit = x; });
+        num(s->lsv ? QStringLiteral("End") : QStringLiteral("Limit 1"), s->v1, -10, 10, 3, QStringLiteral(" V"), [](SequenceStep &q_, double x) { q_.step.v1 = x; });
         if (!s->lsv) {
-            num(QStringLiteral("Limit 2"), s->v2, -10, 10, 3, QStringLiteral(" V"), [s](double x) { s->v2 = x; });
-            num(QStringLiteral("Cycles"), s->cycles, 1, 1000, 0, QString(), [s](double x) { s->cycles = int(x); });
+            num(QStringLiteral("Limit 2"), s->v2, -10, 10, 3, QStringLiteral(" V"), [](SequenceStep &q_, double x) { q_.step.v2 = x; });
+            num(QStringLiteral("Cycles"), s->cycles, 1, 1000, 0, QString(), [](SequenceStep &q_, double x) { q_.step.cycles = int(x); });
         }
         vsBox(s->vsOcp);
-        num(QStringLiteral("Scan rate"), s->rate * 1e3, 0.001, 100000, 3, QStringLiteral(" mV/s"), [s](double x) { s->rate = x / 1e3; });
-        num(QStringLiteral("Step"), s->vStep * 1e3, 0.01, 100, 2, QStringLiteral(" mV"), [s](double x) { s->vStep = x / 1e3; });
+        num(QStringLiteral("Scan rate"), s->rate * 1e3, 0.001, 100000, 3, QStringLiteral(" mV/s"), [](SequenceStep &q_, double x) { q_.step.rate = x / 1e3; });
+        num(QStringLiteral("Step"), s->vStep * 1e3, 0.01, 100, 2, QStringLiteral(" mV"), [](SequenceStep &q_, double x) { q_.step.vStep = x / 1e3; });
         break;
     }
 }
@@ -597,6 +605,9 @@ void MeasureView::begin(const Sequence &seq, const CellRecord &cell, const QStri
     prevT_ = NAN;
     step_ = -1;
     pts_.clear();
+    holdPts_.clear();
+    readings_.clear();
+    runBar_->setValue(0);
     startedMs_ = QDateTime::currentMSecsSinceEpoch();
     runTitle_->setText(seq.name);
     cellTitle_->setText(cell.name);

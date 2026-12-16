@@ -56,7 +56,7 @@ QString g(double v) { return QString::number(v, 'g', 7); }
 }  // namespace
 
 bool writeDta(const QString &path, const Step &s, const QVector<Point> &pts, const QString &title, double ocp,
-              const QString &notes, const QString &instrument, QString *error) {
+              const QString &notes, const QString &instrument, QString *error, bool aborted) {
     QSaveFile f(path);
     if (!f.open(QIODevice::WriteOnly)) {
         if (error) *error = QStringLiteral("Cannot write %1: %2").arg(path, f.errorString());
@@ -76,6 +76,7 @@ bool writeDta(const QString &path, const Step &s, const QVector<Point> &pts, con
     o << "TIME\tLABEL\t" << now.toString(QStringLiteral("H:mm:ss")) << "\tTime\r\n";
     o << "PSTAT\tPSTAT\t" << instrument << "\tPotentiostat\r\n";
     o << "AREA\tQUANT\t" << num(s.areaCm2) << "\t&Area (cm^2)\r\n";
+    if (aborted) o << "EXPERIMENTABORTED\tTOGGLE\tT\tExperiment Aborted\r\n";   // the run was stopped: incomplete
     if (std::isfinite(ocp)) o << "EOC\tQUANT\t" << g(ocp) << "\tOpen Circuit (V)\r\n";
     switch (s.kind) {
     case Technique::Eis:
@@ -87,8 +88,8 @@ bool writeDta(const QString &path, const Step &s, const QVector<Point> &pts, con
         if (s.t0 > 0) o << "TPOL\tQUANT\t" << num(s.t0) << "\tPolarisation time (s)\r\n";   // a spectrum during a hold
         break;
     case Technique::Hold:
-        o << "VSTEP1\tPOTEN\t" << num(s.value) << "\t" << (s.vsOcp ? "T" : "F") << "\tPre-step V (V)\r\n";
-        o << "TSTEP1\tQUANT\t" << num(s.duration) << "\tPre-step Time (s)\r\n";
+        o << "VSTEP1\tPOTEN\t" << num(s.value) << "\t" << (s.vsOcp ? "T" : "F") << "\tStep 1 V (V)\r\n";
+        o << "TSTEP1\tQUANT\t" << num(s.t0 + s.duration) << "\tStep 1 Time (s)\r\n";   // a hold in parts: its whole time so far
         o << "SAMPLETIME\tQUANT\t" << num(s.interval) << "\tSample &Period (s)\r\n";
         break;
     case Technique::Current:

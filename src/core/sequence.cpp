@@ -97,7 +97,8 @@ static double stepSeconds(const SequenceStep &q) {
     }
     case Technique::Sweep: {
         double span = std::abs(s.v1 - s.vInit);
-        if (!s.lsv) span += s.cycles * 2 * std::abs(s.v1 - s.v2);
+        // vInit → limit 1, then each cycle limit 1 → limit 2 → limit 1, the last one ending at vFinal instead
+        if (!s.lsv && s.cycles > 0) span += s.cycles * 2 * std::abs(s.v1 - s.v2) - std::abs(s.v2 - s.v1) + std::abs(s.v2 - s.vFinal);
         return s.rate > 0 ? span / s.rate : 0;
     }
     }
@@ -108,19 +109,17 @@ double Sequence::expectedSeconds() const {
     double t = 0;
     for (const SequenceStep &q : steps) {
         t += stepSeconds(q) * (q.stableIfPct > 0 ? std::max(1, q.maxRounds) : 1);
+        // spectra between rounds use the sequence's first spectrum's settings, as the run does; during a hold they are
+        // part of its time (the cell stays polarised)
         if (q.step.kind == Technique::Current && q.stableIfPct > 0) {
             SequenceStep e;
             e.step.kind = Technique::Eis;
             for (const SequenceStep &o : steps)
-                if (o.step.kind == Technique::Eis) e = o;
+                if (o.step.kind == Technique::Eis) {
+                    e = o;
+                    break;
+                }
             t += std::max(1, q.maxRounds) * stepSeconds(e);
-        }
-        if (q.step.kind == Technique::Hold && q.eisEveryS > 0) {
-            SequenceStep e;
-            e.step.kind = Technique::Eis;
-            for (const SequenceStep &o : steps)
-                if (o.step.kind == Technique::Eis) e = o;
-            t += std::floor(q.step.duration / q.eisEveryS - 1e-9) * stepSeconds(e);
         }
     }
     return t;

@@ -28,6 +28,7 @@ struct Meta {
     double areaCm2 = kNaN;         // electrode area from the file (Gamry AREA), NaN unknown
     QStringList assumptions;       // how the file was read where it had to be guessed (shown as notes)
     bool gamry = false;
+    bool aborted = false;          // Gamry EXPERIMENTABORTED: stopped before its end
     double setting(const QString &name) const;   // the first number of a setting, NaN if absent
 };
 

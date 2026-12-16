@@ -30,6 +30,9 @@ public:
     void stop();         // ends the run (the files so far stay)
     void finishStep();   // ends the current step and goes on with the next
     bool running() const { return thread_ && thread_->isRunning(); }
+    void wait() { if (thread_) thread_->wait(); }              // after finished(): the worker has returned
+    const echem::Sequence &sequence() const { return seq_; }   // what this run measured (Set up may change meanwhile)
+    const CellRecord &cell() const { return cell_; }
     QString folder() const { return folder_; }
     QStringList analysedFiles() const { return analysed_; }   // in the order of the analysed steps
     double ocp() const { return ocp_; }
@@ -56,5 +59,5 @@ private:
     double ocp_ = 0;
     std::pair<double, double> before_{echem::kNaN, echem::kNaN};   // the latest rest spectrum: R at its highest, lowest f
     QStringList analysed_, files_, during_;
-    QString started_;
+    QString started_, error_;   // error_: the first step's error (written by the worker only)
 };

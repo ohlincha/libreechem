@@ -101,10 +101,10 @@ bool SimInstrument::run(const Step &s, double ocp, const std::function<void(cons
             p.range = 3;
             onPoint(p);
             hist << p.v;
-            // settled: the drift over the last minute below the limit
-            const int perMin = std::max(1, int(60 / s.interval));
-            if (s.settleMvPerMin > 0 && hist.size() > perMin && t >= 60) {
-                const double drift = std::abs(hist.last() - hist[hist.size() - 1 - perMin]) * 1e3;
+            // settled: the drift over the last minute (or more, with a long interval) below the limit, per minute
+            const int back = std::max(1, int(std::ceil(60 / s.interval)));
+            if (s.settleMvPerMin > 0 && hist.size() > back && t >= 60) {
+                const double drift = std::abs(hist.last() - hist[hist.size() - 1 - back]) * 1e3 / (back * s.interval / 60);
                 if (drift < s.settleMvPerMin) return true;
             }
             last = p.v;
@@ -231,15 +231,19 @@ bool SimInstrument::run(const Step &s, double ocp, const std::function<void(cons
                 p.t = t;
                 p.v = e + noise(2e-6);
                 p.i = i * (1 + noise(0.003)) + noise(2e-10);
-                p.range = rangeFor(i);
+                if (std::abs(p.i) > 0.3) {   // past the largest range: clipped and flagged, as the instrument would
+                    p.i = std::copysign(0.3, p.i);
+                    p.overload = true;
+                }
+                p.range = rangeFor(p.i);
                 p.cycle = cycle;
                 onPoint(p);
                 prevE = e;
                 wait(dt, stop);
                 t += dt;
             }
-            // a cycle ends at the return to the first limit
-            if (!s.lsv && seg >= 2 && (seg - 1) % 2 == 0) ++cycle;
+            // a cycle (limit 1 → limit 2 → limit 1) ends with segments 2, 4, 6, ...
+            if (!s.lsv && seg >= 2 && seg % 2 == 0) ++cycle;
         }
         Q_UNUSED(prevE);
         return !stop;
