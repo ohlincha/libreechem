@@ -1,0 +1,676 @@
+#include "core/eis.h"
+
+#include <algorithm>
+#include <cmath>
+#include <limits>
+
+namespace echem {
+
+static constexpr double kPi = 3.14159265358979323846;
+
+// ------------------------------------------------------------------ circuit tree
+
+struct Circuit::Node {
+    enum Type { Series, Parallel, R, C, L, Q, W, Ws, Wo } type;
+    int first = 0;   // index of the element's first parameter
+    std::vector<std::unique_ptr<Node>> kids;
+
+    std::unique_ptr<Node> clone() const {
+        auto n = std::make_unique<Node>();
+        n->type = type;
+        n->first = first;
+        for (const auto &k : kids) n->kids.push_back(k->clone());
+        return n;
+    }
+
+    cplx z(double w, const QVector<double> &p) const {
+        const cplx jw(0, w);
+        switch (type) {
+        case Series: {
+            cplx s = 0;
+            for (const auto &k : kids) s += k->z(w, p);
+            return s;
+        }
+        case Parallel: {
+            cplx y = 0;
+            for (const auto &k : kids) y += 1.0 / k->z(w, p);
+            return 1.0 / y;
+        }
+        case R: return p[first];
+        case C: return 1.0 / (jw * p[first]);
+        case L: return jw * p[first];
+        case Q: return 1.0 / (p[first] * std::pow(jw, p[first + 1]));
+        case W: return p[first] * (1.0 - cplx(0, 1)) / std::sqrt(w);
+        case Ws: {
+            const cplx x = std::sqrt(jw * p[first + 1]);
+            return p[first] * std::tanh(x) / x;
+        }
+        case Wo: {
+            const cplx x = std::sqrt(jw * p[first + 1]);
+            return p[first] / (std::tanh(x) * x);
+        }
+        }
+        return 0;
+    }
+};
+
+namespace {
+struct Parser {
+    QString s;
+    int i = 0;
+    QVector<Parameter> *params;
+    QStringList names;
+
+    [[noreturn]] void fail(const QString &why) const {
+        throw CircuitError(QStringLiteral("%1 (at character %2 of \"%3\")").arg(why).arg(i + 1).arg(s));
+    }
+    bool at(QChar c) const { return i < s.size() && s[i] == c; }
+
+    std::unique_ptr<Circuit::Node> series() {
+        auto n = std::make_unique<Circuit::Node>();
+        n->type = Circuit::Node::Series;
+        n->kids.push_back(term());
+        while (at('-')) {
+            ++i;
+            n->kids.push_back(term());
+        }
+        if (n->kids.size() == 1) return std::move(n->kids.front());
+        return n;
+    }
+
+    std::unique_ptr<Circuit::Node> term() {
+        if (i + 1 < s.size() && s[i] == 'p' && s[i + 1] == '(') {
+            i += 2;
+            auto n = std::make_unique<Circuit::Node>();
+            n->type = Circuit::Node::Parallel;
+            n->kids.push_back(series());
+            while (at(',')) {
+                ++i;
+                n->kids.push_back(series());
+            }
+            if (!at(')')) fail(QStringLiteral("a parallel group p(...) must end with ')'"));
+            ++i;
+            if (n->kids.size() < 2) fail(QStringLiteral("a parallel group needs at least two branches"));
+            return n;
+        }
+        return element();
+    }
+
+    void add(Circuit::Node &n, const QString &name, const QString &unit, Parameter::Kind kind, double value) {
+        Parameter p;
+        p.name = name;
+        p.unit = unit;
+        p.kind = kind;
+        p.value = value;
+        params->append(p);
+        Q_UNUSED(n);
+    }
+
+    std::unique_ptr<Circuit::Node> element() {
+        const int start = i;
+        while (i < s.size() && s[i].isLetter()) ++i;
+        QString kind = s.mid(start, i - start);
+        const int numStart = i;
+        while (i < s.size() && (s[i].isDigit() || s[i] == '_')) ++i;
+        const QString label = s.mid(start, i - start);
+        if (kind.isEmpty()) fail(QStringLiteral("an element (R, C, L, Q, W, Ws, Wo) or p( was expected"));
+        if (numStart == i) fail(QStringLiteral("give each element a number, e.g. R1"));
+        if (names.contains(label)) fail(QStringLiteral("%1 appears twice").arg(label));
+        names << label;
+        auto n = std::make_unique<Circuit::Node>();
+        n->first = int(params->size());
+        const QString num = s.mid(numStart, i - numStart);
+        if (kind == QLatin1String("CPE")) kind = QStringLiteral("Q");
+        if (kind == QLatin1String("R")) {
+            n->type = Circuit::Node::R;
+            add(*n, label, QStringLiteral("Ω"), Parameter::Positive, 100);
+        } else if (kind == QLatin1String("C")) {
+            n->type = Circuit::Node::C;
+            add(*n, label, QStringLiteral("F"), Parameter::Positive, 1e-6);
+        } else if (kind == QLatin1String("L")) {
+            n->type = Circuit::Node::L;
+            add(*n, label, QStringLiteral("H"), Parameter::Positive, 1e-7);
+        } else if (kind == QLatin1String("Q")) {
+            n->type = Circuit::Node::Q;
+            add(*n, label, QStringLiteral("S·sⁿ"), Parameter::Positive, 1e-6);
+            add(*n, QStringLiteral("n") + num, QString(), Parameter::Exponent, 0.9);
+        } else if (kind == QLatin1String("W")) {
+            n->type = Circuit::Node::W;
+            add(*n, label, QStringLiteral("Ω·s^-½"), Parameter::Positive, 100);
+        } else if (kind == QLatin1String("Ws") || kind == QLatin1String("Wo")) {
+            n->type = kind == QLatin1String("Ws") ? Circuit::Node::Ws : Circuit::Node::Wo;
+            add(*n, label + QStringLiteral("_R"), QStringLiteral("Ω"), Parameter::Positive, 100);
+            add(*n, label + QStringLiteral("_tau"), QStringLiteral("s"), Parameter::Positive, 1);
+        } else {
+            i = start;
+            fail(QStringLiteral("unknown element \"%1\" (R, C, L, Q, W, Ws, Wo)").arg(kind));
+        }
+        return n;
+    }
+};
+}  // namespace
+
+Circuit::Circuit(const QString &text) : text_(QString(text).remove(' ')) {
+    Parser p{text_, 0, &params_, {}};
+    if (text_.isEmpty()) throw CircuitError(QStringLiteral("no circuit given"));
+    root_ = p.series();
+    if (p.i != text_.size()) p.fail(QStringLiteral("unexpected \"%1\"").arg(text_.mid(p.i, 1)));
+}
+
+Circuit::~Circuit() = default;
+Circuit::Circuit(const Circuit &o) : text_(o.text_), root_(o.root_->clone()), params_(o.params_) {}
+Circuit &Circuit::operator=(const Circuit &o) {
+    if (this != &o) {
+        text_ = o.text_;
+        root_ = o.root_->clone();
+        params_ = o.params_;
+    }
+    return *this;
+}
+
+QVector<Parameter> Circuit::parameters() const { return params_; }
+int Circuit::count() const { return int(params_.size()); }
+
+cplx Circuit::impedance(double freq, const QVector<double> &v) const { return root_->z(2 * kPi * freq, v); }
+
+QVector<cplx> Circuit::impedance(const QVector<double> &freq, const QVector<double> &v) const {
+    QVector<cplx> out;
+    out.reserve(freq.size());
+    for (double f : freq) out << impedance(f, v);
+    return out;
+}
+
+QVector<Preset> presets() {
+    return {
+        {QStringLiteral("R + R‖Q"), QStringLiteral("R0-p(R1,Q1)"), QStringLiteral("one arc")},
+        {QStringLiteral("R + Q (blocking electrodes)"), QStringLiteral("R0-Q1"),
+         QStringLiteral("electrolyte between steel or other blocking electrodes: R0 is the bulk resistance")},
+        {QStringLiteral("R + R‖Q + Q (blocking electrodes)"), QStringLiteral("R0-p(R1,Q1)-Q2"),
+         QStringLiteral("bulk arc, then the electrodes' blocking line")},
+        {QStringLiteral("R + R‖Q + R‖Q"), QStringLiteral("R0-p(R1,Q1)-p(R2,Q2)"),
+         QStringLiteral("two arcs, e.g. surface film and charge transfer in a symmetric cell")},
+        {QStringLiteral("Randles (R + (R + W)‖Q)"), QStringLiteral("R0-p(R1-W1,Q1)"),
+         QStringLiteral("charge transfer with semi-infinite diffusion")},
+        {QStringLiteral("R + R‖Q + Ws"), QStringLiteral("R0-p(R1,Q1)-Ws1"),
+         QStringLiteral("charge transfer, then diffusion through a finite layer")},
+        {QStringLiteral("R + R‖C"), QStringLiteral("R0-p(R1,C1)"), QStringLiteral("an ideal arc (resistor and capacitor)")},
+    };
+}
+
+// ------------------------------------------------------------------ starting values
+
+double highFrequencyIntercept(const Spectrum &s) {
+    if (s.isEmpty()) return std::numeric_limits<double>::quiet_NaN();
+    QVector<int> idx(s.freq.size());
+    for (int i = 0; i < idx.size(); ++i) idx[i] = i;
+    std::sort(idx.begin(), idx.end(), [&s](int a, int b) { return s.freq[a] > s.freq[b]; });   // high f first
+    for (int k = 0; k + 1 < idx.size(); ++k) {   // -Z'' changes sign between two neighbours
+        const cplx a = s.z[idx[k]], b = s.z[idx[k + 1]];
+        if ((-a.imag()) * (-b.imag()) <= 0 && a.imag() != b.imag()) {
+            const double t = a.imag() / (a.imag() - b.imag());
+            return a.real() + t * (b.real() - a.real());
+        }
+        if (k > idx.size() / 2) break;
+    }
+    // no crossing: the point with the smallest |Z''| among the highest-frequency third
+    int best = idx[0];
+    for (int k = 0; k < std::max<int>(1, int(idx.size()) / 3); ++k)
+        if (std::abs(s.z[idx[k]].imag()) < std::abs(s.z[best].imag())) best = idx[k];
+    return s.z[best].real();
+}
+
+QVector<double> initialGuess(const Circuit &c, const Spectrum &s) {
+    QVector<Parameter> ps = c.parameters();
+    QVector<double> v;
+    for (const Parameter &p : ps) v << p.value;
+    if (s.isEmpty()) return v;
+    double zmin = std::numeric_limits<double>::max(), zmax = 0, fpeak = s.freq[0], peak = -1;
+    double fmin = s.freq[0], fmax = s.freq[0];
+    for (int i = 0; i < s.freq.size(); ++i) {
+        zmin = std::min(zmin, s.z[i].real());
+        zmax = std::max(zmax, s.z[i].real());
+        if (-s.z[i].imag() > peak) {
+            peak = -s.z[i].imag();
+            fpeak = s.freq[i];
+        }
+        fmin = std::min(fmin, s.freq[i]);
+        fmax = std::max(fmax, s.freq[i]);
+    }
+    double r0 = highFrequencyIntercept(s);
+    if (!(r0 > 0)) r0 = std::max(zmin, 1e-3);
+    int nR = 0;
+    for (const Parameter &p : ps)
+        if (p.unit == QStringLiteral("Ω") && p.name != ps.first().name) ++nR;
+    const double spread = std::max(zmax - r0, r0 * 0.1);
+    const double rEach = spread / std::max(1, nR);
+    const double cGuess = 1.0 / (2 * kPi * std::max(fpeak, 1e-6) * std::max(rEach, 1e-9));
+    bool firstR = true;
+    for (int k = 0; k < ps.size(); ++k) {
+        const Parameter &p = ps[k];
+        if (p.unit == QStringLiteral("Ω")) {
+            v[k] = (firstR && k == 0) ? r0 : rEach;
+            firstR = false;
+        } else if (p.unit == QStringLiteral("F") || p.unit == QStringLiteral("S·sⁿ")) {
+            v[k] = cGuess;
+        } else if (p.kind == Parameter::Exponent) {
+            v[k] = 0.9;
+        } else if (p.unit == QStringLiteral("H")) {
+            v[k] = 1e-7;
+        } else if (p.unit == QStringLiteral("Ω·s^-½")) {
+            v[k] = std::max(rEach, 1.0) * std::sqrt(2 * kPi * fmin) / 2;
+        } else if (p.unit == QStringLiteral("s")) {
+            v[k] = 1.0 / (2 * kPi * fmin);
+        }
+    }
+    Q_UNUSED(fmax);
+    return v;
+}
+
+// ------------------------------------------------------------------ fitting
+
+namespace {
+// parameter <-> fitted variable (log for positive values, logistic for exponents in (0, 1])
+double toU(const Parameter &p, double v) {
+    switch (p.kind) {
+    case Parameter::Positive: return std::log(std::max(v, 1e-300));
+    case Parameter::Exponent: {
+        const double x = std::clamp(v, 1e-6, 1 - 1e-9);
+        return std::log(x / (1 - x));
+    }
+    case Parameter::Free: return v;
+    }
+    return v;
+}
+double fromU(const Parameter &p, double u) {
+    switch (p.kind) {
+    case Parameter::Positive: return std::exp(std::clamp(u, -700.0, 700.0));
+    case Parameter::Exponent: return 1.0 / (1.0 + std::exp(-u));
+    case Parameter::Free: return u;
+    }
+    return u;
+}
+double dVdU(const Parameter &p, double v) {
+    switch (p.kind) {
+    case Parameter::Positive: return v;
+    case Parameter::Exponent: return v * (1 - v);
+    case Parameter::Free: return 1;
+    }
+    return 1;
+}
+
+// solves A x = b (A symmetric positive definite, small); false if singular
+bool solve(QVector<double> A, QVector<double> b, int n, QVector<double> *x) {
+    for (int c = 0; c < n; ++c) {
+        int piv = c;
+        for (int r = c + 1; r < n; ++r)
+            if (std::abs(A[r * n + c]) > std::abs(A[piv * n + c])) piv = r;
+        if (std::abs(A[piv * n + c]) < 1e-300) return false;
+        if (piv != c) {
+            for (int k = 0; k < n; ++k) std::swap(A[c * n + k], A[piv * n + k]);
+            std::swap(b[c], b[piv]);
+        }
+        for (int r = c + 1; r < n; ++r) {
+            const double f = A[r * n + c] / A[c * n + c];
+            for (int k = c; k < n; ++k) A[r * n + k] -= f * A[c * n + k];
+            b[r] -= f * b[c];
+        }
+    }
+    x->resize(n);
+    for (int r = n - 1; r >= 0; --r) {
+        double s = b[r];
+        for (int k = r + 1; k < n; ++k) s -= A[r * n + k] * (*x)[k];
+        (*x)[r] = s / A[r * n + r];
+    }
+    return true;
+}
+
+bool invert(const QVector<double> &A, int n, QVector<double> *inv) {
+    inv->assign(n * n, 0);
+    for (int c = 0; c < n; ++c) {
+        QVector<double> e(n, 0), x;
+        e[c] = 1;
+        if (!solve(A, e, n, &x)) return false;
+        for (int r = 0; r < n; ++r) (*inv)[r * n + c] = x[r];
+    }
+    return true;
+}
+
+struct Problem {
+    const Circuit &c;
+    QVector<double> f;
+    QVector<cplx> z;
+    QVector<Parameter> params;
+    QVector<int> free;   // indices of the fitted parameters
+
+    QVector<double> values(const QVector<double> &u) const {
+        QVector<double> v;
+        for (const Parameter &p : params) v << p.value;
+        for (int k = 0; k < free.size(); ++k) v[free[k]] = fromU(params[free[k]], u[k]);
+        return v;
+    }
+    // weighted residuals: (Z_fit - Z) / |Z|, real and imaginary parts
+    bool residuals(const QVector<double> &u, QVector<double> *r) const {
+        const QVector<double> v = values(u);
+        r->resize(2 * f.size());
+        for (int i = 0; i < f.size(); ++i) {
+            const cplx m = c.impedance(f[i], v);
+            if (!std::isfinite(m.real()) || !std::isfinite(m.imag())) return false;
+            const double w = 1.0 / std::max(std::abs(z[i]), 1e-300);
+            (*r)[2 * i] = (m.real() - z[i].real()) * w;
+            (*r)[2 * i + 1] = (m.imag() - z[i].imag()) * w;
+        }
+        return true;
+    }
+    static double sumsq(const QVector<double> &r) {
+        double s = 0;
+        for (double x : r) s += x * x;
+        return s;
+    }
+};
+
+struct Run {
+    QVector<double> u;
+    double chi2 = std::numeric_limits<double>::max();
+    int iterations = 0;
+    bool ok = false;
+};
+
+Run levenbergMarquardt(const Problem &P, QVector<double> u) {
+    Run run;
+    const int n = int(u.size()), m = int(P.f.size()) * 2;
+    QVector<double> r;
+    if (!P.residuals(u, &r)) return run;
+    double chi = Problem::sumsq(r);
+    double lambda = 1e-3;
+    QVector<double> J(m * n), rp, rm;
+    for (int it = 0; it < 500; ++it) {
+        run.iterations = it + 1;
+        for (int k = 0; k < n; ++k) {   // central differences
+            const double h = 1e-6 * std::max(1.0, std::abs(u[k]));
+            QVector<double> up = u, um = u;
+            up[k] += h;
+            um[k] -= h;
+            if (!P.residuals(up, &rp) || !P.residuals(um, &rm)) return run;
+            for (int i = 0; i < m; ++i) J[i * n + k] = (rp[i] - rm[i]) / (2 * h);
+        }
+        QVector<double> JtJ(n * n, 0), Jtr(n, 0);
+        for (int i = 0; i < m; ++i)
+            for (int a = 0; a < n; ++a) {
+                Jtr[a] += J[i * n + a] * r[i];
+                for (int b = 0; b < n; ++b) JtJ[a * n + b] += J[i * n + a] * J[i * n + b];
+            }
+        bool improved = false;
+        for (int tries = 0; tries < 30; ++tries) {
+            QVector<double> A = JtJ, step, g(n);
+            for (int a = 0; a < n; ++a) {
+                A[a * n + a] += lambda * std::max(JtJ[a * n + a], 1e-12);
+                g[a] = -Jtr[a];
+            }
+            if (!solve(A, g, n, &step)) {
+                lambda *= 10;
+                continue;
+            }
+            QVector<double> un = u;
+            for (int a = 0; a < n; ++a) un[a] += step[a];
+            QVector<double> rn;
+            if (P.residuals(un, &rn)) {
+                const double cn = Problem::sumsq(rn);
+                if (cn < chi) {
+                    const double rel = (chi - cn) / std::max(chi, 1e-300);
+                    u = un;
+                    r = rn;
+                    chi = cn;
+                    lambda = std::max(lambda / 10, 1e-12);
+                    improved = true;
+                    if (rel < 1e-12) {
+                        run.u = u;
+                        run.chi2 = chi;
+                        run.ok = true;
+                        return run;
+                    }
+                    break;
+                }
+            }
+            lambda *= 10;
+            if (lambda > 1e12) break;
+        }
+        if (!improved) break;   // no step lowers chi²: at the minimum
+    }
+    run.u = u;
+    run.chi2 = chi;
+    run.ok = true;
+    return run;
+}
+}  // namespace
+
+FitResult fit(const Circuit &c, const Spectrum &s, const QVector<Parameter> &start, double fmin, double fmax) {
+    FitResult out;
+    out.params = start;
+    Problem P{c, {}, {}, start, {}};
+    for (int i = 0; i < s.freq.size(); ++i) {
+        if ((fmin > 0 && s.freq[i] < fmin) || (fmax > 0 && s.freq[i] > fmax)) continue;
+        if (!std::isfinite(s.z[i].real()) || !std::isfinite(s.z[i].imag()) || std::abs(s.z[i]) == 0) continue;
+        P.f << s.freq[i];
+        P.z << s.z[i];
+    }
+    for (int k = 0; k < start.size(); ++k)
+        if (!start[k].fixed) P.free << k;
+    out.points = int(P.f.size());
+    const int n = int(P.free.size());
+    if (start.size() != c.count()) {
+        out.message = QStringLiteral("the parameters do not match the circuit");
+        return out;
+    }
+    if (n == 0) {
+        out.message = QStringLiteral("every parameter is fixed");
+        return out;
+    }
+    if (2 * out.points <= n) {
+        out.message = QStringLiteral("too few points for %1 parameters").arg(n);
+        return out;
+    }
+    // starting points: as given, and with every capacitance-like value (and time constant) scaled by 10^±1
+    Run best;
+    for (double scale : {1.0, 0.1, 10.0, 0.01, 100.0}) {
+        QVector<double> u;
+        for (int k : P.free) {
+            double v = start[k].value;
+            if (start[k].unit == QStringLiteral("F") || start[k].unit == QStringLiteral("S·sⁿ") || start[k].unit == QStringLiteral("s"))
+                v *= scale;
+            u << toU(start[k], v);
+        }
+        const Run run = levenbergMarquardt(P, u);
+        if (run.ok && run.chi2 < best.chi2) best = run;
+    }
+    if (!best.ok) {
+        out.message = QStringLiteral("the fit did not converge (the circuit gives no finite impedance from these values)");
+        return out;
+    }
+    const QVector<double> v = P.values(best.u);
+    for (int k = 0; k < start.size(); ++k) {
+        out.params[k].value = v[k];
+        out.params[k].error = 0;
+    }
+    out.chi2 = best.chi2;
+    const int dof = 2 * out.points - n;
+    out.chi2nu = best.chi2 / dof;
+    out.iterations = best.iterations;
+    double sumErr = 0;
+    for (int i = 0; i < P.f.size(); ++i) sumErr += std::abs(c.impedance(P.f[i], v) - P.z[i]) / std::abs(P.z[i]);
+    out.meanError = sumErr / std::max(1, out.points);
+    // standard errors: covariance = s² (JᵀJ)⁻¹ in u, then to the parameters' own scale
+    QVector<double> r, rp, rm;
+    P.residuals(best.u, &r);
+    const int m = int(r.size());
+    QVector<double> J(m * n), JtJ(n * n, 0), cov;
+    for (int k = 0; k < n; ++k) {
+        const double h = 1e-6 * std::max(1.0, std::abs(best.u[k]));
+        QVector<double> up = best.u, um = best.u;
+        up[k] += h;
+        um[k] -= h;
+        P.residuals(up, &rp);
+        P.residuals(um, &rm);
+        for (int i = 0; i < m; ++i) J[i * n + k] = (rp[i] - rm[i]) / (2 * h);
+    }
+    for (int i = 0; i < m; ++i)
+        for (int a = 0; a < n; ++a)
+            for (int b = 0; b < n; ++b) JtJ[a * n + b] += J[i * n + a] * J[i * n + b];
+    if (invert(JtJ, n, &cov)) {
+        for (int k = 0; k < n; ++k) {
+            const int idx = P.free[k];
+            const double var = cov[k * n + k] * out.chi2nu;
+            out.params[idx].error = var > 0 ? std::sqrt(var) * std::abs(dVdU(start[idx], v[idx])) : 0;
+        }
+    } else {
+        out.message = QStringLiteral("some parameters cannot be told apart (no uncertainties): fix one or use a simpler circuit");
+    }
+    out.ok = true;
+    return out;
+}
+
+// ------------------------------------------------------------------ Kramers-Kronig
+
+namespace {
+// least squares min |A x - b| by Householder QR (A: rows x cols, row-major); false if rank-deficient
+bool lstsq(QVector<double> A, QVector<double> b, int rows, int cols, QVector<double> *x) {
+    QVector<double> scale(cols, 1);
+    for (int c = 0; c < cols; ++c) {   // unit columns (the RC columns differ by orders of magnitude)
+        double s = 0;
+        for (int r = 0; r < rows; ++r) s += A[r * cols + c] * A[r * cols + c];
+        s = std::sqrt(s);
+        if (s == 0) return false;
+        scale[c] = s;
+        for (int r = 0; r < rows; ++r) A[r * cols + c] /= s;
+    }
+    for (int c = 0; c < cols; ++c) {
+        double norm = 0;
+        for (int r = c; r < rows; ++r) norm += A[r * cols + c] * A[r * cols + c];
+        norm = std::sqrt(norm);
+        if (norm < 1e-13) return false;
+        const double alpha = A[c * cols + c] > 0 ? -norm : norm;
+        QVector<double> v(rows, 0);
+        for (int r = c; r < rows; ++r) v[r] = A[r * cols + c];
+        v[c] -= alpha;
+        double vv = 0;
+        for (int r = c; r < rows; ++r) vv += v[r] * v[r];
+        if (vv == 0) continue;
+        for (int k = c; k < cols; ++k) {
+            double d = 0;
+            for (int r = c; r < rows; ++r) d += v[r] * A[r * cols + k];
+            d = 2 * d / vv;
+            for (int r = c; r < rows; ++r) A[r * cols + k] -= d * v[r];
+        }
+        double d = 0;
+        for (int r = c; r < rows; ++r) d += v[r] * b[r];
+        d = 2 * d / vv;
+        for (int r = c; r < rows; ++r) b[r] -= d * v[r];
+    }
+    x->resize(cols);
+    for (int r = cols - 1; r >= 0; --r) {
+        double s = b[r];
+        for (int k = r + 1; k < cols; ++k) s -= A[r * cols + k] * (*x)[k];
+        (*x)[r] = s / A[r * cols + r];
+    }
+    for (int c = 0; c < cols; ++c) (*x)[c] /= scale[c];
+    return true;
+}
+}  // namespace
+
+KkResult linKK(const Spectrum &s) {
+    KkResult out;
+    const int n = int(s.freq.size());
+    if (n < 6) return out;
+    double fmin = s.freq[0], fmax = s.freq[0];
+    for (double f : s.freq) {
+        fmin = std::min(fmin, f);
+        fmax = std::max(fmax, f);
+    }
+    if (!(fmin > 0) || fmax <= fmin) return out;
+    const double tmin = 1 / (2 * kPi * fmax), tmax = 1 / (2 * kPi * fmin);
+    const int mMax = std::min(80, (2 * n - 4) / 2);
+    const int mStart = std::min(mMax, std::max(3, int(std::ceil(2 * std::log10(fmax / fmin)))));
+    QVector<double> best;
+    int bestM = 0;
+    double bestMu = 1;
+    for (int m = 3; m <= mMax; ++m) {
+        QVector<double> tau(m);
+        for (int k = 0; k < m; ++k) tau[k] = tmin * std::pow(tmax / tmin, m == 1 ? 0 : double(k) / (m - 1));
+        const int cols = m + 3, rows = 2 * n;   // R0, L, 1/C, R1..Rm
+        QVector<double> A(rows * cols, 0), b(rows);
+        for (int i = 0; i < n; ++i) {
+            const double w = 2 * kPi * s.freq[i], wt = 1 / std::max(std::abs(s.z[i]), 1e-300);
+            double *re = &A[(2 * i) * cols], *im = &A[(2 * i + 1) * cols];
+            re[0] = wt;
+            im[1] = w * wt;
+            im[2] = -wt / w;
+            for (int k = 0; k < m; ++k) {
+                const cplx e = 1.0 / cplx(1, w * tau[k]);
+                re[3 + k] = e.real() * wt;
+                im[3 + k] = e.imag() * wt;
+            }
+            b[2 * i] = s.z[i].real() * wt;
+            b[2 * i + 1] = s.z[i].imag() * wt;
+        }
+        QVector<double> x;
+        if (!lstsq(A, b, rows, cols, &x)) break;
+        double pos = 0, neg = 0;
+        for (int k = 0; k < m; ++k) (x[3 + k] >= 0 ? pos : neg) += std::abs(x[3 + k]);
+        const double mu = pos > 0 ? 1 - neg / pos : 0;
+        best = x;
+        bestM = m;
+        bestMu = mu;
+        // stop at the first M where over-fitting starts; below about two elements per decade mu can dip by chance
+        // before the fit is any good, so the criterion applies from there on
+        if (mu <= 0.85 && m >= mStart) break;
+    }
+    if (best.isEmpty()) return out;
+    out.ok = true;
+    out.m = bestM;
+    out.mu = bestMu;
+    QVector<double> tau(bestM);
+    for (int k = 0; k < bestM; ++k) tau[k] = tmin * std::pow(tmax / tmin, double(k) / (bestM - 1));
+    double sum = 0;
+    for (int i = 0; i < n; ++i) {
+        const double w = 2 * kPi * s.freq[i];
+        cplx z = best[0] + cplx(0, w * best[1]) + cplx(0, -best[2] / w);
+        for (int k = 0; k < bestM; ++k) z += best[3 + k] / cplx(1, w * tau[k]);
+        out.zKk << z;
+        const double mod = std::max(std::abs(s.z[i]), 1e-300);
+        const double dr = (s.z[i].real() - z.real()) / mod, di = (s.z[i].imag() - z.imag()) / mod;
+        out.resReal << dr;
+        out.resImag << di;
+        sum += std::abs(dr) + std::abs(di);
+        out.maxAbs = std::max({out.maxAbs, std::abs(dr), std::abs(di)});
+        if (std::max(std::abs(dr), std::abs(di)) > KkResult::badLimit) ++out.bad;
+    }
+    out.meanAbs = sum / (2 * n);
+    return out;
+}
+
+bool firstArc(const Spectrum &s, double *fmin, double *fmax) {
+    const int n = int(s.freq.size());
+    if (n < 4) return false;
+    QVector<int> idx(n);
+    for (int i = 0; i < n; ++i) idx[i] = i;
+    std::sort(idx.begin(), idx.end(), [&s](int a, int b) { return s.freq[a] > s.freq[b]; });
+    auto mz = [&](int k) { return -s.z[idx[k]].imag(); };
+    // the arc's top: the first local maximum of -Z'' (positive) going down in frequency
+    int top = -1;
+    for (int k = 1; k + 1 < n; ++k)
+        if (mz(k) > 0 && mz(k) >= mz(k - 1) && mz(k) > mz(k + 1)) {
+            top = k;
+            break;
+        }
+    if (top < 0) return false;
+    int low = n - 1;
+    for (int k = top + 1; k + 1 < n; ++k)
+        if (mz(k) <= mz(k - 1) && mz(k) < mz(k + 1)) {
+            low = k;
+            break;
+        }
+    *fmax = s.freq[idx[0]];
+    *fmin = s.freq[idx[low]];
+    return true;
+}
+
+}  // namespace echem

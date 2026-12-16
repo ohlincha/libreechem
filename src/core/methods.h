@@ -1,0 +1,92 @@
+// The lab's analyses, each with the checks that stop a wrong number from being reported.
+// A result carries its value only when no Stop finding stands (reportable()).
+#pragma once
+
+#include "core/checks.h"
+#include "core/eis.h"
+#include "core/measure.h"
+
+#include <QString>
+#include <QVector>
+
+namespace echem {
+
+struct Quantity {
+    QString name, unit;
+    double value = kNaN, error = 0;   // error: standard uncertainty (0: none estimated)
+};
+
+struct Result {
+    QVector<Quantity> values;   // the main result first
+    Findings findings;
+    bool reportable() const { return !blocks(findings) && !values.isEmpty() && std::isfinite(values.first().value); }
+};
+
+// ---- resistance of an electrolyte layer from a spectrum (blocking electrodes): the high-frequency intercept
+struct Intercept {
+    double r = kNaN;    // ohm
+    double f = kNaN;    // the frequency it was read at
+    bool crossing = false;   // -Z'' crosses zero there (else the point nearest the axis)
+};
+Intercept readIntercept(const Spectrum &s);
+Findings checkBlockingCell(const EisData &e, const Intercept &x);   // the spectrum suits a resistance reading
+
+// ---- calibration: cell constant (1/cm) from a KCl standard
+// KCl conductivity at temperature T (°C) for a standard labelled sigma25 (S/cm at 25 °C); NaN outside 0–40 °C.
+double kclConductivity(double sigma25, double tempC);
+Result cellConstant(const EisData &standard, double sigma25, double tempC);
+
+// ---- conductivity (S/cm) of an electrolyte or electrolyte-filled separator
+// geometry: thickness (cm) and area (cm²); or cellConstant (1/cm) > 0 from a KCl calibration (used if given).
+Result conductivity(const EisData &e, double thicknessCm, double areaCm2, double cellConstantPerCm = 0);
+
+// ---- MacMullin number: electrolyte conductivity / conductivity of the soaked separator
+struct Layered {
+    EisData data;
+    int layers = 1;
+};
+struct MacMullinInput {
+    QVector<Layered> measurements;   // one per stack (1, 2, 3 ... layers) or a single one
+    double layerThicknessCm = kNaN, areaCm2 = kNaN;
+    double sigma0 = kNaN;            // electrolyte conductivity, S/cm
+    double sigma0TempC = kNaN, measuredTempC = kNaN;
+};
+Result macMullin(const MacMullinInput &in);
+
+// ---- Bruce-Vincent transference number (Evans, Vincent, Bruce, Polymer 28, 2324, 1987)
+struct BruceVincentInput {
+    EisData before, after;
+    Curve polarisation;               // chronoamperometry at a small constant voltage
+    double dV = kNaN;                 // V; NaN: from the curve (its mean potential)
+    QString circuit = QStringLiteral("R0-p(R1,Q1)");   // R0 = electrolyte, the other R's = interface
+    bool symmetricMetalCell = false;  // the user confirms Li|electrolyte|Li (or Na|..|Na)
+    bool useMeasuredI0 = false;       // default: I0 = dV / (Rb + Ri) from the first spectrum
+};
+struct BruceVincentDetail {
+    FitResult fitBefore, fitAfter;
+    double fminBefore = 0, fmaxBefore = 0, fminAfter = 0, fmaxAfter = 0;
+    double rb0 = kNaN, ri0 = kNaN, rbss = kNaN, riss = kNaN, i0 = kNaN, i0measured = kNaN, iss = kNaN, dV = kNaN;
+};
+Result bruceVincent(const BruceVincentInput &in, BruceVincentDetail *detail = nullptr);
+
+// ---- electrochemical stability window from a linear sweep
+struct WindowInput {
+    Curve sweep;
+    double areaCm2 = kNaN;            // NaN: from the file
+    double thresholdAcm2 = 1e-5;      // current density counted as breakdown (0.01 mA/cm²)
+};
+Result stabilityWindow(const WindowInput &in);
+
+// ---- instrument check on a resistor of known value (measured with a multimeter)
+// curve: a CV or LSV across the resistor; per current range, the measured resistance and its deviation.
+struct RangeCheck {
+    int range = -1;
+    int points = 0;
+    double r = kNaN, deviation = kNaN;   // ohm, fraction
+    bool pass = false;
+};
+Result resistorCheckDc(const Curve &c, double nominalOhm, double tolerance, QVector<RangeCheck> *ranges = nullptr);
+// spectrum: EIS on the resistor; |Z| should equal it and the phase be ~0 up to the instrument's bandwidth.
+Result resistorCheckAc(const EisData &e, double nominalOhm, double tolerance);
+
+}  // namespace echem

@@ -1,0 +1,37 @@
+// Checks on measurements, fits and results: each finding is a plain verdict and what to do about it.
+// Stop findings block a result: the program shows no number while one stands.
+// The thresholds are here and in checks.cpp, with the reason for each.
+#pragma once
+
+#include "core/eis.h"
+#include "core/measure.h"
+
+#include <QString>
+#include <QVector>
+
+namespace echem {
+
+struct Finding {
+    enum Level { Note, Warning, Stop } level = Note;
+    QString text;     // what is wrong, in one or two sentences
+    QString advice;   // what to do
+};
+
+using Findings = QVector<Finding>;
+bool blocks(const Findings &f);
+QString levelName(Finding::Level l);
+
+// The spectrum itself: Kramers-Kronig residuals, AC current size, cable limits at both ends, overloads, settings.
+Findings checkSpectrum(const EisData &e, const KkResult &kk);
+
+// A fit: how well the circuit describes the data and whether each parameter is determined.
+Findings checkFit(const Circuit &c, const FitResult &r);
+
+// A current-time or sweep curve: overloads (and whether they come from autoranging), clipping at the maximum
+// current, scan rate and sampling.
+Findings checkCurve(const Curve &c);
+
+// The stray capacitance of cables and cell holder; above |Z| ≈ 1/(2π f Cstray)/10 a point shows the cables.
+constexpr double kStrayCapacitance = 20e-12;
+
+}  // namespace echem

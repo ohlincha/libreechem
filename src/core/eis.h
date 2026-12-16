@@ -1,0 +1,126 @@
+// Impedance spectra: equivalent circuits, their impedance, and fitting them to measured spectra.
+//
+// A circuit is written as elements in series (joined by "-") and parallel groups p(a,b,...), e.g.
+//     R0-p(R1,Q1)        a resistance in series with a resistance parallel to a constant-phase element
+//     R0-p(R1-W1,Q1)     Randles with a Warburg element
+// Elements (the number after the letter only names it): R resistance, C capacitance, L inductance, Q constant-phase
+// element (parameters Q and n), W semi-infinite Warburg (sigma), Ws finite-length Warburg with a transmissive
+// boundary (R, tau), Wo finite-length Warburg with a reflective boundary (R, tau).
+//
+// Fitting: complex nonlinear least squares (Levenberg-Marquardt) on Z' and Z'' together, each residual divided by
+// |Z| of the point (modulus weighting, the usual choice when |Z| spans decades); positive parameters are fitted on
+// a log scale, CPE exponents between 0 and 1. Standard errors come from the covariance matrix at the minimum.
+#pragma once
+
+#include <QString>
+#include <QStringList>
+#include <QVector>
+#include <complex>
+#include <memory>
+#include <stdexcept>
+
+namespace echem {
+
+using cplx = std::complex<double>;
+
+struct Spectrum {
+    QVector<double> freq;    // Hz
+    QVector<cplx> z;         // Z' + j Z'' (ohm); Z'' is negative for a capacitive arc
+    bool isEmpty() const { return freq.isEmpty(); }
+};
+
+struct Parameter {
+    QString name;     // e.g. R1, Q1, n1, W1_tau
+    QString unit;     // e.g. "Ω", "F", "S·sⁿ", "" (exponent)
+    double value = 0;
+    double error = 0;          // standard error after a fit (0: not fitted / fixed)
+    bool fixed = false;
+    enum Kind { Positive, Exponent, Free } kind = Positive;
+};
+
+class CircuitError : public std::runtime_error {
+public:
+    explicit CircuitError(const QString &m) : std::runtime_error(m.toStdString()) {}
+    QString message() const { return QString::fromStdString(what()); }
+};
+
+class Circuit {
+public:
+    explicit Circuit(const QString &text);   // throws CircuitError
+    ~Circuit();
+    Circuit(const Circuit &other);
+    Circuit &operator=(const Circuit &other);
+
+    QString text() const { return text_; }
+    QVector<Parameter> parameters() const;            // in order, with default values
+    cplx impedance(double freq, const QVector<double> &values) const;
+    QVector<cplx> impedance(const QVector<double> &freq, const QVector<double> &values) const;
+    int count() const;
+    struct Node;   // the parsed tree (eis.cpp)
+
+private:
+    QString text_;
+    std::unique_ptr<Node> root_;
+    QVector<Parameter> params_;
+};
+
+struct Preset {
+    QString name;      // in words
+    QString circuit;   // e.g. R0-p(R1,Q1)
+    QString use;       // when it applies
+};
+QVector<Preset> presets();
+
+// Starting values from the spectrum's shape (high-frequency intercept, arc width, the frequency of the arc's top).
+QVector<double> initialGuess(const Circuit &c, const Spectrum &s);
+
+struct FitResult {
+    bool ok = false;
+    QString message;            // why it failed, or a note
+    QVector<Parameter> params;  // fitted values and standard errors
+    double chi2 = 0;            // sum of weighted squared residuals
+    double chi2nu = 0;          // per degree of freedom
+    double meanError = 0;       // mean |Z_fit - Z| / |Z| over the points (fraction)
+    int iterations = 0;
+    int points = 0;
+};
+
+// Fits the circuit to the points of s with fmin <= f <= fmax (0: no limit), from the starting values in start
+// (fixed ones kept). Tries a few scalings of the starting values and keeps the best.
+FitResult fit(const Circuit &c, const Spectrum &s, const QVector<Parameter> &start, double fmin = 0, double fmax = 0);
+
+// The high-frequency intercept with the real axis: where -Z'' crosses 0 at the high-frequency end (interpolated),
+// else Z' at the point with the smallest |Z''| there. NaN when there is no data.
+double highFrequencyIntercept(const Spectrum &s);
+
+// Kramers-Kronig check (Lin-KK, Schönleitner et al., Electrochim. Acta 227, 127, 2017): fits the spectrum with a
+// series resistance, inductance and capacitance plus M resistor-capacitor elements whose time constants are spread
+// over the measured frequency range; M grows until over-fitting starts (mu <= 0.85). A spectrum from a linear,
+// stable, causal system is described to within its noise; large residuals mean drift, non-linearity or a bad point.
+struct KkResult {
+    bool ok = false;
+    int m = 0;                      // RC elements used
+    double mu = 0;
+    QVector<double> resReal, resImag;   // (Z - Z_KK) / |Z| per point, in the spectrum's order
+    QVector<cplx> zKk;
+    double meanAbs = 0, maxAbs = 0; // over both parts
+    int bad = 0;                    // points with a residual above badLimit
+    static constexpr double badLimit = 0.02;
+};
+KkResult linKK(const Spectrum &s);
+
+// The frequency range of the first (highest-frequency) arc: from the highest frequency down to the minimum of -Z''
+// that follows the arc's top (where a diffusion tail or a second process begins). Returns false if there is no arc.
+bool firstArc(const Spectrum &s, double *fmin, double *fmax);
+
+// Conductivity (S/cm) of a layer of thickness (cm) and area (cm²) with resistance R (ohm).
+inline double conductivity(double resistance, double thicknessCm, double areaCm2) {
+    return thicknessCm / (resistance * areaCm2);
+}
+
+// Bruce-Vincent (Evans, Vincent and Bruce 1987): t+ = Iss (dV - I0 R0) / (I0 (dV - Iss Rss)).
+inline double bruceVincent(double dV, double i0, double iss, double r0, double rss) {
+    return iss * (dV - i0 * r0) / (i0 * (dV - iss * rss));
+}
+
+}  // namespace echem
