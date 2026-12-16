@@ -135,7 +135,10 @@ private slots:
 
     void kclAndConductivity() {
         QVERIFY(std::abs(kclConductivity(1.413e-3, 25) / 1.413e-3 - 1) < 1e-9);
-        QVERIFY(std::abs(kclConductivity(12.88e-3, 18) / 12.88e-3 - 11.1667 / 12.856) < 1e-6);
+        QVERIFY(std::abs(kclConductivity(12.856e-3, 18) / 12.856e-3 - 11.1667 / 12.856) < 1e-6);
+        QVERIFY(std::abs(kclConductivity(12.88e-3, 18) / 12.88e-3 - 11.1667 / 12.856) < 1e-3);
+        // no jump between the standards (review: 39.999 vs 40 mS/cm at 0 °C)
+        QVERIFY(std::abs(kclConductivity(39.999e-3, 0) / kclConductivity(40.0e-3, 0) - 1) < 1e-4);
         QVERIFY(std::isnan(kclConductivity(1.413e-3, 60)));
         // a cell of 0.0254 cm over 2 cm² with 12.88 mS/cm at 25 °C: R = L / (σ A)
         const double K = 0.0254 / 2.0, R = K / 12.88e-3;
@@ -236,6 +239,72 @@ private slots:
         const EisData e = synth(QStringLiteral("p(R0,C0)"), {1000, 20e-12}, 1e6, 1);
         const Result ac = resistorCheckAc(e, 1000, 0.01);
         QVERIFY(ac.values[0].value > 5e4 && ac.values[0].value < 2e5);   // 1 % at about 1/(2π·1k·20p)/7
+    }
+
+    void bulkArc() {
+        // leads 5 Ω, a bulk arc of 95 Ω (polymer: R ∥ geometric capacitance), then the blocking line
+        const EisData e = synth(QStringLiteral("R0-p(R1,C1)-Q1"), {5, 95, 1e-8, 1e-6, 0.9}, 1e7, 0.1);
+        const Intercept liquid = readIntercept(e.s);
+        QVERIFY(liquid.arc);
+        QVERIFY(std::abs(liquid.r - 5) < 1);
+        QVERIFY(has(checkBlockingCell(e, liquid), Finding::Warning, QStringLiteral("An arc of")));
+        const Intercept polymer = readIntercept(e.s, true);
+        QVERIFY(std::abs(polymer.r - 100) < 5);
+        // the same arc, but the spectrum stops inside it: no blocking line, not reportable
+        const EisData open = synth(QStringLiteral("R0-p(R1,C1)-Q1"), {5, 95, 1e-7, 1e-4, 0.9}, 1e6, 8e3);
+        const Intercept x = readIntercept(open.s, true);
+        QVERIFY(x.arcOpen);
+        QVERIFY(blocks(checkBlockingCell(open, x)));
+    }
+
+    void windowFirstSweepAndBounds() {
+        Curve c;   // a CV: 3 -> 4.5 V and back, never reaching the threshold
+        for (int k = 0; k <= 300; ++k) {
+            const double v = k <= 150 ? 3.0 + k * 0.01 : 4.5 - (k - 150) * 0.01;
+            c.t << k * 10.0, c.v << v, c.i << 1e-8;
+        }
+        WindowInput in;
+        in.sweep = c;
+        in.areaCm2 = 1;
+        Result r = stabilityWindow(in);
+        QVERIFY(r.values[0].name.startsWith(QStringLiteral("Stable up to")));
+        QVERIFY(std::abs(r.values[0].value - 4.5) < 0.02);
+        QVERIFY(has(r.findings, Finding::Note, QStringLiteral("only the first sweep")));
+        for (double &v : in.sweep.v) v = 6 - v;   // cathodic
+        for (double &i : in.sweep.i) i = -i;
+        r = stabilityWindow(in);
+        QVERIFY(r.values[0].name.startsWith(QStringLiteral("Stable down to")));
+        // a crossing in the last three points is found (loop bound)
+        Curve d;
+        for (int k = 0; k < 20; ++k) d.t << k, d.v << 3 + k * 0.1, d.i << (k >= 17 ? 1e-3 : 1e-9);
+        in.sweep = d;
+        r = stabilityWindow(in);
+        QVERIFY(std::abs(r.values[0].value - 4.7) < 1e-9);
+    }
+
+    void csvUnits() {
+        QTemporaryDir dir;
+        const QString p = dir.filePath(QStringLiteral("z.csv"));
+        QFile f(p);
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write("Freq (Hz),Z' (Ohm.cm2),-Z'' (Ohm.cm2)\n1000,1,1\n100,2,2\n10,3,3\n");
+        f.close();
+        bool refused = false;
+        try {
+            loadImpedance(p);
+        } catch (const LoadError &e) {
+            refused = e.message().contains(QStringLiteral("per area"));
+        }
+        QVERIFY(refused);
+        // a text column (time stamp) does not stop the rows being read; "mV vs. Ref." is mV
+        const QString q = dir.filePath(QStringLiteral("ca.csv"));
+        QFile g(q);
+        QVERIFY(g.open(QIODevice::WriteOnly));
+        g.write("Stamp,Time (s),E (mV vs. Ref.),I (mA)\n12:00:00,0,10,0.5\n12:00:01,1,10,0.4\n");
+        g.close();
+        const Curve c = loadCurve(q);
+        QCOMPARE(c.t.size(), 2);
+        QCOMPARE(c.v[0], 0.01);
     }
 
     void csvLoading() {

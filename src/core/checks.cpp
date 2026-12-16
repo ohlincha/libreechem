@@ -83,6 +83,7 @@ Findings checkSpectrum(const EisData &e, const KkResult &kk) {
             }
         const double share = double(kk.bad) / n;
         QString where, why, advice;
+        bool atEnd = true;   // failures at one end can be left out of fits; spread ones cannot
         if (inLow >= 0.8 * kk.bad && lo <= fmin * 1.001) {
             where = QStringLiteral("at the low-frequency end (below %1)").arg(hz(hi * 1.01));
             why = QStringLiteral("The cell changed while the slow points were measured (drift, e.g. a film growing or the "
@@ -94,6 +95,7 @@ Findings checkSpectrum(const EisData &e, const KkResult &kk) {
             why = QStringLiteral("At high frequencies the cables and the instrument's bandwidth distort the spectrum.");
             advice = QStringLiteral("Leave these points out of fits; use short leads.");
         } else {
+            atEnd = false;
             where = QStringLiteral("between %1 and %2").arg(hz(lo), hz(hi));
             why = QStringLiteral("Noise, a non-linear response (amplitude too large) or a change in the cell during the "
                                  "measurement.");
@@ -103,8 +105,8 @@ Findings checkSpectrum(const EisData &e, const KkResult &kk) {
                     QStringLiteral("%1 of %2 points fail the Kramers–Kronig check %3 (residual above %4). %5")
                         .arg(kk.bad).arg(n).arg(where, pct(KkResult::badLimit), why),
                     advice);
-        if (share > 0.3)
-            out << make(Finding::Warning, QStringLiteral("Most of the spectrum is inconsistent: results from it are unreliable."),
+        if (share > 0.3 && !atEnd)
+            out << make(Finding::Stop, QStringLiteral("A large part of the spectrum (%1) is inconsistent: results from it are unreliable.").arg(pct(share)),
                         QStringLiteral("Repeat the measurement after the cell has settled."));
     }
 
@@ -236,10 +238,30 @@ Findings checkFit(const Circuit &c, const FitResult &r) {
                     QStringLiteral("The circuit describes the data only roughly (mean deviation %1).").arg(pct(r.meanError)),
                     QStringLiteral("Look at where the fitted line leaves the points; a missing element or a range that "
                                    "includes drifting points are the usual causes."));
-    if (!r.message.isEmpty())
+    if (!r.determined)
+        out << make(Finding::Stop, QStringLiteral("Some parameters cannot be told apart by the data: their uncertainties are undefined."),
+                    QStringLiteral("Fix one of them (tick Fixed) or use a simpler circuit."));
+    else if (!r.message.isEmpty())
         out << make(Finding::Warning, r.message.left(1).toUpper() + r.message.mid(1) + QLatin1Char('.'));
+    if (!r.converged)
+        out << make(Finding::Stop, QStringLiteral("The fit stopped at its iteration limit without settling."),
+                    QStringLiteral("Try other starting values (edit a parameter), a narrower range or a simpler circuit."));
     for (const Parameter &p : r.params) {
         if (p.fixed) continue;
+        if (p.atLimit) {
+            if (p.kind == Parameter::Exponent && p.value > 0.9)
+                out << make(Finding::Warning,
+                            QStringLiteral("%1 reached its upper limit (%2): the element acts as an ideal capacitor.")
+                                .arg(p.name).arg(p.value, 0, 'f', 3),
+                            QStringLiteral("Replace the Q element with a C."));
+            else
+                out << make(Finding::Warning,
+                            QStringLiteral("%1 ran to the edge of its range (%2): the element is probably not needed.")
+                                .arg(p.name).arg(p.value, 0, 'g', 3),
+                            QStringLiteral("Remove it from the circuit."));
+            continue;
+        }
+        if (!r.determined) continue;   // undetermined as a whole: said once above
         if (p.kind == Parameter::Positive) {
             if (p.value < 1e-9 && p.unit == QStringLiteral("Ω"))
                 out << make(Finding::Warning, QStringLiteral("%1 went to zero: the element is not needed.").arg(p.name),
@@ -247,13 +269,14 @@ Findings checkFit(const Circuit &c, const FitResult &r) {
             else if (p.value > 1e12 && p.unit == QStringLiteral("Ω"))
                 out << make(Finding::Warning, QStringLiteral("%1 went to infinity: the element is not needed.").arg(p.name),
                             QStringLiteral("Remove it from the circuit."));
-            else if (p.error > 0.5 * p.value)
-                out << make(Finding::Warning,
+            else if (!(p.error <= 0.5 * p.value))
+                out << make(Finding::Stop,
                             QStringLiteral("%1 is not determined by the data (±%2).").arg(p.name, pct(p.error / p.value)),
                             QStringLiteral("Do not report it. Widen the frequency range, or fix or remove a parameter."));
         } else if (p.kind == Parameter::Exponent) {
-            if (p.error > 0.1)
-                out << make(Finding::Warning, QStringLiteral("%1 is not determined by the data (±%2).").arg(p.name).arg(p.error, 0, 'f', 2));
+            if (!(p.error <= 0.1))
+                out << make(Finding::Stop, QStringLiteral("%1 is not determined by the data (±%2).").arg(p.name).arg(p.error, 0, 'f', 2),
+                            QStringLiteral("Widen the frequency range, or fix or remove a parameter."));
             else if (p.value < 0.5)
                 out << make(Finding::Note,
                             QStringLiteral("%1 = %2: below 0.5 the element behaves more like diffusion than a capacitance.")

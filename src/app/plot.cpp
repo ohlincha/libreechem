@@ -47,7 +47,7 @@ void Plot::clear() {
     update();
 }
 
-QRectF Plot::area() const { return QRectF(78, 16, width() - 96, height() - 62); }
+QRectF Plot::area() const { return QRectF(78, 16, std::max(10, width() - 96), std::max(10, height() - 62)); }
 
 bool Plot::usable(const QPointF &p) const {
     return std::isfinite(p.x()) && std::isfinite(p.y()) && (!m_logX || p.x() > 0) && (!m_logY || p.y() > 0);
@@ -70,7 +70,7 @@ void Plot::bounds() {
             c = std::min(c, p.y() - s.yErr[i]);
             d = std::max(d, p.y() + s.yErr[i]);
         }
-    if (!std::isfinite(a)) a = 0, b = 1, c = 0, d = 1;
+    if (!std::isfinite(a) || !std::isfinite(b) || !std::isfinite(c) || !std::isfinite(d)) a = 0, b = 1, c = 0, d = 1;
     if (m_xMax > 0) b = tx(m_xMax);
     if (b - a < 1e-12) a -= 0.5, b += 0.5;
     if (d - c < 1e-12) c -= 0.5, d += 0.5;
@@ -108,7 +108,9 @@ double Plot::py(double y) const {
 }
 
 static QVector<double> linTicks(double a, double b, int want) {
+    if (!std::isfinite(a) || !std::isfinite(b) || !(b > a) || want < 1) return {};
     const double raw = (b - a) / want, mag = std::pow(10.0, std::floor(std::log10(raw)));
+    if (!(mag > 0) || !std::isfinite(mag)) return {};
     double step = mag;
     for (double m : {1.0, 2.0, 2.5, 5.0, 10.0})
         if (m * mag >= raw) {

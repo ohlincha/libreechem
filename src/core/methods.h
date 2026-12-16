@@ -24,11 +24,17 @@ struct Result {
 
 // ---- resistance of an electrolyte layer from a spectrum (blocking electrodes): the high-frequency intercept
 struct Intercept {
-    double r = kNaN;    // ohm
+    double r = kNaN;    // ohm: the resistance used
     double f = kNaN;    // the frequency it was read at
     bool crossing = false;   // -Z'' crosses zero there (else the point nearest the axis)
+    double rHigh = kNaN;     // the high-frequency intercept
+    bool arc = false;        // an arc lies between the high-frequency intercept and the blocking line
+    bool arcOpen = false;    // ... and it is still open at the lowest frequency (no blocking line reached)
+    double rArc = kNaN, fArc = kNaN;   // the foot of the blocking line (the arc's low-frequency end)
+    bool bulkArc = false;    // r is the arc's end (polymer / solid electrolyte), not the high-frequency intercept
 };
-Intercept readIntercept(const Spectrum &s);
+// bulkArc: for a polymer or solid electrolyte the bulk is the arc (R ∥ geometric capacitance): read at its end
+Intercept readIntercept(const Spectrum &s, bool bulkArc = false);
 Findings checkBlockingCell(const EisData &e, const Intercept &x);   // the spectrum suits a resistance reading
 
 // ---- calibration: cell constant (1/cm) from a KCl standard
@@ -38,7 +44,7 @@ Result cellConstant(const EisData &standard, double sigma25, double tempC);
 
 // ---- conductivity (S/cm) of an electrolyte or electrolyte-filled separator
 // geometry: thickness (cm) and area (cm²); or cellConstant (1/cm) > 0 from a KCl calibration (used if given).
-Result conductivity(const EisData &e, double thicknessCm, double areaCm2, double cellConstantPerCm = 0);
+Result conductivity(const EisData &e, double thicknessCm, double areaCm2, double cellConstantPerCm = 0, bool bulkArc = false);
 
 // ---- MacMullin number: electrolyte conductivity / conductivity of the soaked separator
 struct Layered {

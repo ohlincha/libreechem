@@ -36,6 +36,7 @@ struct Parameter {
     double error = 0;          // standard error after a fit (0: not fitted / fixed)
     bool fixed = false;
     enum Kind { Positive, Exponent, Free } kind = Positive;
+    bool atLimit = false;      // after a fit: ran to a bound (an exponent at 1, a value to 0 or ∞); no uncertainty
 };
 
 class CircuitError : public std::runtime_error {
@@ -93,6 +94,8 @@ struct FitResult {
     double meanError = 0;       // mean |Z_fit - Z| / |Z| over the points (fraction)
     int iterations = 0;
     int points = 0;
+    bool converged = true;      // false: stopped at the iteration limit
+    bool determined = true;     // false: some parameters cannot be told apart (no finite uncertainties)
 };
 
 // Fits the circuit to the points of s with fmin <= f <= fmax (0: no limit), from the starting values in start
@@ -112,7 +115,7 @@ Choice chooseCircuit(const Spectrum &s, double fmin = 0, double fmax = 0);
 // else Z' at the point with the smallest |Z''| there. NaN when there is no data.
 double highFrequencyIntercept(const Spectrum &s);
 
-// Kramers-Kronig check (Lin-KK, Schönleitner et al., Electrochim. Acta 227, 127, 2017): fits the spectrum with a
+// Kramers-Kronig check (Lin-KK, Schönleber et al., Electrochim. Acta 131, 20, 2014): fits the spectrum with a
 // series resistance, inductance and capacitance plus M resistor-capacitor elements whose time constants are spread
 // over the measured frequency range; M grows until over-fitting starts (mu <= 0.85). A spectrum from a linear,
 // stable, causal system is described to within its noise; large residuals mean drift, non-linearity or a bad point.
