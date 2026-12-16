@@ -52,6 +52,6 @@ private:
     QThread *thread_ = nullptr;
     std::atomic_bool halt_{false}, stopAll_{false};
     double ocp_ = 0;
-    QStringList analysed_, files_;
+    QStringList analysed_, files_, during_;
     QString started_;
 };

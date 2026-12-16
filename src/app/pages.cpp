@@ -14,6 +14,7 @@
 #include <QLineEdit>
 #include <QMimeData>
 #include <QPushButton>
+#include <QDir>
 #include <QFontInfo>
 #include <QSettings>
 #include <QSpinBox>
@@ -980,6 +981,15 @@ public:
         connect(curve_, &FileSlot::changed, this, [this](const QString &path) {
             errC_.clear();
             okC_ = tryLoad(path, &c_, &errC_);
+            // spectra taken during this polarisation sit next to it: "<name> spectrum 1.DTA", ...
+            during_.clear();
+            const QFileInfo fi(path);
+            const QStringList sib = QDir(fi.absolutePath()).entryList({fi.completeBaseName() + QStringLiteral(" spectrum *.DTA")}, QDir::Files, QDir::Name);
+            for (const QString &f : sib) {
+                EisData e;
+                QString err;
+                if (tryLoad(QDir(fi.absolutePath()).filePath(f), &e, &err)) during_ << e;
+            }
             recompute();
         });
         connect(cell_, &QCheckBox::toggled, this, &Page::recompute);
@@ -1002,6 +1012,7 @@ public:
         errB_.clear(), errA_.clear(), errC_.clear();
         d_ = BruceVincentDetail{};
         for (FileSlot *s : {before_, curve_, after_}) s->clear();
+        during_.clear();
         cell_->setChecked(false);
         recompute();
     }
@@ -1046,9 +1057,15 @@ public:
             for (double i : c_.i) imax = std::max(imax, std::abs(i));
             const double f = currentScale(imax).f, sign = c_.i.last() < 0 ? -1 : 1;
             cv.series << Plot::Series{{QPointF(c_.t.first(), sign * d_.iss * f), QPointF(c_.t.last(), sign * d_.iss * f)}, cFit, true, false,
-                                      QStringLiteral("Iss"), {}, {}};
+                                      QStringLiteral("Iₛₛ"), {}, {}};
         }
-        return {ny, cv};
+        if (d_.duringTplus.isEmpty()) return {ny, cv};
+        View tv{QStringLiteral("t₊ over time"), {}, QStringLiteral("Polarisation time (h)"), QStringLiteral("t₊"), false, false, false, {}};
+        Plot::Series pts{{}, cData, true, true, QStringLiteral("t₊ at each spectrum"), {}, {}};
+        for (int k = 0; k < d_.duringTplus.size(); ++k) pts.pts << QPointF(d_.duringT[k] / 3600, d_.duringTplus[k]);
+        tv.series << pts;
+        tv.series << Plot::Series{{QPointF(0, 0), QPointF(0, 1)}, QColor(), false, false, QString(), {}, {}};   // the axis 0–1
+        return {ny, cv, tv};
     }
 
 protected:
@@ -1072,6 +1089,7 @@ protected:
         in.symmetricMetalCell = cell_->isChecked();
         in.metal = metal_->currentData().toString();
         in.useMeasuredI0 = i0_->currentIndex() == 1;
+        in.during = during_;
         result_ = bruceVincent(in, &d_);
     }
 
@@ -1081,6 +1099,7 @@ private:
     QComboBox *circuit_, *i0_;
     QDoubleSpinBox *dv_;
     EisData b_, a_;
+    QVector<EisData> during_;
     Curve c_;
     bool okB_ = false, okA_ = false, okC_ = false, circuitOk_ = false;
     Circuit circ_{QStringLiteral("R0")};

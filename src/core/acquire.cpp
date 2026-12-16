@@ -84,6 +84,7 @@ bool writeDta(const QString &path, const Step &s, const QVector<Point> &pts, con
         o << "FREQFINAL\tQUANT\t" << num(s.fEnd) << "\tFinal Fre&q. (Hz)\r\n";
         o << "PTSPERDEC\tQUANT\t" << num(s.perDecade) << "\tPoints/&decade\r\n";
         o << "VAC\tQUANT\t" << num(s.vacMv) << "\tAC &Voltage (mV rms)\r\n";
+        if (s.t0 > 0) o << "TPOL\tQUANT\t" << num(s.t0) << "\tPolarisation time (s)\r\n";   // a spectrum during a hold
         break;
     case Technique::Hold:
         o << "VSTEP1\tPOTEN\t" << num(s.value) << "\t" << (s.vsOcp ? "T" : "F") << "\tPre-step V (V)\r\n";
