@@ -23,5 +23,8 @@ battery cycler possibly later). C++17/Qt6 (like LibreDrop); installers by GitHub
   Toolkit) is vendor software: never publish it or excerpts. Control of the potentiostat: our own driver
   for the 1010E (USB 0BD8:0030), no Gamry software at run time; worked out privately on beryllium
   (`~/work/instruments/gamry/re`: Ghidra output, VM with a stand-in USB DLL, Tick recordings). LibreEchem never
-  sends a command the vendor software wasn't seen to send, and never uploads vendor firmware.
+  sends a command TYPE the vendor software wasn't seen to send, and never uploads vendor firmware. Values: our
+  encoder must match the vendor software byte for byte over many settings (scripted in the VM with the stand-in
+  instrument), only within the ranges the vendor software accepts; a short sniff on the real 1010E confirms the VM
+  matches the instrument before the driver is unlocked (Andy, 2026-12-17: we can't record every permutation).
 - Follow `../knowledge/design/gui-guidelines.md`; About names C. André Ohlin, Umeå University.
