@@ -1,0 +1,52 @@
+cmake_minimum_required(VERSION 3.21)
+project(LibreEchem VERSION 0.2.0 LANGUAGES CXX)
+
+# LibreEchem: open software for electrochemistry. So far: DTA Converter (Gamry .DTA -> Excel/CSV).
+# Layout:  src/core  data files and their export (Qt Core): shared with the coming LibreEchem program
+#          src/cli   dtaconvert (command line)      src/gui  DTA Converter (Qt Widgets)
+#          tests     QtTest unit tests (public sample files in tests/data)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_AUTOMOC ON)
+
+find_package(Qt6 6.2 REQUIRED COMPONENTS Core)
+
+add_compile_definitions(LIBREECHEM_VERSION="${PROJECT_VERSION}")
+if(MSVC)
+  add_compile_options(/W4 /permissive- /utf-8)
+  add_compile_definitions(NOMINMAX)
+else()
+  add_compile_options(-Wall -Wextra)
+endif()
+
+file(GLOB CORE_SOURCES CONFIGURE_DEPENDS src/core/*.cpp src/core/*.h)
+add_library(echem_core STATIC ${CORE_SOURCES})
+target_include_directories(echem_core PUBLIC src)
+target_link_libraries(echem_core PUBLIC Qt6::Core)
+
+add_executable(dtaconvert src/cli/main.cpp)
+target_link_libraries(dtaconvert PRIVATE echem_core)
+
+option(LIBREECHEM_GUI "Build the graphical program" ON)
+if(LIBREECHEM_GUI)
+  find_package(Qt6 REQUIRED COMPONENTS Widgets)
+  file(GLOB GUI_SOURCES CONFIGURE_DEPENDS src/gui/*.cpp src/gui/*.h)
+  qt_add_executable(dta-converter WIN32 MACOSX_BUNDLE ${GUI_SOURCES})
+  qt_add_resources(dta-converter icon PREFIX "/" BASE resources FILES resources/icon.png)
+  target_link_libraries(dta-converter PRIVATE echem_core Qt6::Widgets)
+  set_target_properties(dta-converter PROPERTIES OUTPUT_NAME DTAConverter)
+endif()
+
+include(cmake/Install.cmake)
+
+enable_testing()
+find_package(Qt6 REQUIRED COMPONENTS Test)
+file(GLOB TEST_SOURCES CONFIGURE_DEPENDS tests/test_*.cpp)
+foreach(src ${TEST_SOURCES})
+  get_filename_component(name ${src} NAME_WE)
+  add_executable(${name} ${src})
+  target_link_libraries(${name} PRIVATE echem_core Qt6::Test)
+  target_compile_definitions(${name} PRIVATE TEST_DATA="${CMAKE_CURRENT_SOURCE_DIR}/tests/data")
+  add_test(NAME ${name} COMMAND ${name})
+endforeach()

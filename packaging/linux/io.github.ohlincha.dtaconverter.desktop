@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=DTA Converter
+GenericName=Data File Converter
+Comment=Gamry data files (.DTA) to Excel and CSV
+Exec=DTAConverter %F
+Icon=io.github.ohlincha.dtaconverter
+Terminal=false
+Categories=Science;Chemistry;
+Keywords=Gamry;DTA;potentiostat;electrochemistry;impedance;Excel;CSV;
+StartupWMClass=DTAConverter

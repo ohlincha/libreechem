@@ -1,0 +1,185 @@
+name: Build installers
+# Installers for Linux (.deb: Debian 13, Ubuntu 24.04), Windows (Setup.exe) and macOS (universal .dmg), each installed
+# and tested on a clean system. A tag v* publishes a GitHub release with whatever built; manual runs
+# (workflow_dispatch) only keep the files as run artifacts.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+env:
+  QT_VERSION: "6.8.3"
+
+jobs:
+  deb:
+    name: Linux .deb (${{ matrix.tag }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { image: "debian:trixie", tag: debian13 }
+          - { image: "ubuntu:24.04", tag: ubuntu24.04 }
+    runs-on: ubuntu-24.04
+    container: ${{ matrix.image }}
+    steps:
+      - name: Build tools and libraries
+        run: |
+          apt-get update -qq
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq git cmake ninja-build g++ dpkg-dev file python3 \
+            qt6-base-dev libgl1-mesa-dev
+      - uses: actions/checkout@v4
+      - name: Version
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          echo "LE_VERSION=$(packaging/version.sh)" >> "$GITHUB_ENV"
+      - run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr
+      - run: cmake --build build
+      - run: ctest --test-dir build --output-on-failure
+      - name: Package
+        run: |
+          (cd build && cpack)
+          mkdir -p dist
+          for f in build/dta-converter_*.deb; do mv "$f" "dist/$(basename "${f%.deb}")_${{ matrix.tag }}.deb"; done
+          dpkg-deb -I dist/*.deb
+          dpkg-deb -c dist/*.deb
+      - name: Install with apt and test
+        run: |
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends ./dist/*.deb
+          dpkg -s dta-converter | grep -E '^(Version|Depends|Recommends):'
+          for f in /usr/bin/DTAConverter /usr/bin/dtaconvert /usr/share/applications/io.github.ohlincha.dtaconverter.desktop \
+                   /usr/share/icons/hicolor/256x256/apps/io.github.ohlincha.dtaconverter.png /usr/share/doc/dta-converter/copyright; do
+            test -e "$f" || { echo "missing: $f"; exit 1; }
+          done
+          dtaconvert convert --xlsx --csv --out out tests/data || true
+          test -s out/eispot_data.xlsx && test -s out/eispot_data_ZCURVE.csv
+          python3 -c "import zipfile,glob; assert all(zipfile.ZipFile(p).testzip() is None for p in glob.glob('out/*.xlsx'))"
+          QT_QPA_PLATFORM=offscreen DTACONVERTER_SHOT=shot.png,2 DTAConverter tests/data
+          test -s shot.png
+      - uses: actions/upload-artifact@v4
+        with: { name: "deb-${{ matrix.tag }}", path: dist/*.deb, if-no-files-found: error }
+
+  windows:
+    name: Windows installer
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: jurplel/install-qt-action@v4
+        with: { version: "${{ env.QT_VERSION }}", arch: win64_msvc2022_64, cache: true }
+      - uses: ilammy/msvc-dev-cmd@v1
+      - name: Version
+        shell: bash
+        run: echo "LE_VERSION=$(packaging/version.sh)" >> "$GITHUB_ENV"
+      - run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+      - run: cmake --build build
+      - run: ctest --test-dir build --output-on-failure
+      - run: cmake --install build --prefix dist/DTAConverter
+      - name: Deploy Qt
+        run: |
+          $d = "dist\DTAConverter"
+          foreach ($exe in "DTAConverter.exe", "dtaconvert.exe") {
+            windeployqt --release --no-compiler-runtime --no-translations --no-system-d3d-compiler --no-opengl-sw "$d\$exe"
+            if ($LASTEXITCODE -ne 0) { throw "windeployqt $exe failed" }
+          }
+          Copy-Item "$env:QT_ROOT_DIR\plugins\platforms\qoffscreen.dll" "$d\platforms\"
+          Get-ChildItem -Recurse -File $d | ForEach-Object { $_.FullName.Substring((Resolve-Path $d).Path.Length + 1) }
+          "total {0:N1} MB" -f ((Get-ChildItem -Recurse -File $d | Measure-Object Length -Sum).Sum / 1MB)
+      - name: Installer (Inno Setup)
+        run: |
+          if (-not (Get-Command iscc -ErrorAction SilentlyContinue)) {
+            $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+            if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress | Out-Null }
+            $env:PATH += ";${env:ProgramFiles(x86)}\Inno Setup 6"
+          }
+          iscc /Qp "/DAppVersion=$env:LE_VERSION" packaging\windows\dta-converter.iss
+          if ($LASTEXITCODE -ne 0) { throw "iscc failed" }
+      - name: Install silently and test the installed program (clean PATH, no Qt environment)
+        env: { QT_QPA_PLATFORM: offscreen }
+        run: |
+          $app = "C:\DTAConverter-test"
+          $p = Start-Process "dist\DTA-Converter-$env:LE_VERSION-Windows-x64-Setup.exe" -Wait -PassThru -ArgumentList `
+                 "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CURRENTUSER", "/DIR=$app", "/LOG=setup.log"
+          if ($p.ExitCode -ne 0) { Get-Content setup.log; throw "setup failed ($($p.ExitCode))" }
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot;$env:SystemRoot\System32\WindowsPowerShell\v1.0"
+          Remove-Item env:QT_PLUGIN_PATH -ErrorAction SilentlyContinue
+          & "$app\dtaconvert.exe" convert --xlsx --csv --out out tests\data
+          if (-not (Test-Path out\eispot_data.xlsx)) { throw "installed converter failed" }
+          $env:DTACONVERTER_SHOT = "shot.png,2"
+          $g = Start-Process "$app\DTAConverter.exe" -ArgumentList "tests\data" -Wait -PassThru -NoNewWindow
+          if (-not (Test-Path shot.png)) { throw "GUI did not run ($($g.ExitCode))" }
+      - uses: actions/upload-artifact@v4
+        with: { name: windows-setup, path: "dist/DTA-Converter-*-Windows-x64-Setup.exe", if-no-files-found: error }
+
+  macos:
+    name: macOS dmg (universal)
+    runs-on: macos-15
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "12.0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: jurplel/install-qt-action@v4
+        with: { version: "${{ env.QT_VERSION }}", cache: true }
+      - run: brew install ninja
+      - name: Version
+        run: echo "LE_VERSION=$(packaging/version.sh)" >> "$GITHUB_ENV"
+      - run: >
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
+          -DCMAKE_OSX_DEPLOYMENT_TARGET=$MACOSX_DEPLOYMENT_TARGET
+      - run: cmake --build build
+      - run: ctest --test-dir build --output-on-failure
+      - run: cmake --install build --prefix dist-mac
+      - name: Deploy Qt, sign ad hoc, test
+        run: |
+          APP=dist-mac/DTAConverter.app
+          macdeployqt "$APP" -executable="$APP/Contents/MacOS/dtaconvert" -libpath="$QT_ROOT_DIR/lib"
+          cp "$QT_ROOT_DIR/plugins/platforms/libqoffscreen.dylib" "$APP/Contents/PlugIns/platforms/"
+          install_name_tool -add_rpath @loader_path/../../Frameworks "$APP/Contents/PlugIns/platforms/libqoffscreen.dylib"
+          codesign --force --deep --sign - "$APP"
+          codesign --verify --deep --strict "$APP"
+          lipo -archs "$APP/Contents/MacOS/DTAConverter"
+          env -u QT_PLUGIN_PATH "$APP/Contents/MacOS/dtaconvert" convert --xlsx --csv --out out tests/data || true
+          test -s out/eispot_data.xlsx
+          python3 -c "import zipfile,glob; assert all(zipfile.ZipFile(p).testzip() is None for p in glob.glob('out/*.xlsx'))"
+          env -u QT_PLUGIN_PATH QT_QPA_PLATFORM=offscreen DTACONVERTER_SHOT=shot.png,2 "$APP/Contents/MacOS/DTAConverter" tests/data
+          test -s shot.png
+      - name: dmg
+        run: |
+          mkdir -p dmg dist
+          ditto dist-mac/DTAConverter.app "dmg/DTA Converter.app"
+          ln -s /Applications dmg/Applications
+          out="dist/DTA-Converter-$LE_VERSION-macOS-universal.dmg"
+          for i in 1 2 3; do hdiutil create -volname "DTA Converter" -srcfolder dmg -ov -format UDZO "$out" && break; sleep 10; done
+          test -f "$out" && ls -l "$out"
+      - uses: actions/upload-artifact@v4
+        with: { name: macos-dmg, path: "dist/DTA-Converter-*-macOS-universal.dmg", if-no-files-found: error }
+
+  release:
+    name: GitHub release
+    if: startsWith(github.ref, 'refs/tags/v') && !cancelled()
+    needs: [deb, windows, macos]
+    runs-on: ubuntu-24.04
+    permissions: { contents: write }
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { path: files, merge-multiple: true }
+      - name: Create or update the release
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          ls -l files
+          tag="${GITHUB_REF#refs/tags/}"
+          gh release view "$tag" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 ||
+            gh release create "$tag" -R "$GITHUB_REPOSITORY" --title "DTA Converter ${tag#v}" \
+              --notes "DTA Converter ${tag#v}: Gamry .DTA files to Excel and CSV. Installers for Windows, macOS and Linux."
+          gh release upload "$tag" files/* -R "$GITHUB_REPOSITORY" --clobber
+
+  apt:
+    # rebuild the APT repository (ohlincha/apt) now, rather than at its next timer run
+    if: ${{ !cancelled() && startsWith(github.ref, 'refs/tags/v') && needs.release.result == 'success' }}
+    needs: release
+    runs-on: ubuntu-latest
+    steps:
+      - name: Start the APT rebuild
+        env:
+          GH_TOKEN: ${{ secrets.APT_DISPATCH_TOKEN }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then echo "No APT_DISPATCH_TOKEN secret: skipped"; exit 0; fi
+          gh workflow run publish.yml -R ohlincha/apt --ref main
