@@ -1,0 +1,254 @@
+// Analysis tests on synthetic data with known answers.
+#include "core/checks.h"
+#include "core/eis.h"
+#include "core/measure.h"
+#include "core/methods.h"
+
+#include <QTemporaryDir>
+#include <QTest>
+#include <cmath>
+#include <random>
+
+using namespace echem;
+
+namespace {
+QVector<double> logFreqs(double hi, double lo, int perDecade) {
+    QVector<double> f;
+    const int n = int(std::round(std::log10(hi / lo) * perDecade));
+    for (int k = 0; k <= n; ++k) f << hi * std::pow(10.0, -double(k) / perDecade);
+    return f;
+}
+
+EisData synth(const QString &circuit, const QVector<double> &values, double hi = 1e5, double lo = 0.1, double noise = 0,
+              double vac = 0.005) {
+    EisData e;
+    const Circuit c(circuit);
+    e.s.freq = logFreqs(hi, lo, 10);
+    std::mt19937 rng(7);
+    std::normal_distribution<double> g(0, noise);
+    for (double f : e.s.freq) {
+        cplx z = c.impedance(f, values);
+        if (noise > 0) z = cplx(z.real() + g(rng) * std::abs(z), z.imag() + g(rng) * std::abs(z));
+        e.s.z << z;
+    }
+    e.vacRms = vac;
+    e.meta.path = QStringLiteral("synthetic.DTA");
+    return e;
+}
+
+bool has(const Findings &f, Finding::Level l, const QString &part) {
+    for (const Finding &x : f)
+        if (x.level == l && x.text.contains(part)) return true;
+    return false;
+}
+}  // namespace
+
+class TestEis : public QObject {
+    Q_OBJECT
+private slots:
+    void circuitParsing() {
+        const Circuit c(QStringLiteral("R0-p(R1,Q1)-Ws2"));
+        const QVector<Parameter> p = c.parameters();
+        QCOMPARE(p.size(), 6);
+        QCOMPARE(p[0].name, QStringLiteral("R0"));
+        QCOMPARE(p[3].name, QStringLiteral("n1"));
+        QCOMPARE(p[4].name, QStringLiteral("Ws2_R"));
+        QVERIFY_THROWS_EXCEPTION(CircuitError, Circuit(QStringLiteral("R0-p(R1")));
+        QVERIFY_THROWS_EXCEPTION(CircuitError, Circuit(QStringLiteral("R0-X1")));
+        QVERIFY_THROWS_EXCEPTION(CircuitError, Circuit(QStringLiteral("R1-R1")));
+    }
+
+    void impedanceValues() {
+        const Circuit c(QStringLiteral("R0-p(R1,C1)"));
+        const QVector<double> v{10, 100, 1e-6};
+        QVERIFY(std::abs(c.impedance(1e-6, v) - cplx(110, 0)) < 1e-3);   // DC: R0 + R1
+        QVERIFY(std::abs(c.impedance(1e9, v) - cplx(10, 0)) < 1e-3);     // high f: R0
+        const double fPeak = 1 / (2 * M_PI * 100 * 1e-6);                 // top of the arc: -Z'' = R1/2
+        QVERIFY(std::abs(-c.impedance(fPeak, v).imag() - 50) < 1e-6);
+    }
+
+    void fitRecoversParameters() {
+        const QVector<double> truth{12, 340, 2e-5, 0.85};
+        const EisData e = synth(QStringLiteral("R0-p(R1,Q1)"), truth, 1e5, 0.1, 0.002);
+        const Circuit c(QStringLiteral("R0-p(R1,Q1)"));
+        QVector<Parameter> start = c.parameters();
+        const QVector<double> g = initialGuess(c, e.s);
+        for (int k = 0; k < start.size(); ++k) start[k].value = g[k];
+        const FitResult r = fit(c, e.s, start);
+        QVERIFY2(r.ok, qPrintable(r.message));
+        for (int k = 0; k < 4; ++k) QVERIFY2(std::abs(r.params[k].value / truth[k] - 1) < 0.03, qPrintable(r.params[k].name));
+        QVERIFY(r.meanError < 0.01);
+        QVERIFY(r.params[1].error > 0);
+        QVERIFY(!blocks(checkFit(c, r)));
+    }
+
+    void kramersKronig() {
+        const EisData good = synth(QStringLiteral("R0-p(R1,Q1)-p(R2,Q2)"), {5, 50, 1e-6, 0.9, 200, 1e-3, 0.8}, 1e5, 0.01, 0.001);
+        const KkResult a = linKK(good.s);
+        QVERIFY(a.ok);
+        QCOMPARE(a.bad, 0);
+        // drift: the low-frequency points grow by 30 % as if a film formed during the slow points
+        EisData drift = good;
+        // drift: the cell's resistance grows with time (the slow, low-frequency points come last)
+        const int nd = int(drift.s.freq.size());
+        for (int i = 0; i < nd; ++i) {
+            const double t = double(i) / (nd - 1);
+            drift.s.z[i] = cplx(drift.s.z[i].real() * (1 + 0.25 * t * t * t), drift.s.z[i].imag());
+        }
+        const KkResult b = linKK(drift.s);
+        QVERIFY(b.bad > 0);
+        QVERIFY(has(checkSpectrum(drift, b), Finding::Warning, QStringLiteral("low-frequency end")));
+    }
+
+    void blockingIntercept() {
+        // steel|electrolyte|steel: bulk resistance in series with the electrodes' CPE
+        const EisData e = synth(QStringLiteral("R0-Q1"), {25, 1e-5, 0.92}, 1e6, 1);
+        const Intercept x = readIntercept(e.s);
+        QVERIFY(std::abs(x.r / 25 - 1) < 0.05);
+        QVERIFY(!blocks(checkBlockingCell(e, x)));
+        // with cable inductance the crossing is used
+        const EisData l = synth(QStringLiteral("L0-R0-Q1"), {2e-7, 1.5, 1e-4, 0.92}, 1e6, 1);
+        const Intercept y = readIntercept(l.s);
+        QVERIFY(y.crossing);
+        QVERIFY(std::abs(y.r / 1.5 - 1) < 0.05);
+    }
+
+    void strayCapacitanceAndTinyCurrent() {
+        // 96 kΩ water-like sample with 20 pF in parallel, 5 mV: the high-frequency points are the cables'
+        const EisData e = synth(QStringLiteral("p(R0,C0)-Q1"), {96e3, 20e-12, 1e-8, 0.9}, 1e5, 0.1);
+        const Findings f = checkSpectrum(e, linKK(e.s));
+        QVERIFY(has(f, Finding::Warning, QStringLiteral("cables' own impedance")));
+        EisData tiny = synth(QStringLiteral("R0-Q1"), {1e9, 1e-12, 0.9}, 1e3, 0.1);
+        QVERIFY(has(checkSpectrum(tiny, linKK(tiny.s)), Finding::Warning, QStringLiteral("below 10 pA")));
+    }
+
+    void kclAndConductivity() {
+        QVERIFY(std::abs(kclConductivity(1.413e-3, 25) / 1.413e-3 - 1) < 1e-9);
+        QVERIFY(std::abs(kclConductivity(12.88e-3, 18) / 12.88e-3 - 11.1667 / 12.856) < 1e-6);
+        QVERIFY(std::isnan(kclConductivity(1.413e-3, 60)));
+        // a cell of 0.0254 cm over 2 cm² with 12.88 mS/cm at 25 °C: R = L / (σ A)
+        const double K = 0.0254 / 2.0, R = K / 12.88e-3;
+        const EisData std25 = synth(QStringLiteral("R0-Q1"), {R, 1e-5, 0.93}, 1e6, 1);
+        const Result cal = cellConstant(std25, 12.88e-3, 25);
+        QVERIFY(cal.reportable());
+        QVERIFY(std::abs(cal.values[0].value / K - 1) < 0.03);
+        const Result s = conductivity(std25, 0, 0, cal.values[0].value);
+        QVERIFY(s.reportable());
+        QVERIFY(std::abs(s.values[0].value / 12.88 - 1) < 0.03);
+        QVERIFY(!conductivity(std25, 0, 2.0).reportable());   // thickness missing
+    }
+
+    void macMullinStack() {
+        // 25 µm layers over 1.0 cm²; electrolyte 10 mS/cm; NM = 8 -> 2 Ω per layer, 0.3 Ω contacts
+        const double L = 25e-4, A = 1.0, s0 = 10e-3, nm = 8, rl = nm * L / (s0 * A);
+        MacMullinInput in;
+        in.layerThicknessCm = L, in.areaCm2 = A, in.sigma0 = s0, in.sigma0TempC = 25, in.measuredTempC = 25;
+        for (int n : {1, 2, 3, 4}) in.measurements << Layered{synth(QStringLiteral("R0-Q1"), {0.3 + n * rl, 1e-5, 0.93}, 1e6, 1), n};
+        const Result r = macMullin(in);
+        QVERIFY(r.reportable());
+        QVERIFY(std::abs(r.values[0].value / nm - 1) < 0.03);
+        // a wrong thickness (µm typed as cm) gives NM < 1: blocked
+        in.layerThicknessCm = 25;
+        const Result bad = macMullin(in);
+        QVERIFY(!bad.reportable());
+        QVERIFY(has(bad.findings, Finding::Stop, QStringLiteral("impossible")));
+    }
+
+    void bruceVincentSynthetic() {
+        // Li|electrolyte|Li: Rb 20 Ω, Ri 80 Ω before, 90 Ω after; ΔV 10 mV; t+ = 0.40 -> Iss from the formula
+        const double rb = 20, ri0 = 80, riss = 90, dV = 0.010, t = 0.40;
+        const double i0 = dV / (rb + ri0);
+        // t = Iss (dV - I0 Ri0) / (I0 (dV - Iss Riss))  ->  Iss = t I0 dV / (dV - I0 Ri0 + t I0 Riss)
+        const double iss = t * i0 * dV / (dV - i0 * ri0 + t * i0 * riss);
+        BruceVincentInput in;
+        in.before = synth(QStringLiteral("R0-p(R1,Q1)-W1"), {rb, ri0, 5e-6, 0.9, 30}, 1e6, 0.1);
+        in.after = synth(QStringLiteral("R0-p(R1,Q1)-W1"), {rb, riss, 5e-6, 0.9, 30}, 1e6, 0.1);
+        Curve ca;
+        for (int k = 0; k <= 400; ++k) {
+            const double tt = k * 25.0;
+            ca.t << tt;
+            ca.v << dV;
+            ca.i << iss + (i0 - iss) * std::exp(-tt / 600);
+        }
+        in.polarisation = ca;
+        in.symmetricMetalCell = true;
+        BruceVincentDetail d;
+        const Result r = bruceVincent(in, &d);
+        for (const Finding &f : r.findings) qDebug() << levelName(f.level) << f.text;
+        QVERIFY(r.reportable());
+        QVERIFY2(std::abs(r.values[0].value - t) < 0.03, qPrintable(QString::number(r.values[0].value)));
+        // without confirming the cell type: blocked
+        in.symmetricMetalCell = false;
+        QVERIFY(!bruceVincent(in).reportable());
+        // not at steady state (cut the run short): blocked
+        in.symmetricMetalCell = true;
+        Curve shortRun;
+        for (int k = 0; k <= 40; ++k) shortRun.t << ca.t[k], shortRun.v << ca.v[k], shortRun.i << ca.i[k];
+        in.polarisation = shortRun;
+        QVERIFY(has(bruceVincent(in).findings, Finding::Stop, QStringLiteral("steady state")));
+    }
+
+    void stabilityWindowSweep() {
+        Curve c;
+        for (int k = 0; k <= 300; ++k) {   // 3.0 -> 6.0 V at 1 mV/s; exponential breakdown near 4.6 V
+            const double v = 3.0 + k * 0.01;
+            c.t << k * 10.0;
+            c.v << v;
+            c.i << 1e-7 + 1e-6 * std::exp((v - 4.6) / 0.05);
+        }
+        WindowInput in;
+        in.sweep = c;
+        in.areaCm2 = 1.0;
+        const Result r = stabilityWindow(in);
+        QVERIFY(r.reportable());
+        QVERIFY(std::abs(r.values[0].value - 4.72) < 0.03);
+        // at 10 mV/s: warned
+        for (double &t : in.sweep.t) t /= 10;
+        QVERIFY(has(stabilityWindow(in).findings, Finding::Warning, QStringLiteral("Scan rate")));
+    }
+
+    void resistorChecks() {
+        Curve c;
+        for (int k = 0; k <= 200; ++k) {   // -1..1 V across 1 kΩ that reads 0.5 % high on range 7
+            const double v = -1 + k * 0.01;
+            const int range = std::abs(v) < 0.1 ? 6 : 7;
+            c.t << k, c.v << v, c.range << range, c.over << QStringLiteral("...........");
+            c.i << v / (range == 7 ? 1005.0 : 1000.0);
+        }
+        QVector<RangeCheck> rc;
+        const Result r = resistorCheckDc(c, 1000, 0.002, &rc);
+        QVERIFY(has(r.findings, Finding::Warning, QStringLiteral("Current range 7")));
+        bool six = false;
+        for (const RangeCheck &x : rc)
+            if (x.range == 6) six = x.pass;
+        QVERIFY(six);
+        const EisData e = synth(QStringLiteral("p(R0,C0)"), {1000, 20e-12}, 1e6, 1);
+        const Result ac = resistorCheckAc(e, 1000, 0.01);
+        QVERIFY(ac.values[0].value > 5e4 && ac.values[0].value < 2e5);   // 1 % at about 1/(2π·1k·20p)/7
+    }
+
+    void csvLoading() {
+        QTemporaryDir dir;
+        const QString p = dir.filePath(QStringLiteral("z.csv"));
+        QFile f(p);
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write("f/Hz;Re(Z)/Ohm;-Im(Z)/Ohm\n1000;10,5;2,25\n100;12;5\n10;20;9\n1;40;30\n0,1;80;70\n0,01;120;140\n");
+        f.close();
+        QCOMPARE(kindOf(p), Kind::Impedance);
+        const EisData e = loadImpedance(p);
+        QCOMPARE(e.s.freq.size(), 6);
+        QCOMPARE(e.s.z[0], cplx(10.5, -2.25));
+        QCOMPARE(e.s.freq[4], 0.1);
+        const QString q = dir.filePath(QStringLiteral("ca.csv"));
+        QFile g(q);
+        QVERIFY(g.open(QIODevice::WriteOnly));
+        g.write("Time (s),E (V),I (mA)\n0,0.01,0.5\n1,0.01,0.4\n");
+        g.close();
+        QCOMPARE(kindOf(q), Kind::Curve);
+        const Curve c = loadCurve(q);
+        QCOMPARE(c.i[1], 0.4e-3);
+    }
+};
+
+QTEST_GUILESS_MAIN(TestEis)
+#include "test_eis.moc"
