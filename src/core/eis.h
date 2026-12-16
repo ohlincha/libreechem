@@ -71,6 +71,16 @@ struct Preset {
 };
 QVector<Preset> presets();
 
+// The spectrum's shape: arcs (maxima of -Z''), a low-frequency tail (diffusion, about 45°) or a steep line
+// (blocking electrodes, near 90°), and the circuit that matches it.
+struct Shape {
+    int arcs = 0;
+    bool tail = false, blocking = false;
+    QString circuit;   // e.g. R0-p(R1,Q1)-p(R2,Q2)-W1
+    QString words;     // e.g. "two arcs and a diffusion tail"
+};
+Shape suggestCircuit(const Spectrum &s);
+
 // Starting values from the spectrum's shape (high-frequency intercept, arc width, the frequency of the arc's top).
 QVector<double> initialGuess(const Circuit &c, const Spectrum &s);
 
@@ -88,6 +98,15 @@ struct FitResult {
 // Fits the circuit to the points of s with fmin <= f <= fmax (0: no limit), from the starting values in start
 // (fixed ones kept). Tries a few scalings of the starting values and keeps the best.
 FitResult fit(const Circuit &c, const Spectrum &s, const QVector<Parameter> &start, double fmin = 0, double fmax = 0);
+
+// The simplest circuit the data support: each candidate is fitted; one whose parameters are all determined wins
+// over one with an undetermined parameter, then the lowest Bayesian information criterion.
+struct Choice {
+    QString circuit, words;
+    FitResult fit;
+    int tried = 0;
+};
+Choice chooseCircuit(const Spectrum &s, double fmin = 0, double fmax = 0);
 
 // The high-frequency intercept with the real axis: where -Z'' crosses 0 at the high-frequency end (interpolated),
 // else Z' at the point with the smallest |Z''| there. NaN when there is no data.

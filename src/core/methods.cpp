@@ -23,6 +23,30 @@ void addPrefixed(Findings *out, const Findings &f, const QString &prefix) {
     }
 }
 
+// findings of several files: identical texts once, with the files named; the others prefixed with their file
+Findings mergeFindings(const QVector<QPair<QString, Findings>> &perFile) {
+    Findings out;
+    QVector<QString> seen;
+    for (int a = 0; a < perFile.size(); ++a)
+        for (const Finding &f : perFile[a].second) {
+            const QString key = QString::number(f.level) + f.text;
+            if (seen.contains(key)) continue;
+            seen << key;
+            QStringList names;
+            for (int b = 0; b < perFile.size(); ++b)
+                for (const Finding &g : perFile[b].second)
+                    if (g.level == f.level && g.text == f.text) {
+                        names << perFile[b].first;
+                        break;
+                    }
+            Finding x = f;
+            if (perFile.size() > 1)
+                x.text = (names.size() == perFile.size() ? QStringLiteral("All spectra") : names.join(QStringLiteral(", "))) + QStringLiteral(": ") + f.text;
+            out << x;
+        }
+    return out;
+}
+
 double phaseDeg(cplx z) { return std::arg(z) * 180 / kPi; }
 
 struct Line {
@@ -243,14 +267,16 @@ Result macMullin(const MacMullinInput &in) {
         r.findings << make(Finding::Note, QStringLiteral("Temperatures not given: both conductivities must be at the same temperature."));
 
     QVector<double> layers, res;
+    QVector<QPair<QString, Findings>> perFile;
     for (const Layered &m : in.measurements) {
         const Intercept x = readIntercept(m.data.s);
         Findings f = checkSpectrum(m.data, linKK(m.data.s));
         f << checkBlockingCell(m.data, x);
-        addPrefixed(&r.findings, f, n > 1 ? QStringLiteral("%1 (%2 layer%3)").arg(fileName(m.data.meta)).arg(m.layers).arg(m.layers == 1 ? "" : "s") : QString());
+        perFile << qMakePair(fileName(m.data.meta), f);
         layers << m.layers;
         res << x.r;
     }
+    r.findings << mergeFindings(perFile);
     double rLayer = kNaN, rErr = 0;
     QMap<int, int> distinct;
     for (double l : layers) distinct[int(l)]++;
@@ -534,9 +560,11 @@ Result stabilityWindow(const WindowInput &in) {
     const Curve &c = in.sweep;
     r.findings << checkCurve(c);
     const double area = in.areaCm2 > 0 ? in.areaCm2 : c.meta.areaCm2;
-    if (!(area > 0))
+    if (!(area > 0)) {
         r.findings << make(Finding::Stop, QStringLiteral("Enter the working electrode's area."),
                            QStringLiteral("The breakdown is judged by current density."));
+        return r;
+    }
     const int n = int(c.i.size());
     double rate = c.scanRate;
     if (!std::isfinite(rate) && n > 2) {   // from the data
