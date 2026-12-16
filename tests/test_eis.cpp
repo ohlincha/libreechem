@@ -63,7 +63,7 @@ private slots:
         const QVector<double> v{10, 100, 1e-6};
         QVERIFY(std::abs(c.impedance(1e-6, v) - cplx(110, 0)) < 1e-3);   // DC: R0 + R1
         QVERIFY(std::abs(c.impedance(1e9, v) - cplx(10, 0)) < 1e-3);     // high f: R0
-        const double fPeak = 1 / (2 * M_PI * 100 * 1e-6);                 // top of the arc: -Z'' = R1/2
+        const double fPeak = 1 / (2 * 3.14159265358979323846 * 100 * 1e-6);                 // top of the arc: -Z'' = R1/2
         QVERIFY(std::abs(-c.impedance(fPeak, v).imag() - 50) < 1e-6);
     }
 
