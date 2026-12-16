@@ -30,6 +30,8 @@ struct Step {
     double interval = 1;           // s between points
     double settleMvPerMin = 0;     // Ocp: stop early once the drift is below this (0: run the full duration)
     double value = 0;              // Hold: V; Current: A
+    double reverseS = 0;           // Current: the current reverses every this many s (plating/stripping; 0: steady).
+                                   // Then the step lasts cycles × 2 × reverseS
     bool vsOcp = true;             // potentials against the open circuit measured at the start of the run
     // Eis
     double fStart = 1e5, fEnd = 0.1, perDecade = 10, vacMv = 10, vdc = 0;

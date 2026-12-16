@@ -11,6 +11,9 @@ struct SequenceStep {
     Step step;
     bool analysed = false;    // its file goes into the analysis (in the order of the analysed steps)
     double eisEveryS = 0;     // Hold: a spectrum at the same potential every this many s (0: none)
+    bool untilSteady = false; // Hold with spectra: end once t₊ estimated from the last two spectra agrees (duration = at most)
+    double stableIfPct = 0;   // Current (conditioning): after each round a spectrum; repeat until the cell's resistance
+    int maxRounds = 1;        //   changes less than this (%) between rounds, at most maxRounds rounds (0: one round)
 };
 
 struct Sequence {

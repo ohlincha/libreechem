@@ -971,7 +971,8 @@ Result bruceVincent(const BruceVincentInput &in, BruceVincentDetail *detail) {
                                    QStringLiteral("t₊ during the polarisation: %1. Steady.").arg(shown.join(QStringLiteral(", "))));
                 // the spectra during the run answer the drift warning: t+ does not depend on when the run stops
                 for (Finding &f : r.findings)
-                    if (f.level == Finding::Warning && f.text.startsWith(QLatin1String("The current still drifts"))) {
+                    if (f.level == Finding::Warning && (f.text.startsWith(QLatin1String("The current still drifts")) ||
+                                                        f.text.startsWith(QLatin1String("The current is still about")))) {
                         f.level = Finding::Note;
                         f.text += QStringLiteral(" The spectra during the run show t₊ does not depend on it.");
                         f.advice.clear();

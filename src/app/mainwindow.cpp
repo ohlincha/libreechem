@@ -133,8 +133,12 @@ MainWindow::MainWindow() {
     results_ = new QTableWidget(0, 2, res);
     results_->setHorizontalHeaderLabels({QStringLiteral("Quantity"), QStringLiteral("Value")});
     results_->verticalHeader()->hide();
-    results_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
-    results_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
+    // the value never cut; a long quantity name wraps onto two lines
+    results_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
+    results_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
+    results_->setWordWrap(true);
+    results_->setTextElideMode(Qt::ElideNone);
+    results_->verticalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
     results_->setEditTriggers(QAbstractItemView::NoEditTriggers);
     results_->setSelectionMode(QAbstractItemView::ContiguousSelection);
     results_->setFocusPolicy(Qt::NoFocus);
@@ -444,7 +448,8 @@ void MainWindow::refresh() {
             it->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
             results_->setItem(k, 1, it);
         }
-        results_->resizeColumnToContents(0);
+        results_->resizeColumnToContents(1);
+        results_->resizeRowsToContents();
     }
     results_->setVisible(has && r.reportable());
     QString html;
