@@ -106,6 +106,7 @@ jobs:
           $env:DTACONVERTER_SHOT = "shot.png,2"
           $g = Start-Process "$app\DTAConverter.exe" -ArgumentList "tests\data" -Wait -PassThru -NoNewWindow
           if (-not (Test-Path shot.png)) { throw "GUI did not run ($($g.ExitCode))" }
+          exit 0   # (dtaconvert returns 1 for the sample without data: expected)
       - uses: actions/upload-artifact@v4
         with: { name: windows-setup, path: "dist/DTA-Converter-*-Windows-x64-Setup.exe", if-no-files-found: error }
 
