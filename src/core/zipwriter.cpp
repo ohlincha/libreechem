@@ -1,7 +1,7 @@
 #include "core/zipwriter.h"
 
 #include <QDateTime>
-#include <QtEndian>
+#include <algorithm>
 
 namespace echem {
 
@@ -32,6 +32,8 @@ static void dosTime(quint32 *time, quint32 *date) {
     *date = quint32(((std::max(d.year(), 1980) - 1980) << 9) | (d.month() << 5) | d.day());
 }
 
+ZipWriter::ZipWriter(QIODevice *out) : out_(out) { dosTime(&time_, &date_); }
+
 bool ZipWriter::write(const QByteArray &b) {
     if (out_->write(b) != b.size()) {
         error_ = out_->errorString();
@@ -43,6 +45,10 @@ bool ZipWriter::write(const QByteArray &b) {
 
 bool ZipWriter::add(const QString &name, const QByteArray &data) {
     // qCompress: 4-byte length, then a zlib stream (2-byte header, raw deflate, 4-byte Adler-32)
+    if (data.size() >= 0x7FFFFFFF) {   // (qCompress and the zip format's 32-bit sizes)
+        error_ = QStringLiteral("too large for one workbook");
+        return false;
+    }
     const QByteArray z = deflate ? qCompress(data, 6) : QByteArray();
     QByteArray body;
     bool deflated = deflate && z.size() >= 10 && !data.isEmpty();
@@ -53,8 +59,7 @@ bool ZipWriter::add(const QString &name, const QByteArray &data) {
         return false;
     }
     Entry e{name.toUtf8(), crc32(data), quint32(body.size()), quint32(data.size()), quint32(offset_), deflated};
-    quint32 t = 0, d = 0;
-    dosTime(&t, &d);
+    const quint32 t = time_, d = date_;
     QByteArray h;
     put32(h, 0x04034b50);
     put16(h, 20);                       // version needed
@@ -74,8 +79,7 @@ bool ZipWriter::add(const QString &name, const QByteArray &data) {
 }
 
 bool ZipWriter::finish() {
-    quint32 t = 0, d = 0;
-    dosTime(&t, &d);
+    const quint32 t = time_, d = date_;
     const quint64 start = offset_;
     QByteArray dir;
     for (const Entry &e : entries_) {

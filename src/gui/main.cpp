@@ -10,6 +10,7 @@ int main(int argc, char **argv) {
     QApplication::setOrganizationName(QStringLiteral("LibreEchem"));
     QApplication::setApplicationName(QStringLiteral("DTA Converter"));
     QApplication::setApplicationVersion(QStringLiteral(LIBREECHEM_VERSION));
+    QGuiApplication::setDesktopFileName(QStringLiteral("io.github.ohlincha.dtaconverter"));   // (Wayland: its icon)
     QApplication::setWindowIcon(QIcon(QStringLiteral(":/icon.png")));
     MainWindow w;
     w.show();

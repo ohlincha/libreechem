@@ -5,6 +5,7 @@
 #include <QFileInfo>
 #include <QRegularExpression>
 #include <QSaveFile>
+#include <algorithm>
 #include <cmath>
 
 #ifndef LIBREECHEM_VERSION
@@ -135,14 +136,19 @@ static void saveCsv(const QString &path, const QVector<Row> &rows, CsvStyle styl
     QSaveFile f(path);
     if (!f.open(QIODevice::WriteOnly)) throw WriteError(f.errorString());
     QByteArray buf("\xef\xbb\xbf");
+    auto flush = [&f, &buf] {
+        if (f.write(buf) != buf.size()) {   // nothing half-written replaces a file
+            const QString e = f.errorString();
+            f.cancelWriting();
+            throw WriteError(e);
+        }
+        buf.clear();
+    };
     for (const Row &r : rows) {
         buf += csvLine(r, style).toUtf8();
-        if (buf.size() > (1 << 20)) {
-            if (f.write(buf) != buf.size()) break;
-            buf.clear();
-        }
+        if (buf.size() > (1 << 20)) flush();
     }
-    f.write(buf);
+    flush();
     if (!f.commit()) throw WriteError(f.errorString());
 }
 
@@ -173,12 +179,13 @@ QStringList writeCsv(const DtaFile &d, const QString &dir, const QString &base, 
 // ------------------------------------------------------------------ Excel
 
 QString sheetName(const QString &name, QSet<QString> &used) {
-    static const QRegularExpression bad(QStringLiteral("[\\[\\]:*?/\\\\]"));
+    static const QRegularExpression bad(QStringLiteral("[\\[\\]:*?/\\\\\\x00-\\x1f\\x{fffe}\\x{ffff}]"));
     QString s = QString(name).replace(bad, QStringLiteral("_"));
+    s = s.left(s.size() > 31 && s[30].isHighSurrogate() ? 30 : 31);   // (31 characters, no half character)
     qsizetype a = 0, b = s.size();
     while (a < b && s[a] == '\'') ++a;
     while (b > a && s[b - 1] == '\'') --b;
-    s = s.mid(a, b - a).left(31);
+    s = s.mid(a, b - a);
     if (s.isEmpty()) s = QStringLiteral("Data");
     if (s.toLower() == QLatin1String("history")) s += '_';   // reserved by Excel
     const QString base = s;
@@ -242,7 +249,11 @@ static void cell(QString &out, const QString &ref, const Value &v, bool bold) {
     }
     QString text = v.text;
     if (text.isEmpty()) return;
-    if (text.size() > kMaxText) text = text.left(kMaxText - 20) + QStringLiteral(" … (cut: too long)");
+    if (text.size() > kMaxText) {
+        qsizetype n = kMaxText - 20;
+        if (text[n - 1].isHighSurrogate()) --n;   // no half character
+        text = text.left(n) + QStringLiteral(" … (cut: too long)");
+    }
     const bool keep = text != text.trimmed() || text.contains('\n');
     out += QStringLiteral("<c r=\"%1\" t=\"inlineStr\"%2><is><t%3>%4</t></is></c>")
                .arg(ref, style, keep ? QStringLiteral(" xml:space=\"preserve\"") : QString(), xmlText(text));

@@ -13,7 +13,7 @@ quint32 crc32(const QByteArray &data, quint32 crc = 0);
 
 class ZipWriter {
 public:
-    explicit ZipWriter(QIODevice *out) : out_(out) {}
+    explicit ZipWriter(QIODevice *out);
     static inline bool deflate = true;                       // false: entries stored (for the tests)
     bool add(const QString &name, const QByteArray &data);   // false: write error or too large
     bool finish();                                          // the central directory
@@ -25,6 +25,7 @@ private:
     QVector<Entry> entries_;
     quint64 offset_ = 0;
     QString error_;
+    quint32 time_ = 0, date_ = 0;   // one time for every entry, in both headers
     bool write(const QByteArray &b);
 };
 

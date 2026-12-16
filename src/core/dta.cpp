@@ -5,6 +5,7 @@
 #include <QLocale>
 #include <QRegularExpression>
 #include <QStringDecoder>
+#include <algorithm>
 #include <cmath>
 
 namespace echem {
@@ -170,12 +171,17 @@ static QString label(const QString &s) { return QString(s).remove('&').trimmed()
 Value number(const QString &raw) {
     const QString s = raw.trimmed();
     if (s.isEmpty()) return Value(QString());
+    static const QLocale c = [] {   // "0,001" is not 1 (a group separator): it is a decimal comma, below
+        QLocale l = QLocale::c();
+        l.setNumberOptions(QLocale::RejectGroupSeparator);
+        return l;
+    }();
     bool ok = false;
-    const double v = QLocale::c().toDouble(s, &ok);
+    const double v = c.toDouble(s, &ok);
     if (ok) return Value(v);
     static const QRegularExpression comma(QStringLiteral("^[+-]?(?:\\d+,\\d*|\\d*,\\d+)(?:[eE][-+]?\\d+)?$"));
     if (comma.match(s).hasMatch()) {   // a decimal comma (a Windows locale)
-        const double w = QLocale::c().toDouble(QString(s).replace(',', '.'), &ok);
+        const double w = c.toDouble(QString(s).replace(',', '.'), &ok);
         if (ok) return Value(w);
     }
     return Value(s);
