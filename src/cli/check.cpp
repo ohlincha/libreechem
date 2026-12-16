@@ -16,6 +16,7 @@ int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
     QStringList args = app.arguments().mid(1);
     const bool summary = args.removeAll(QStringLiteral("--summary")) > 0;
+    const bool fitEach = args.removeAll(QStringLiteral("--fit")) > 0;   // suggest a circuit and fit it
     QTextStream out(stdout);
     auto print = [&out](const Findings &f) {
         for (const Finding &x : f) {
@@ -56,6 +57,12 @@ int main(int argc, char **argv) {
                 const EisData e = loadImpedance(path);
                 f = checkSpectrum(e, linKK(e.s));
                 what = QStringLiteral("impedance, %1 points").arg(e.s.freq.size());
+                if (fitEach) {
+                    const Choice ch = chooseCircuit(e.s);
+                    out << "FIT\t" << QFileInfo(path).fileName() << "\t" << ch.circuit << "\t"
+                        << (ch.fit.ok ? QString::number(ch.fit.meanError * 100, 'f', 1) : QStringLiteral("failed")) << "\n";
+                    continue;
+                }
                 break;
             }
             case Kind::Curve: {

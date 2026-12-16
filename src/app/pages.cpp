@@ -1,0 +1,1183 @@
+#include "app/pages.h"
+
+#include <QCheckBox>
+#include <QComboBox>
+#include <QDate>
+#include <QDoubleSpinBox>
+#include <QDragEnterEvent>
+#include <QFileDialog>
+#include <QFileInfo>
+#include <QFormLayout>
+#include <QHBoxLayout>
+#include <QHeaderView>
+#include <QLabel>
+#include <QMimeData>
+#include <QPushButton>
+#include <QSettings>
+#include <QSpinBox>
+#include <QTableWidget>
+#include <QVBoxLayout>
+#include <algorithm>
+#include <cmath>
+
+using namespace echem;
+
+static constexpr double kPi = 3.14159265358979323846;
+
+namespace {
+const QColor cData(31, 102, 180), cFit(220, 110, 20), cSecond(40, 150, 90), cRef(150, 150, 150);
+const QVector<QColor> palette6 = {QColor(31, 102, 180), QColor(220, 110, 20), QColor(40, 150, 90),
+                                  QColor(160, 60, 160), QColor(190, 40, 40), QColor(90, 90, 90)};
+
+// current in a readable unit
+struct Scale {
+    double f;
+    QString unit;
+};
+Scale currentScale(double imax) {
+    if (imax >= 1) return {1, QStringLiteral("A")};
+    if (imax >= 1e-3) return {1e3, QStringLiteral("mA")};
+    if (imax >= 1e-6) return {1e6, QStringLiteral("µA")};
+    if (imax >= 1e-9) return {1e9, QStringLiteral("nA")};
+    return {1e12, QStringLiteral("pA")};
+}
+
+QString displayName(const QString &path) { return QFileInfo(path).fileName(); }
+
+}  // namespace
+
+QString formatQuantity(const Quantity &q) {
+    QString v;
+    if (!std::isfinite(q.value)) {
+        v = QStringLiteral("—");
+    } else if (q.error > 0 && std::isfinite(q.error)) {
+        // the uncertainty to two significant digits, the value to the same place
+        const int place = int(std::floor(std::log10(q.error))) - 1;
+        const int dec = std::max(0, -place);
+        if (std::abs(q.value) >= 1e5 || std::abs(q.value) < 1e-3) {
+            v = QStringLiteral("%1 ± %2").arg(q.value, 0, 'e', 2).arg(q.error, 0, 'e', 1);
+        } else {
+            v = QStringLiteral("%1 ± %2").arg(q.value, 0, 'f', dec).arg(q.error, 0, 'f', dec);
+        }
+    } else {
+        v = (std::abs(q.value) >= 1e6 || (std::abs(q.value) < 1e-3 && q.value != 0)) ? QString::number(q.value, 'e', 4)
+                                                                                       : QString::number(q.value, 'g', 5);
+    }
+    return q.unit.isEmpty() ? v : v + QLatin1Char(' ') + q.unit;
+}
+
+// ------------------------------------------------------------------ FileSlot
+
+FileSlot::FileSlot(Want want, QWidget *parent) : QWidget(parent), want_(want) {
+    auto *l = new QHBoxLayout(this);
+    l->setContentsMargins(0, 0, 0, 0);
+    button_ = new QPushButton(QStringLiteral("Open…"), this);
+    button_->setMinimumWidth(180);
+    l->addWidget(button_, 1);
+    setAcceptDrops(true);
+    connect(button_, &QPushButton::clicked, this, [this] {
+        QSettings s;
+        const QString p = QFileDialog::getOpenFileName(this, QStringLiteral("Open"), s.value("lastDir").toString(),
+                                                       QStringLiteral("Data (*.DTA *.dta *.csv *.CSV *.txt *.TXT);;All files (*)"));
+        if (p.isEmpty()) return;
+        s.setValue("lastDir", QFileInfo(p).absolutePath());
+        setPath(p);
+    });
+}
+
+void FileSlot::setPath(const QString &p) {
+    path_ = p;
+    const QString name = displayName(p);
+    button_->setText(p.isEmpty() ? QStringLiteral("Open…") : fontMetrics().elidedText(name, Qt::ElideMiddle, 260));
+    button_->setToolTip(p);
+    emit changed(p);
+}
+
+void FileSlot::clear() {
+    path_.clear();
+    button_->setText(QStringLiteral("Open…"));
+    button_->setToolTip(QString());
+}
+
+void FileSlot::dragEnterEvent(QDragEnterEvent *e) {
+    if (e->mimeData()->hasUrls()) e->acceptProposedAction();
+}
+void FileSlot::dropEvent(QDropEvent *e) {
+    const auto urls = e->mimeData()->urls();
+    if (!urls.isEmpty() && urls.first().isLocalFile()) setPath(urls.first().toLocalFile());
+}
+
+// ------------------------------------------------------------------ Page
+
+Page::Page(QWidget *parent) : QWidget(parent) {
+    auto *v = new QVBoxLayout(this);
+    v->setContentsMargins(0, 0, 0, 0);
+    form_ = new QFormLayout;
+    form_->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
+    form_->setRowWrapPolicy(QFormLayout::WrapLongRows);
+    v->addLayout(form_);
+    v->addStretch(1);
+}
+
+void Page::step(const QString &label, QWidget *field) {
+    ++steps_;
+    form_->addRow(QStringLiteral("%1. %2").arg(steps_).arg(label), field);
+}
+
+void Page::note(const QString &text) {
+    auto *l = new QLabel(text, this);
+    l->setWordWrap(true);
+    QFont f = l->font();
+    f.setPointSizeF(f.pointSizeF() * 0.9);
+    l->setFont(f);
+    l->setForegroundRole(QPalette::PlaceholderText);
+    form_->addRow(l);
+}
+
+QDoubleSpinBox *Page::number(const QString &key, double def, double lo, double hi, int decimals, const QString &suffix,
+                             const QString &special) {
+    auto *b = new QDoubleSpinBox(this);
+    b->setRange(lo, hi);
+    b->setDecimals(decimals);
+    b->setSuffix(suffix);
+    b->setKeyboardTracking(false);
+    if (!special.isEmpty()) b->setSpecialValueText(special);
+    b->setValue(QSettings().value(key, def).toDouble());
+    connect(b, &QDoubleSpinBox::valueChanged, this, [this, key](double v) {
+        QSettings().setValue(key, v);
+        recompute();
+    });
+    return b;
+}
+
+void Page::openFiles(const QStringList &files) {
+    const QVector<FileSlot *> fileSlots = slots_();
+    for (int k = 0; k < files.size() && k < fileSlots.size(); ++k) fileSlots[k]->setPath(files[k]);
+}
+
+void Page::recompute() {
+    result_ = Result();
+    compute();
+    emit updated();
+}
+
+// ------------------------------------------------------------------ plots
+
+QVector<View> spectrumViews(const EisData &e, const KkResult &kk, const Circuit *c, const FitResult *fit, double fmin,
+                            double fmax, const QString &tag) {
+    const QString pre = tag.isEmpty() ? QString() : tag + QStringLiteral(": ");
+    View ny{pre + QStringLiteral("Nyquist"), {}, QStringLiteral("Z' (Ω)"), QStringLiteral("−Z'' (Ω)"), false, false, true, {}};
+    View mod{pre + QStringLiteral("|Z|"), {}, QStringLiteral("Frequency (Hz)"), QStringLiteral("|Z| (Ω)"), true, true, false, {}};
+    View ph{pre + QStringLiteral("Phase"), {}, QStringLiteral("Frequency (Hz)"), QStringLiteral("−Phase (°)"), true, false, false, {}};
+    View res{pre + QStringLiteral("Kramers–Kronig"), {}, QStringLiteral("Frequency (Hz)"), QStringLiteral("Residual (%)"), true, false, false,
+             QStringLiteral("No check")};
+    Plot::Series d{{}, cData, false, true, QStringLiteral("Measured"), {}, {}}, dm = d, dp = d;
+    for (int i = 0; i < e.s.freq.size(); ++i) {
+        const double f = e.s.freq[i];
+        const cplx z = e.s.z[i];
+        const bool kkBad = kk.ok && i < kk.resReal.size()
+                           && std::max(std::abs(kk.resReal[i]), std::abs(kk.resImag[i])) > KkResult::badLimit;
+        const bool stray = std::abs(z) > 0.1 / (2 * kPi * f * kStrayCapacitance);
+        const bool out = fmax > 0 && (f < fmin * 0.999 || f > fmax * 1.001);
+        d.pts << QPointF(z.real(), -z.imag());
+        dm.pts << QPointF(f, std::abs(z));
+        dp.pts << QPointF(f, -std::arg(z) * 180 / kPi);
+        for (Plot::Series *s : {&d, &dm, &dp}) {
+            s->flagged << (kkBad || stray);
+            s->faded << out;
+        }
+    }
+    ny.series << d;
+    mod.series << dm;
+    ph.series << dp;
+    if (c && fit && fit->ok) {
+        QVector<double> v;
+        for (const Parameter &p : fit->params) v << p.value;
+        double lo = fmin, hi = fmax;
+        if (!(hi > 0)) {
+            lo = *std::min_element(e.s.freq.begin(), e.s.freq.end());
+            hi = *std::max_element(e.s.freq.begin(), e.s.freq.end());
+        }
+        Plot::Series f{{}, cFit, true, false, QStringLiteral("Fit"), {}, {}}, fm = f, fp = f;
+        for (int k = 0; k <= 240; ++k) {
+            const double fr = lo * std::pow(hi / lo, k / 240.0);
+            const cplx z = c->impedance(fr, v);
+            f.pts << QPointF(z.real(), -z.imag());
+            fm.pts << QPointF(fr, std::abs(z));
+            fp.pts << QPointF(fr, -std::arg(z) * 180 / kPi);
+        }
+        ny.series << f;
+        mod.series << fm;
+        ph.series << fp;
+    }
+    if (kk.ok) {
+        Plot::Series re{{}, cData, true, true, QStringLiteral("Z'"), {}, {}}, im{{}, cFit, true, true, QStringLiteral("Z''"), {}, {}};
+        for (int i = 0; i < e.s.freq.size(); ++i) {
+            re.pts << QPointF(e.s.freq[i], kk.resReal[i] * 100);
+            im.pts << QPointF(e.s.freq[i], kk.resImag[i] * 100);
+        }
+        Plot::Series lim{{}, cRef, true, false, QStringLiteral("±2 %"), {}, {}}, lim2 = lim;
+        lim2.label.clear();
+        const double lo = *std::min_element(e.s.freq.begin(), e.s.freq.end()), hi = *std::max_element(e.s.freq.begin(), e.s.freq.end());
+        lim.pts << QPointF(lo, 2) << QPointF(hi, 2);
+        lim2.pts << QPointF(lo, -2) << QPointF(hi, -2);
+        res.series << re << im << lim << lim2;
+    }
+    return {ny, mod, ph, res};
+}
+
+View curveView(const Curve &c, const QString &title) {
+    double imax = 0, vmin = INFINITY, vmax = -INFINITY;
+    for (double i : c.i) imax = std::max(imax, std::abs(i));
+    for (double v : c.v)
+        if (std::isfinite(v)) vmin = std::min(vmin, v), vmax = std::max(vmax, v);
+    const Scale sc = currentScale(imax);
+    const QString x = c.meta.experiment.toUpper();
+    const bool vsTime = x.contains(QLatin1String("CHRONO")) || x.contains(QLatin1String("GALV")) || !(vmax - vmin > 0.005);
+    View v{title.isEmpty() ? QStringLiteral("Curve") : title, {}, vsTime ? QStringLiteral("Time (s)") : QStringLiteral("Potential (V)"),
+           QStringLiteral("Current (%1)").arg(sc.unit), false, false, false, {}};
+    Plot::Series s{{}, cData, true, c.i.size() < 600, QString(), {}, {}};
+    for (int k = 0; k < c.i.size(); ++k) {
+        s.pts << QPointF(vsTime ? c.t[k] : c.v[k], c.i[k] * sc.f);
+        const QString &o = k < c.over.size() ? c.over[k] : QString();
+        s.flagged << (o.size() > 8 && (o[4] != '.' || o[5] != '.' || o[8] != '.'));
+    }
+    if (std::any_of(s.flagged.begin(), s.flagged.end(), [](bool b) { return b; })) s.markers = true;
+    v.series << s;
+    return v;
+}
+
+// ------------------------------------------------------------------ the pages
+
+// the Nyquist view of a blocking cell zoomed on the bulk resistance (the capacitive line would hide it)
+static void zoomOnIntercept(View *v, const QVector<double> &intercepts) {
+    double r = 0;
+    for (double x : intercepts)
+        if (x > r) r = x;
+    if (r > 0) v->xMax = r * 3;
+}
+
+namespace {
+
+// the circuit choice shared by fitting pages
+QComboBox *circuitCombo(QWidget *parent, const QString &key, const QString &def) {
+    auto *c = new QComboBox(parent);
+    c->setEditable(true);
+    for (const Preset &p : presets()) c->addItem(QStringLiteral("%1   %2").arg(p.circuit, p.name), p.circuit);
+    const QString saved = QSettings().value(key, def).toString();
+    const int i = c->findData(saved);
+    if (i >= 0) c->setCurrentIndex(i);
+    else c->setEditText(saved);
+    return c;
+}
+QString circuitText(const QComboBox *c) {
+    const int i = c->findText(c->currentText());
+    return i >= 0 ? c->itemData(i).toString() : c->currentText().section(' ', 0, 0).trimmed();
+}
+
+bool tryLoad(const QString &path, EisData *e, QString *err) {
+    try {
+        *e = loadImpedance(path);
+        return true;
+    } catch (const LoadError &x) {
+        *err = x.message();
+        return false;
+    }
+}
+bool tryLoad(const QString &path, Curve *c, QString *err) {
+    try {
+        *c = loadCurve(path);
+        return true;
+    } catch (const LoadError &x) {
+        *err = x.message();
+        return false;
+    }
+}
+
+Finding stopFinding(const QString &t, const QString &a = {}) { return Finding{Finding::Stop, t, a}; }
+
+// ---- Impedance fit
+class ImpedancePage : public Page {
+public:
+    explicit ImpedancePage(QWidget *p) : Page(p) {
+        slot_ = new FileSlot(FileSlot::Impedance, this);
+        step(QStringLiteral("Spectrum"), slot_);
+        circuit_ = circuitCombo(this, "fit/circuit", "R0-p(R1,Q1)");
+        step(QStringLiteral("Circuit"), circuit_);
+        use_ = new QLabel(this);
+        use_->setWordWrap(true);
+        form_->addRow(QString(), use_);
+        auto_ = new QCheckBox(QStringLiteral("Automatic (leaves out failing ends)"), this);
+        auto_->setChecked(true);
+        step(QStringLiteral("Fit range"), auto_);
+        auto *range = new QWidget(this);
+        auto *rl = new QHBoxLayout(range);
+        rl->setContentsMargins(0, 0, 0, 0);
+        lo_ = new QDoubleSpinBox(this);
+        hi_ = new QDoubleSpinBox(this);
+        for (QDoubleSpinBox *b : {lo_, hi_}) {
+            b->setRange(1e-5, 1e8);
+            b->setDecimals(3);
+            b->setSuffix(QStringLiteral(" Hz"));
+            b->setKeyboardTracking(false);
+            b->setEnabled(false);
+        }
+        rl->addWidget(lo_);
+        rl->addWidget(new QLabel(QStringLiteral("to"), this));
+        rl->addWidget(hi_);
+        form_->addRow(QString(), range);
+        table_ = new QTableWidget(0, 4, this);
+        table_->setHorizontalHeaderLabels({QStringLiteral("Parameter"), QStringLiteral("Value"), QStringLiteral("±"), QStringLiteral("Fixed")});
+        table_->verticalHeader()->hide();
+        table_->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
+        table_->setMinimumHeight(170);
+        form_->addRow(table_);
+        note(QStringLiteral("Tick Fixed to keep a value; edit a value to fix it there."));
+        connect(slot_, &FileSlot::changed, this, [this](const QString &path) {
+            loaded_ = tryLoad(path, &e_, &error_);
+            fixed_.clear();
+            shapeNote_.clear();
+            if (loaded_) {   // start from the simplest circuit the data support
+                const Choice ch = chooseCircuit(e_.s);
+                if (!ch.circuit.isEmpty()) {
+                    QSignalBlocker block(circuit_);
+                    const int i = circuit_->findData(ch.circuit);
+                    if (i >= 0) circuit_->setCurrentIndex(i);
+                    else circuit_->setEditText(ch.circuit);
+                    shapeNote_ = QStringLiteral("Circuit chosen as the simplest of %1 that describes the data; change it "
+                                                "if the system calls for another.").arg(ch.tried);
+                }
+            }
+            recompute();
+        });
+        connect(circuit_, &QComboBox::currentTextChanged, this, [this] {
+            QSettings().setValue("fit/circuit", circuitText(circuit_));
+            fixed_.clear();
+            shapeNote_.clear();
+            recompute();
+        });
+        connect(auto_, &QCheckBox::toggled, this, [this](bool on) {
+            lo_->setEnabled(!on);
+            hi_->setEnabled(!on);
+            recompute();
+        });
+        for (QDoubleSpinBox *b : {lo_, hi_}) connect(b, &QDoubleSpinBox::valueChanged, this, [this] {
+                if (!auto_->isChecked()) recompute();
+            });
+        connect(table_, &QTableWidget::itemChanged, this, [this](QTableWidgetItem *it) {
+            if (filling_) return;
+            const QString name = table_->item(it->row(), 0)->text();
+            if (it->column() == 3) {
+                if (it->checkState() == Qt::Checked) fixed_[name] = valueOf(name);
+                else fixed_.remove(name);
+                recompute();
+            } else if (it->column() == 1) {
+                bool ok = false;
+                const double v = it->text().toDouble(&ok);
+                if (ok) {
+                    fixed_[name] = v;
+                    recompute();
+                }
+            }
+        });
+    }
+    QString title() const override { return QStringLiteral("Impedance fit"); }
+    bool hasData() const override { return loaded_; }
+    void clearData() override {
+        loaded_ = false;
+        slot_->clear();
+        fixed_.clear();
+        recompute();
+    }
+    QVector<FileSlot *> slots_() const override { return {slot_}; }
+    QStringList inputs() const override {
+        return {QStringLiteral("Spectrum: %1").arg(slot_->path()), QStringLiteral("Circuit: %1").arg(circuitText(circuit_)),
+                QStringLiteral("Fit range: %1 – %2 Hz").arg(fmin_, 0, 'g', 4).arg(fmax_, 0, 'g', 4)};
+    }
+    QVector<View> views() const override {
+        if (!loaded_) {
+            View v{QStringLiteral("Nyquist"), {}, QStringLiteral("Z' (Ω)"), QStringLiteral("−Z'' (Ω)"), false, false, true,
+                   QStringLiteral("Open a spectrum (Gamry .DTA or CSV)")};
+            return {v};
+        }
+        return spectrumViews(e_, kk_, circuitOk_ ? &c_ : nullptr, &fit_, fmin_, fmax_);
+    }
+
+protected:
+    void compute() override {
+        use_->clear();
+        for (const Preset &p : presets())
+            if (p.circuit == circuitText(circuit_)) use_->setText(p.use);
+        if (!loaded_) {
+            fillTable();
+            if (!slot_->path().isEmpty()) result_.findings << stopFinding(error_);
+            return;
+        }
+        kk_ = linKK(e_.s);
+        result_.findings << checkSpectrum(e_, kk_);
+        circuitOk_ = false;
+        try {
+            c_ = Circuit(circuitText(circuit_));
+            circuitOk_ = true;
+        } catch (const CircuitError &x) {
+            result_.findings << stopFinding(x.message(), QStringLiteral("Write the circuit as e.g. R0-p(R1,Q1)."));
+            fillTable();
+            return;
+        }
+        // the range
+        if (auto_->isChecked()) {
+            autoRange();
+            QSignalBlocker a(lo_), b(hi_);
+            lo_->setValue(fmin_);
+            hi_->setValue(fmax_);
+        } else {
+            fmin_ = lo_->value();
+            fmax_ = hi_->value();
+        }
+        QVector<Parameter> start = c_.parameters();
+        const QVector<double> g = initialGuess(c_, e_.s);
+        for (int k = 0; k < start.size(); ++k) {
+            start[k].value = g[k];
+            if (fixed_.contains(start[k].name)) {
+                start[k].value = fixed_[start[k].name];
+                start[k].fixed = true;
+            }
+        }
+        // the starting guess from the points in range only
+        Spectrum part;
+        for (int i = 0; i < e_.s.freq.size(); ++i)
+            if (e_.s.freq[i] >= fmin_ * 0.999 && e_.s.freq[i] <= fmax_ * 1.001) part.freq << e_.s.freq[i], part.z << e_.s.z[i];
+        if (part.freq.size() >= 3) {
+            const QVector<double> g2 = initialGuess(c_, part);
+            for (int k = 0; k < start.size(); ++k)
+                if (!start[k].fixed) start[k].value = g2[k];
+        }
+        fit_ = fit(c_, e_.s, start, fmin_, fmax_);
+        result_.findings << checkFit(c_, fit_);
+        if (!rangeNote_.isEmpty()) result_.findings.prepend(Finding{Finding::Note, rangeNote_, {}});
+        if (!shapeNote_.isEmpty()) result_.findings.prepend(Finding{Finding::Note, shapeNote_, {}});
+        if (fit_.ok && fit_.meanError > 0.03) {   // a better circuit for these points?
+            const Choice ch = chooseCircuit(e_.s, fmin_, fmax_);
+            if (!ch.circuit.isEmpty() && ch.circuit != circuitText(circuit_) && ch.fit.meanError < fit_.meanError * 0.7)
+                result_.findings << Finding{Finding::Note,
+                                            QStringLiteral("%1 describes these points better (mean deviation %2 %).")
+                                                .arg(ch.circuit).arg(ch.fit.meanError * 100, 0, 'f', 1),
+                                            QStringLiteral("Choose it under step 2 if it suits the system.")};
+        }
+        if (fit_.ok) result_.values << Quantity{QStringLiteral("Mean deviation of the fit"), QStringLiteral("%"),
+                                                std::round(fit_.meanError * 1000) / 10, 0};
+        for (const Parameter &p : fit_.params) result_.values << Quantity{p.name, p.unit, p.value, p.error};
+        fillTable();
+    }
+
+private:
+    double valueOf(const QString &name) const {
+        for (const Parameter &p : fit_.params)
+            if (p.name == name) return p.value;
+        return 0;
+    }
+    void autoRange() {
+        rangeNote_.clear();
+        QVector<int> idx(e_.s.freq.size());
+        for (int i = 0; i < idx.size(); ++i) idx[i] = i;
+        std::sort(idx.begin(), idx.end(), [this](int a, int b) { return e_.s.freq[a] < e_.s.freq[b]; });
+        auto bad = [this](int i) {
+            const bool kkBad = kk_.ok && std::max(std::abs(kk_.resReal[i]), std::abs(kk_.resImag[i])) > KkResult::badLimit;
+            const bool stray = std::abs(e_.s.z[i]) > 0.1 / (2 * kPi * e_.s.freq[i] * kStrayCapacitance);
+            return kkBad || stray;
+        };
+        int a = 0, b = int(idx.size()) - 1;
+        while (a < b && bad(idx[a])) ++a;
+        while (b > a && bad(idx[b])) --b;
+        if (b - a < 4) {   // too little left: use everything
+            a = 0;
+            b = int(idx.size()) - 1;
+        }
+        fmin_ = e_.s.freq[idx[a]];
+        fmax_ = e_.s.freq[idx[b]];
+        const int left = a + int(idx.size()) - 1 - b;
+        if (left > 0)
+            rangeNote_ = QStringLiteral("Fit range %1–%2 Hz: %3 failing points at the ends are left out.")
+                             .arg(fmin_, 0, 'g', 3).arg(fmax_, 0, 'g', 3).arg(left);
+    }
+    void fillTable() {
+        filling_ = true;
+        table_->setRowCount(0);
+        if (circuitOk_) {
+            const QVector<Parameter> ps = fit_.ok ? fit_.params : c_.parameters();
+            table_->setRowCount(int(ps.size()));
+            for (int k = 0; k < ps.size(); ++k) {
+                const Parameter &p = ps[k];
+                auto *n = new QTableWidgetItem(p.unit.isEmpty() ? p.name : QStringLiteral("%1 (%2)").arg(p.name, p.unit));
+                n->setData(Qt::UserRole, p.name);
+                n->setText(p.name);
+                n->setToolTip(p.unit);
+                n->setFlags(Qt::ItemIsEnabled);
+                auto *v = new QTableWidgetItem(fit_.ok ? QString::number(p.value, 'g', 5) : QString());
+                auto *e = new QTableWidgetItem(fit_.ok && p.error > 0 ? QString::number(p.error, 'g', 2) : QString());
+                e->setFlags(Qt::ItemIsEnabled);
+                auto *f = new QTableWidgetItem;
+                f->setFlags(Qt::ItemIsEnabled | Qt::ItemIsUserCheckable);
+                f->setCheckState(fixed_.contains(p.name) ? Qt::Checked : Qt::Unchecked);
+                table_->setItem(k, 0, n);
+                table_->setItem(k, 1, v);
+                table_->setItem(k, 2, e);
+                table_->setItem(k, 3, f);
+            }
+        }
+        filling_ = false;
+    }
+
+    FileSlot *slot_;
+    QComboBox *circuit_;
+    QLabel *use_;
+    QCheckBox *auto_;
+    QDoubleSpinBox *lo_, *hi_;
+    QTableWidget *table_;
+    EisData e_;
+    bool loaded_ = false, circuitOk_ = false, filling_ = false;
+    KkResult kk_;
+    Circuit c_{QStringLiteral("R0")};
+    FitResult fit_;
+    double fmin_ = 0, fmax_ = 0;
+    QHash<QString, double> fixed_;
+    QString rangeNote_, shapeNote_;
+};
+
+// ---- the stored cell constant
+struct CellConstant {
+    double k = 0;
+    QString text;   // "0.0127 cm⁻¹ (KCl 12.88 mS/cm, 2026-12-16)"
+    static CellConstant load() {
+        QSettings s;
+        CellConstant c;
+        c.k = s.value("cell/constant", 0).toDouble();
+        if (c.k > 0)
+            c.text = QStringLiteral("%1 cm⁻¹ (KCl %2 mS/cm, %3)")
+                         .arg(c.k, 0, 'g', 4).arg(s.value("cell/standard").toDouble(), 0, 'g', 4).arg(s.value("cell/date").toString());
+        return c;
+    }
+};
+
+// ---- Conductivity
+class ConductivityPage : public Page {
+public:
+    explicit ConductivityPage(QWidget *p) : Page(p) {
+        slot_ = new FileSlot(FileSlot::Impedance, this);
+        step(QStringLiteral("Spectrum (blocking electrodes)"), slot_);
+        thick_ = number("cond/thickness", 0, 0, 100000, 1, QStringLiteral(" µm"), QStringLiteral("—"));
+        step(QStringLiteral("Thickness"), thick_);
+        area_ = number("cond/area", 0, 0, 1000, 4, QStringLiteral(" cm²"), QStringLiteral("—"));
+        step(QStringLiteral("Electrode area"), area_);
+        useK_ = new QCheckBox(this);
+        step(QStringLiteral("Cell constant"), useK_);
+        temp_ = number("cond/temp", 25, -40, 150, 1, QStringLiteral(" °C"));
+        step(QStringLiteral("Temperature"), temp_);
+        note(QStringLiteral("With a calibrated cell constant, thickness and area are only checked against it."));
+        connect(slot_, &FileSlot::changed, this, [this](const QString &path) {
+            loaded_ = tryLoad(path, &e_, &error_);
+            recompute();
+        });
+        connect(useK_, &QCheckBox::toggled, this, &Page::recompute);
+    }
+    QString title() const override { return QStringLiteral("Conductivity"); }
+    bool hasData() const override { return loaded_; }
+    void clearData() override {
+        loaded_ = false;
+        slot_->clear();
+        recompute();
+    }
+    QVector<FileSlot *> slots_() const override { return {slot_}; }
+    QStringList inputs() const override {
+        QStringList l{QStringLiteral("Spectrum: %1").arg(slot_->path()),
+                      QStringLiteral("Thickness: %1 µm, area: %2 cm²").arg(thick_->value()).arg(area_->value()),
+                      QStringLiteral("Temperature: %1 °C").arg(temp_->value())};
+        if (useK_->isChecked()) l << QStringLiteral("Cell constant: %1").arg(CellConstant::load().text);
+        return l;
+    }
+    QVector<View> views() const override {
+        if (!loaded_)
+            return {View{QStringLiteral("Nyquist"), {}, QStringLiteral("Z' (Ω)"), QStringLiteral("−Z'' (Ω)"), false, false, true,
+                         QStringLiteral("Open the spectrum of the cell")}};
+        QVector<View> v = spectrumViews(e_, kk_, nullptr, nullptr, 0, 0);
+        const Intercept x = readIntercept(e_.s);
+        if (x.r > 0) v[0].series << Plot::Series{{QPointF(x.r, 0)}, cFit, false, true, QStringLiteral("R read here"), {}, {}};
+        zoomOnIntercept(&v[0], {x.r});
+        return v;
+    }
+
+protected:
+    void compute() override {
+        const CellConstant k = CellConstant::load();
+        {
+            QSignalBlocker block(useK_);
+            useK_->setEnabled(k.k > 0);
+            useK_->setText(k.k > 0 ? QStringLiteral("Use %1").arg(k.text) : QStringLiteral("None calibrated"));
+            if (k.k <= 0) useK_->setChecked(false);
+        }
+        if (!loaded_) {
+            if (!slot_->path().isEmpty()) result_.findings << stopFinding(error_);
+            return;
+        }
+        kk_ = linKK(e_.s);
+        result_ = conductivity(e_, thick_->value() * 1e-4, area_->value(), useK_->isChecked() ? k.k : 0);
+    }
+
+private:
+    FileSlot *slot_;
+    QDoubleSpinBox *thick_, *area_, *temp_;
+    QCheckBox *useK_;
+    EisData e_;
+    KkResult kk_;
+    bool loaded_ = false;
+};
+
+// ---- MacMullin
+class MacMullinPage : public Page {
+public:
+    explicit MacMullinPage(QWidget *p) : Page(p) {
+        table_ = new QTableWidget(0, 2, this);
+        table_->setHorizontalHeaderLabels({QStringLiteral("Spectrum"), QStringLiteral("Layers")});
+        table_->verticalHeader()->hide();
+        table_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
+        table_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
+        table_->setSelectionBehavior(QAbstractItemView::SelectRows);
+        table_->setMinimumHeight(140);
+        auto *box = new QWidget(this);
+        auto *bl = new QVBoxLayout(box);
+        bl->setContentsMargins(0, 0, 0, 0);
+        bl->addWidget(table_);
+        auto *buttons = new QHBoxLayout;
+        add_ = new QPushButton(QStringLiteral("Add spectra…"), this);
+        remove_ = new QPushButton(QStringLiteral("Remove"), this);
+        buttons->addWidget(add_);
+        buttons->addWidget(remove_);
+        buttons->addStretch(1);
+        bl->addLayout(buttons);
+        step(QStringLiteral("Spectra (1, 2, 3… layers)"), box);
+        thick_ = number("mm/thickness", 0, 0, 100000, 1, QStringLiteral(" µm"), QStringLiteral("—"));
+        step(QStringLiteral("Thickness of one layer"), thick_);
+        area_ = number("mm/area", 0, 0, 1000, 4, QStringLiteral(" cm²"), QStringLiteral("—"));
+        step(QStringLiteral("Electrode area"), area_);
+        sigma_ = number("mm/sigma0", 0, 0, 1000, 3, QStringLiteral(" mS/cm"), QStringLiteral("—"));
+        step(QStringLiteral("Electrolyte conductivity"), sigma_);
+        sigmaT_ = number("mm/sigma0T", 25, -40, 150, 1, QStringLiteral(" °C"));
+        step(QStringLiteral("… measured at"), sigmaT_);
+        measT_ = number("mm/measT", 25, -40, 150, 1, QStringLiteral(" °C"));
+        step(QStringLiteral("Separator measured at"), measT_);
+        note(QStringLiteral("Stacks of 1, 2 and 3 layers remove the contact resistance (slope of R against layers)."));
+        remove_->setEnabled(false);
+        connect(add_, &QPushButton::clicked, this, [this] {
+            QSettings s;
+            const QStringList ps = QFileDialog::getOpenFileNames(this, QStringLiteral("Add spectra"), s.value("lastDir").toString(),
+                                                                 QStringLiteral("Data (*.DTA *.dta *.csv *.CSV *.txt);;All files (*)"));
+            if (ps.isEmpty()) return;
+            s.setValue("lastDir", QFileInfo(ps.first()).absolutePath());
+            errors_.clear();
+            for (const QString &p : ps) addFile(p);
+            recompute();
+        });
+        connect(remove_, &QPushButton::clicked, this, [this] {
+            QList<int> rows;
+            for (const QModelIndex &i : table_->selectionModel()->selectedRows()) rows << i.row();
+            std::sort(rows.begin(), rows.end(), std::greater<int>());
+            for (int r : rows) {
+                table_->removeRow(r);
+                data_.removeAt(r);
+            }
+            recompute();
+        });
+        connect(table_, &QTableWidget::itemSelectionChanged, this, [this] { remove_->setEnabled(!table_->selectedItems().isEmpty()); });
+    }
+    QString title() const override { return QStringLiteral("MacMullin number"); }
+    bool hasData() const override { return !data_.isEmpty(); }
+    void clearData() override {
+        table_->setRowCount(0);
+        data_.clear();
+        errors_.clear();
+        recompute();
+    }
+    QVector<FileSlot *> slots_() const override { return {}; }
+    void openFiles(const QStringList &files) override {
+        errors_.clear();
+        for (const QString &p : files) addFile(p);
+        recompute();
+    }
+    QStringList inputs() const override {
+        QStringList l;
+        for (int r = 0; r < data_.size(); ++r) l << QStringLiteral("Spectrum, %1 layer(s): %2").arg(layers(r)).arg(data_[r].data.meta.path);
+        l << QStringLiteral("Thickness of one layer: %1 µm; electrode area: %2 cm²").arg(thick_->value()).arg(area_->value())
+          << QStringLiteral("Electrolyte conductivity: %1 mS/cm at %2 °C; separator measured at %3 °C")
+                 .arg(sigma_->value()).arg(sigmaT_->value()).arg(measT_->value());
+        return l;
+    }
+    QVector<View> views() const override {
+        View ny{QStringLiteral("Nyquist"), {}, QStringLiteral("Z' (Ω)"), QStringLiteral("−Z'' (Ω)"), false, false, true,
+                QStringLiteral("Add the spectra of the stacks")};
+        View rl{QStringLiteral("R against layers"), {}, QStringLiteral("Layers"), QStringLiteral("R (Ω)"), false, false, false,
+                QStringLiteral("Add the spectra of the stacks")};
+        Plot::Series pts{{}, cData, false, true, QStringLiteral("Measured"), {}, {}};
+        QVector<double> xs, ys;
+        for (int r = 0; r < data_.size(); ++r) {
+            Plot::Series s{{}, palette6[r % palette6.size()], true, true, QStringLiteral("%1 L").arg(layers(r)), {}, {}};
+            for (int i = 0; i < data_[r].data.s.freq.size(); ++i) s.pts << QPointF(data_[r].data.s.z[i].real(), -data_[r].data.s.z[i].imag());
+            ny.series << s;
+            const Intercept x = readIntercept(data_[r].data.s);
+            pts.pts << QPointF(layers(r), x.r);
+            xs << layers(r);
+            ys << x.r;
+        }
+        if (!pts.pts.isEmpty()) rl.series << pts;
+        zoomOnIntercept(&ny, ys);
+        if (result_.values.size() >= 3 && std::isfinite(result_.values[2].value) && xs.size() >= 2) {
+            // the line: slope = R per layer; intercept from the mean
+            double mx = 0, my = 0;
+            for (int k = 0; k < xs.size(); ++k) mx += xs[k], my += ys[k];
+            mx /= xs.size(), my /= ys.size();
+            const double b = result_.values[2].value, a = my - b * mx;
+            rl.series << Plot::Series{{QPointF(0, a), QPointF(*std::max_element(xs.begin(), xs.end()), a + b * *std::max_element(xs.begin(), xs.end()))},
+                                      cFit, true, false, QStringLiteral("Line"), {}, {}};
+        }
+        return {ny, rl};
+    }
+
+protected:
+    void compute() override {
+        if (data_.isEmpty()) return;
+        MacMullinInput in;
+        for (int r = 0; r < data_.size(); ++r) {
+            Layered l = data_[r];
+            l.layers = layers(r);
+            in.measurements << l;
+        }
+        in.layerThicknessCm = thick_->value() * 1e-4;
+        in.areaCm2 = area_->value();
+        in.sigma0 = sigma_->value() * 1e-3;
+        in.sigma0TempC = sigmaT_->value();
+        in.measuredTempC = measT_->value();
+        result_ = macMullin(in);
+        for (const QString &e : errors_) result_.findings.prepend(stopFinding(e));
+    }
+
+private:
+    int layers(int row) const {
+        auto *s = qobject_cast<QSpinBox *>(table_->cellWidget(row, 1));
+        return s ? s->value() : 1;
+    }
+    void addFile(const QString &p) {
+        EisData e;
+        QString err;
+        if (!tryLoad(p, &e, &err)) {
+            errors_ << err;
+            return;
+        }
+        const int row = table_->rowCount();
+        table_->insertRow(row);
+        auto *it = new QTableWidgetItem(displayName(p));
+        it->setToolTip(p);
+        it->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable);
+        table_->setItem(row, 0, it);
+        auto *sp = new QSpinBox(this);
+        sp->setRange(1, 20);
+        sp->setValue(row + 1);
+        connect(sp, &QSpinBox::valueChanged, this, &Page::recompute);
+        table_->setCellWidget(row, 1, sp);
+        data_ << Layered{e, row + 1};
+    }
+    QTableWidget *table_;
+    QPushButton *add_, *remove_;
+    QDoubleSpinBox *thick_, *area_, *sigma_, *sigmaT_, *measT_;
+    QVector<Layered> data_;
+    QStringList errors_;
+};
+
+// ---- Transference number
+class TransferencePage : public Page {
+public:
+    explicit TransferencePage(QWidget *p) : Page(p) {
+        cell_ = new QCheckBox(QStringLiteral("Li | electrolyte | Li  or  Na | electrolyte | Na"), this);
+        step(QStringLiteral("Cell"), cell_);
+        before_ = new FileSlot(FileSlot::Impedance, this);
+        step(QStringLiteral("Spectrum before"), before_);
+        curve_ = new FileSlot(FileSlot::Curve, this);
+        step(QStringLiteral("Polarisation (current–time)"), curve_);
+        after_ = new FileSlot(FileSlot::Impedance, this);
+        step(QStringLiteral("Spectrum after"), after_);
+        circuit_ = circuitCombo(this, "bv/circuit", "R0-p(R1,Q1)");
+        step(QStringLiteral("Circuit for the spectra"), circuit_);
+        dv_ = number("bv/dv", 0, 0, 100, 2, QStringLiteral(" mV"), QStringLiteral("From the file"));
+        step(QStringLiteral("ΔV"), dv_);
+        i0_ = new QComboBox(this);
+        i0_->addItems({QStringLiteral("ΔV / (Rb + Ri) from the spectrum before"), QStringLiteral("First measured point")});
+        step(QStringLiteral("Initial current"), i0_);
+        note(QStringLiteral("R0 is the electrolyte; the other resistances are the interface. The spectra are fitted over "
+                            "their first arc."));
+        for (FileSlot *s : {before_, after_})
+            connect(s, &FileSlot::changed, this, [this, s](const QString &path) {
+                EisData &e = s == before_ ? b_ : a_;
+                (s == before_ ? okB_ : okA_) = tryLoad(path, &e, &error_);
+                recompute();
+            });
+        connect(curve_, &FileSlot::changed, this, [this](const QString &path) {
+            okC_ = tryLoad(path, &c_, &error_);
+            recompute();
+        });
+        connect(cell_, &QCheckBox::toggled, this, &Page::recompute);
+        connect(circuit_, &QComboBox::currentTextChanged, this, [this] {
+            QSettings().setValue("bv/circuit", circuitText(circuit_));
+            recompute();
+        });
+        connect(i0_, &QComboBox::currentIndexChanged, this, &Page::recompute);
+    }
+    QString title() const override { return QStringLiteral("Transference number (Bruce–Vincent)"); }
+    bool hasData() const override { return okB_ || okA_ || okC_; }
+    void clearData() override {
+        okB_ = okA_ = okC_ = false;
+        for (FileSlot *s : {before_, curve_, after_}) s->clear();
+        cell_->setChecked(false);
+        recompute();
+    }
+    QVector<FileSlot *> slots_() const override { return {before_, curve_, after_}; }
+    QStringList inputs() const override {
+        return {QStringLiteral("Cell confirmed symmetric metal|electrolyte|metal: %1").arg(cell_->isChecked() ? "yes" : "no"),
+                QStringLiteral("Spectrum before: %1").arg(before_->path()), QStringLiteral("Polarisation: %1").arg(curve_->path()),
+                QStringLiteral("Spectrum after: %1").arg(after_->path()), QStringLiteral("Circuit: %1").arg(circuitText(circuit_)),
+                QStringLiteral("Initial current: %1").arg(i0_->currentText()),
+                QStringLiteral("Fit ranges: before %1–%2 Hz, after %3–%4 Hz").arg(d_.fminBefore, 0, 'g', 3).arg(d_.fmaxBefore, 0, 'g', 3)
+                    .arg(d_.fminAfter, 0, 'g', 3).arg(d_.fmaxAfter, 0, 'g', 3)};
+    }
+    QVector<View> views() const override {
+        View ny{QStringLiteral("Spectra"), {}, QStringLiteral("Z' (Ω)"), QStringLiteral("−Z'' (Ω)"), false, false, true,
+                QStringLiteral("Open the spectra before and after the polarisation")};
+        auto add = [&](const EisData &e, const FitResult &f, double lo, double hi, const QColor &col, const QString &name) {
+            Plot::Series s{{}, col, false, true, name, {}, {}};
+            for (int i = 0; i < e.s.freq.size(); ++i) {
+                s.pts << QPointF(e.s.z[i].real(), -e.s.z[i].imag());
+                s.faded << (hi > 0 && (e.s.freq[i] < lo * 0.999 || e.s.freq[i] > hi * 1.001));
+            }
+            ny.series << s;
+            if (f.ok && circuitOk_) {
+                QVector<double> v;
+                for (const Parameter &p : f.params) v << p.value;
+                Plot::Series l{{}, col.darker(140), true, false, QString(), {}, {}};
+                for (int k = 0; k <= 200; ++k) {
+                    const double fr = lo * std::pow(hi / lo, k / 200.0);
+                    const cplx z = circ_.impedance(fr, v);
+                    l.pts << QPointF(z.real(), -z.imag());
+                }
+                ny.series << l;
+            }
+        };
+        if (okB_) add(b_, d_.fitBefore, d_.fminBefore, d_.fmaxBefore, cData, QStringLiteral("Before"));
+        if (okA_) add(a_, d_.fitAfter, d_.fminAfter, d_.fmaxAfter, cFit, QStringLiteral("After"));
+        View cv = okC_ ? curveView(c_, QStringLiteral("Polarisation"))
+                       : View{QStringLiteral("Polarisation"), {}, QStringLiteral("Time (s)"), QStringLiteral("Current"), false, false, false,
+                              QStringLiteral("Open the current–time curve")};
+        if (okC_ && std::isfinite(d_.iss) && !c_.t.isEmpty()) {
+            double imax = 0;
+            for (double i : c_.i) imax = std::max(imax, std::abs(i));
+            const double f = currentScale(imax).f, sign = c_.i.last() < 0 ? -1 : 1;
+            cv.series << Plot::Series{{QPointF(c_.t.first(), sign * d_.iss * f), QPointF(c_.t.last(), sign * d_.iss * f)}, cFit, true, false,
+                                      QStringLiteral("Iss"), {}, {}};
+        }
+        return {ny, cv};
+    }
+
+protected:
+    void compute() override {
+        if (!(okB_ && okA_ && okC_)) {
+            if (!error_.isEmpty() && hasData()) result_.findings << stopFinding(error_);
+            return;
+        }
+        circuitOk_ = false;
+        try {
+            circ_ = Circuit(circuitText(circuit_));
+            circuitOk_ = true;
+        } catch (const CircuitError &) {
+        }
+        BruceVincentInput in;
+        in.before = b_;
+        in.after = a_;
+        in.polarisation = c_;
+        in.dV = dv_->value() > 0 ? dv_->value() * 1e-3 : kNaN;
+        in.circuit = circuitText(circuit_);
+        in.symmetricMetalCell = cell_->isChecked();
+        in.useMeasuredI0 = i0_->currentIndex() == 1;
+        result_ = bruceVincent(in, &d_);
+    }
+
+private:
+    QCheckBox *cell_;
+    FileSlot *before_, *curve_, *after_;
+    QComboBox *circuit_, *i0_;
+    QDoubleSpinBox *dv_;
+    EisData b_, a_;
+    Curve c_;
+    bool okB_ = false, okA_ = false, okC_ = false, circuitOk_ = false;
+    Circuit circ_{QStringLiteral("R0")};
+    BruceVincentDetail d_;
+};
+
+// ---- Stability window
+class WindowPage : public Page {
+public:
+    explicit WindowPage(QWidget *p) : Page(p) {
+        slot_ = new FileSlot(FileSlot::Curve, this);
+        step(QStringLiteral("Linear sweep"), slot_);
+        area_ = number("esw/area", 0, 0, 1000, 4, QStringLiteral(" cm²"), QStringLiteral("From the file"));
+        step(QStringLiteral("Working electrode area"), area_);
+        thr_ = number("esw/threshold", 0.01, 0.001, 10, 3, QStringLiteral(" mA/cm²"));
+        step(QStringLiteral("Breakdown at"), thr_);
+        note(QStringLiteral("Li | separator + electrolyte | stainless steel, swept from the open-circuit potential at 0.1–1 mV/s."));
+        connect(slot_, &FileSlot::changed, this, [this](const QString &path) {
+            loaded_ = tryLoad(path, &c_, &error_);
+            recompute();
+        });
+    }
+    QString title() const override { return QStringLiteral("Stability window"); }
+    bool hasData() const override { return loaded_; }
+    void clearData() override {
+        loaded_ = false;
+        slot_->clear();
+        recompute();
+    }
+    QVector<FileSlot *> slots_() const override { return {slot_}; }
+    QStringList inputs() const override {
+        return {QStringLiteral("Sweep: %1").arg(slot_->path()),
+                QStringLiteral("Area: %1 cm²; breakdown at %2 mA/cm²").arg(area()).arg(thr_->value())};
+    }
+    QVector<View> views() const override {
+        View v{QStringLiteral("Current density"), {}, QStringLiteral("Potential (V)"), QStringLiteral("|Current density| (mA/cm²)"),
+               false, true, false, QStringLiteral("Open the linear sweep")};
+        if (!loaded_ || !(area() > 0)) {
+            if (loaded_) return {curveView(c_)};
+            return {v};
+        }
+        Plot::Series s{{}, cData, true, false, QString(), {}, {}};
+        double vmin = INFINITY, vmax = -INFINITY;
+        for (int k = 0; k < c_.i.size(); ++k) {
+            s.pts << QPointF(c_.v[k], std::abs(c_.i[k]) / area() * 1e3);
+            vmin = std::min(vmin, c_.v[k]);
+            vmax = std::max(vmax, c_.v[k]);
+        }
+        v.series << s;
+        v.series << Plot::Series{{QPointF(vmin, thr_->value()), QPointF(vmax, thr_->value())}, cRef, true, false, QStringLiteral("Threshold"), {}, {}};
+        if (!result_.values.isEmpty() && std::isfinite(result_.values[0].value)) {
+            double ymax = 0, ymin = INFINITY;
+            for (const QPointF &q : s.pts)
+                if (q.y() > 0) ymax = std::max(ymax, q.y()), ymin = std::min(ymin, q.y());
+            const double x = result_.values[0].value;
+            v.series << Plot::Series{{QPointF(x, ymin), QPointF(x, ymax)}, cFit, true, false, QStringLiteral("Limit"), {}, {}};
+        }
+        return {v};
+    }
+
+protected:
+    void compute() override {
+        if (!loaded_) {
+            if (!slot_->path().isEmpty()) result_.findings << stopFinding(error_);
+            return;
+        }
+        WindowInput in;
+        in.sweep = c_;
+        in.areaCm2 = area_->value() > 0 ? area_->value() : kNaN;
+        in.thresholdAcm2 = thr_->value() * 1e-3;
+        result_ = stabilityWindow(in);
+    }
+
+private:
+    double area() const { return area_->value() > 0 ? area_->value() : c_.meta.areaCm2; }
+    FileSlot *slot_;
+    QDoubleSpinBox *area_, *thr_;
+    Curve c_;
+    bool loaded_ = false;
+};
+
+// ---- Calibration: cell constant
+class CellConstantPage : public Page {
+public:
+    explicit CellConstantPage(QWidget *p) : Page(p) {
+        std_ = new QComboBox(this);
+        std_->addItem(QStringLiteral("KCl 0.01 M (1.413 mS/cm)"), 1.413);
+        std_->addItem(QStringLiteral("KCl 0.1 M (12.88 mS/cm)"), 12.88);
+        std_->addItem(QStringLiteral("KCl 1 M (111.3 mS/cm)"), 111.3);
+        std_->addItem(QStringLiteral("Other (value at 25 °C)"), 0.0);
+        std_->setCurrentIndex(QSettings().value("cal/std", 1).toInt());
+        step(QStringLiteral("Standard"), std_);
+        sigma_ = number("cal/sigma25", 12.88, 0, 1000, 3, QStringLiteral(" mS/cm at 25 °C"), QStringLiteral("—"));
+        step(QStringLiteral("Its conductivity"), sigma_);
+        temp_ = number("cal/temp", -1, -1, 40, 1, QStringLiteral(" °C"), QStringLiteral("—"));
+        step(QStringLiteral("Temperature of the standard"), temp_);
+        slot_ = new FileSlot(FileSlot::Impedance, this);
+        step(QStringLiteral("Spectrum of the cell with the standard"), slot_);
+        save_ = new QPushButton(QStringLiteral("Use this cell constant"), this);
+        step(QStringLiteral("Store"), save_);
+        current_ = new QLabel(this);
+        current_->setWordWrap(true);
+        form_->addRow(QString(), current_);
+        note(QStringLiteral("Assemble the cell as for the samples (same spacer, same electrodes), filled with the standard. "
+                            "Pick the standard nearest the samples' conductivity."));
+        auto pick = [this] {
+            const double v = std_->currentData().toDouble();
+            QSettings().setValue("cal/std", std_->currentIndex());
+            sigma_->setEnabled(v == 0);
+            if (v > 0) sigma_->setValue(v);
+            recompute();
+        };
+        connect(std_, &QComboBox::currentIndexChanged, this, pick);
+        sigma_->setEnabled(std_->currentData().toDouble() == 0);
+        connect(slot_, &FileSlot::changed, this, [this](const QString &path) {
+            loaded_ = tryLoad(path, &e_, &error_);
+            recompute();
+        });
+        connect(save_, &QPushButton::clicked, this, [this] {
+            QSettings s;
+            s.setValue("cell/constant", result_.values[0].value);
+            s.setValue("cell/standard", sigma_->value());
+            s.setValue("cell/date", QDate::currentDate().toString(Qt::ISODate));
+            s.setValue("cell/file", slot_->path());
+            recompute();
+        });
+    }
+    QString title() const override { return QStringLiteral("Calibration: cell constant"); }
+    bool hasData() const override { return loaded_; }
+    void clearData() override {
+        loaded_ = false;
+        slot_->clear();
+        recompute();
+    }
+    QVector<FileSlot *> slots_() const override { return {slot_}; }
+    QStringList inputs() const override {
+        return {QStringLiteral("Standard: %1 mS/cm at 25 °C, measured at %2 °C").arg(sigma_->value()).arg(temp_->value()),
+                QStringLiteral("Spectrum: %1").arg(slot_->path())};
+    }
+    QVector<View> views() const override {
+        if (!loaded_)
+            return {View{QStringLiteral("Nyquist"), {}, QStringLiteral("Z' (Ω)"), QStringLiteral("−Z'' (Ω)"), false, false, true,
+                         QStringLiteral("Open the spectrum of the cell filled with the standard")}};
+        QVector<View> v = spectrumViews(e_, kk_, nullptr, nullptr, 0, 0);
+        const Intercept x = readIntercept(e_.s);
+        if (x.r > 0) v[0].series << Plot::Series{{QPointF(x.r, 0)}, cFit, false, true, QStringLiteral("R read here"), {}, {}};
+        zoomOnIntercept(&v[0], {x.r});
+        return v;
+    }
+
+protected:
+    void compute() override {
+        const CellConstant k = CellConstant::load();
+        current_->setText(k.k > 0 ? QStringLiteral("In use: %1").arg(k.text) : QStringLiteral("No cell constant stored."));
+        save_->setEnabled(false);
+        if (!loaded_) {
+            if (!slot_->path().isEmpty()) result_.findings << stopFinding(error_);
+            return;
+        }
+        kk_ = linKK(e_.s);
+        result_ = cellConstant(e_, sigma_->value() * 1e-3, temp_->value() < 0 ? kNaN : temp_->value());
+        save_->setEnabled(result_.reportable());
+    }
+
+private:
+    QComboBox *std_;
+    QDoubleSpinBox *sigma_, *temp_;
+    FileSlot *slot_;
+    QPushButton *save_;
+    QLabel *current_;
+    EisData e_;
+    KkResult kk_;
+    bool loaded_ = false;
+};
+
+// ---- Calibration: instrument check on a resistor
+class InstrumentPage : public Page {
+public:
+    explicit InstrumentPage(QWidget *p) : Page(p) {
+        r_ = number("chk/r", 0, 0, 1e9, 3, QStringLiteral(" Ω"), QStringLiteral("—"));
+        step(QStringLiteral("Resistor (as measured with a multimeter)"), r_);
+        tol_ = number("chk/tol", 0.5, 0.01, 20, 2, QStringLiteral(" %"));
+        step(QStringLiteral("Tolerance"), tol_);
+        slot_ = new FileSlot(FileSlot::Any, this);
+        step(QStringLiteral("Measurement on the resistor"), slot_);
+        note(QStringLiteral("A CV or linear sweep (e.g. −1 to +1 V) checks every current range the instrument uses; an "
+                            "impedance spectrum shows up to which frequency it measures correctly at this |Z|. Use resistors "
+                            "from 100 Ω to 1 MΩ to cover the ranges."));
+        connect(slot_, &FileSlot::changed, this, [this](const QString &path) {
+            kind_ = kindOf(path);
+            loaded_ = kind_ == Kind::Impedance ? tryLoad(path, &e_, &error_) : kind_ == Kind::Curve ? tryLoad(path, &c_, &error_) : false;
+            if (kind_ == Kind::Unknown) error_ = QStringLiteral("%1 is neither a spectrum nor a curve.").arg(displayName(path));
+            recompute();
+        });
+    }
+    QString title() const override { return QStringLiteral("Calibration: instrument check"); }
+    bool hasData() const override { return loaded_; }
+    void clearData() override {
+        loaded_ = false;
+        slot_->clear();
+        recompute();
+    }
+    QVector<FileSlot *> slots_() const override { return {slot_}; }
+    QStringList inputs() const override {
+        return {QStringLiteral("Resistor: %1 Ω (tolerance %2 %)").arg(r_->value()).arg(tol_->value()),
+                QStringLiteral("Measurement: %1").arg(slot_->path())};
+    }
+    QVector<View> views() const override {
+        if (!loaded_)
+            return {View{QStringLiteral("Measurement"), {}, QString(), QString(), false, false, false,
+                         QStringLiteral("Open a CV, sweep or spectrum measured on the resistor")}};
+        if (kind_ == Kind::Impedance) {
+            QVector<View> v = spectrumViews(e_, kk_, nullptr, nullptr, 0, 0);
+            if (r_->value() > 0) {
+                const double lo = *std::min_element(e_.s.freq.begin(), e_.s.freq.end()), hi = *std::max_element(e_.s.freq.begin(), e_.s.freq.end());
+                v[1].series << Plot::Series{{QPointF(lo, r_->value()), QPointF(hi, r_->value())}, cRef, true, false, QStringLiteral("Resistor"), {}, {}};
+            }
+            return {v[1], v[2], v[0]};
+        }
+        View v = curveView(c_, QStringLiteral("Current–potential"));
+        if (r_->value() > 0 && !c_.v.isEmpty()) {
+            double imax = 0, vmin = INFINITY, vmax = -INFINITY;
+            for (double i : c_.i) imax = std::max(imax, std::abs(i));
+            for (double x : c_.v) vmin = std::min(vmin, x), vmax = std::max(vmax, x);
+            const double f = currentScale(imax).f;
+            v.series << Plot::Series{{QPointF(vmin, vmin / r_->value() * f), QPointF(vmax, vmax / r_->value() * f)}, cFit, true, false,
+                                     QStringLiteral("V / R"), {}, {}};
+        }
+        return {v};
+    }
+
+protected:
+    void compute() override {
+        if (!loaded_) {
+            if (!slot_->path().isEmpty()) result_.findings << stopFinding(error_);
+            return;
+        }
+        if (kind_ == Kind::Impedance) {
+            kk_ = linKK(e_.s);
+            result_ = resistorCheckAc(e_, r_->value(), tol_->value() / 100);
+        } else {
+            QVector<RangeCheck> rc;
+            result_ = resistorCheckDc(c_, r_->value(), tol_->value() / 100, &rc);
+            for (const RangeCheck &x : rc)
+                if (x.pass)
+                    result_.findings << Finding{Finding::Note,
+                                                (x.range >= 0 ? QStringLiteral("Current range %1 (up to about %2 A): ").arg(x.range).arg(gamryRangeFullScale(x.range), 0, 'g', 1)
+                                                              : QStringLiteral("All points: "))
+                                                    + QStringLiteral("%1 Ω, %2 %, within tolerance.").arg(x.r, 0, 'g', 6).arg(x.deviation * 100, 0, 'f', 2),
+                                                {}};
+        }
+    }
+
+private:
+    QDoubleSpinBox *r_, *tol_;
+    FileSlot *slot_;
+    Kind kind_ = Kind::Unknown;
+    EisData e_;
+    Curve c_;
+    KkResult kk_;
+    bool loaded_ = false;
+};
+
+}  // namespace
+
+QVector<Page *> makePages(QWidget *parent) {
+    return {new ImpedancePage(parent),    new ConductivityPage(parent), new MacMullinPage(parent), new TransferencePage(parent),
+            new WindowPage(parent),       new CellConstantPage(parent), new InstrumentPage(parent)};
+}

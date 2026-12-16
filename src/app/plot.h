@@ -1,0 +1,51 @@
+#pragma once
+// An x-y plot (QPainter): series of markers and/or lines, log axes, equal scaling (Nyquist), points marked as
+// failing a check (a red ring), and a readout of the point under the mouse.
+#include <QColor>
+#include <QPointF>
+#include <QVector>
+#include <QWidget>
+#include <cmath>
+
+class Plot : public QWidget {
+    Q_OBJECT
+public:
+    struct Series {
+        QVector<QPointF> pts;
+        QColor color;
+        bool line = false, markers = true;
+        QString label;
+        QVector<bool> flagged;   // per point: ringed in red
+        QVector<bool> faded;     // per point: drawn faint (outside the range used)
+    };
+    explicit Plot(QWidget *parent = nullptr);
+    void setSeries(const QVector<Series> &s);
+    void setLabels(const QString &x, const QString &y);
+    void setLog(bool x, bool y);
+    void setEqualScale(bool on);   // same units per pixel on both axes (Nyquist)
+    void setXMax(double x);        // > 0: the x axis ends there (zoom on the high-frequency part)
+    void setPlaceholder(const QString &t);
+    void clear();
+    QSize sizeHint() const override { return {700, 420}; }
+    QSize minimumSizeHint() const override { return {300, 200}; }
+
+protected:
+    void paintEvent(QPaintEvent *) override;
+    void mouseMoveEvent(QMouseEvent *) override;
+    void leaveEvent(QEvent *) override;
+
+private:
+    QRectF area() const;
+    double tx(double v) const { return m_logX ? std::log10(v) : v; }
+    double ty(double v) const { return m_logY ? std::log10(v) : v; }
+    bool usable(const QPointF &p) const;
+    void bounds();
+    double px(double x) const;
+    double py(double y) const;
+    QVector<Series> m_s;
+    QString m_xl, m_yl, m_placeholder;
+    bool m_logX = false, m_logY = false, m_equal = false;
+    double m_xMax = 0;
+    double m_x0 = 0, m_x1 = 1, m_y0 = 0, m_y1 = 1;
+    QPointF m_mouse{-1, -1};
+};

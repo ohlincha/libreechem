@@ -1,5 +1,6 @@
 #include "core/eis.h"
 
+#include <QHash>
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -193,11 +194,108 @@ QVector<Preset> presets() {
          QStringLiteral("charge transfer with semi-infinite diffusion")},
         {QStringLiteral("R + R‖Q + Ws"), QStringLiteral("R0-p(R1,Q1)-Ws1"),
          QStringLiteral("charge transfer, then diffusion through a finite layer")},
+        {QStringLiteral("R + R‖Q + W"), QStringLiteral("R0-p(R1,Q1)-W1"), QStringLiteral("one arc, then a diffusion tail")},
+        {QStringLiteral("R + R‖Q + R‖Q + W"), QStringLiteral("R0-p(R1,Q1)-p(R2,Q2)-W1"),
+         QStringLiteral("two arcs, then a diffusion tail (e.g. an electrode with a surface film)")},
         {QStringLiteral("R + R‖C"), QStringLiteral("R0-p(R1,C1)"), QStringLiteral("an ideal arc (resistor and capacitor)")},
     };
 }
 
+// ------------------------------------------------------------------ shape
+
+Shape suggestCircuit(const Spectrum &s) {
+    Shape out;
+    const int n = int(s.freq.size());
+    if (n < 5) return out;
+    QVector<int> idx(n);
+    for (int i = 0; i < n; ++i) idx[i] = i;
+    std::sort(idx.begin(), idx.end(), [&s](int a, int b) { return s.freq[a] > s.freq[b]; });   // high f first
+    QVector<double> y(n);   // -Z'' smoothed over three points
+    for (int k = 0; k < n; ++k) {
+        double sum = 0;
+        int m = 0;
+        for (int j = std::max(0, k - 1); j <= std::min(n - 1, k + 1); ++j) sum += -s.z[idx[j]].imag(), ++m;
+        y[k] = sum / m;
+    }
+    double ymax = 0;
+    for (double v : y) ymax = std::max(ymax, v);
+    // maxima, kept only when the dip to the next maximum (or to the low-frequency end) is clear
+    QVector<int> peaks;
+    for (int k = 1; k + 1 < n; ++k)
+        if (y[k] > 0.05 * std::abs(s.z[idx[k]]) && y[k] >= y[k - 1] && y[k] > y[k + 1]) peaks << k;   // not a ripple
+    QVector<int> arcs;
+    for (int a = 0; a < peaks.size(); ++a) {
+        const int k = peaks[a], next = a + 1 < peaks.size() ? peaks[a + 1] : n;
+        double dip = y[k];
+        for (int j = k; j < next; ++j) dip = std::min(dip, y[j]);
+        double prevDip = y[k];   // towards the previous kept arc (or the high-frequency end)
+        for (int j = arcs.isEmpty() ? 0 : arcs.last(); j <= k; ++j) prevDip = std::min(prevDip, y[j]);
+        if (dip < 0.85 * y[k] && prevDip < 0.85 * y[k]) arcs << k;
+    }
+    out.arcs = int(arcs.size());
+    // the low-frequency end: rising -Z'' after the last arc, at about 45° (diffusion) or steeper (blocking)
+    const cplx zl = s.z[idx[n - 1]];
+    const double phase = -std::arg(zl) * 180 / kPi;
+    const int lastArc = arcs.isEmpty() ? 0 : arcs.last();
+    double minAfter = y[lastArc];
+    for (int j = lastArc; j < n; ++j) minAfter = std::min(minAfter, y[j]);
+    const bool rising = y[n - 1] > minAfter * 1.2 && y[n - 1] > 0.05 * ymax;
+    out.blocking = rising && phase > 60;
+    out.tail = rising && !out.blocking;
+    if (out.arcs == 0 && (out.blocking || out.tail)) {
+        out.circuit = QStringLiteral("R0-Q1");
+        out.words = QStringLiteral("no arc, a capacitive line");
+    } else if (out.arcs == 0) {
+        out.circuit = QStringLiteral("R0-p(R1,Q1)");
+        out.words = QStringLiteral("no clear arc");
+    } else if (out.arcs == 1) {
+        out.circuit = out.blocking ? QStringLiteral("R0-p(R1,Q1)-Q2") : out.tail ? QStringLiteral("R0-p(R1,Q1)-W1") : QStringLiteral("R0-p(R1,Q1)");
+        out.words = out.blocking ? QStringLiteral("one arc and a blocking line") : out.tail ? QStringLiteral("one arc and a diffusion tail") : QStringLiteral("one arc");
+    } else {
+        out.circuit = out.tail || out.blocking ? QStringLiteral("R0-p(R1,Q1)-p(R2,Q2)-W1") : QStringLiteral("R0-p(R1,Q1)-p(R2,Q2)");
+        if (out.blocking) out.circuit = QStringLiteral("R0-p(R1,Q1)-p(R2,Q2)-Q3");
+        out.words = QStringLiteral("%1 arcs%2").arg(out.arcs).arg(out.blocking ? QStringLiteral(" and a blocking line")
+                                                                   : out.tail ? QStringLiteral(" and a diffusion tail") : QString());
+        if (out.arcs > 2) out.words += QStringLiteral(" (fitted as two)");
+    }
+    return out;
+}
+
 // ------------------------------------------------------------------ starting values
+
+Choice chooseCircuit(const Spectrum &s, double fmin, double fmax) {
+    Choice best;
+    double bestBic = std::numeric_limits<double>::max();
+    bool bestDetermined = false;
+    static const QStringList candidates = {
+        QStringLiteral("R0-Q1"),          QStringLiteral("R0-p(R1,Q1)"),          QStringLiteral("R0-p(R1,Q1)-Q2"),
+        QStringLiteral("R0-p(R1,Q1)-W1"), QStringLiteral("R0-p(R1-W1,Q1)"),       QStringLiteral("R0-p(R1,Q1)-p(R2,Q2)"),
+        QStringLiteral("R0-p(R1,Q1)-p(R2,Q2)-Q3"), QStringLiteral("R0-p(R1,Q1)-p(R2,Q2)-W1")};
+    for (const QString &text : candidates) {
+        const Circuit c(text);
+        QVector<Parameter> start = c.parameters();
+        const QVector<double> g = initialGuess(c, s);
+        for (int k = 0; k < start.size(); ++k) start[k].value = g[k];
+        const FitResult r = fit(c, s, start, fmin, fmax);
+        ++best.tried;
+        if (!r.ok || r.chi2 <= 0) continue;
+        const int npts = 2 * r.points, k = int(start.size());
+        const double bic = npts * std::log(r.chi2 / npts) + k * std::log(double(npts));
+        bool determined = r.message.isEmpty();
+        for (const Parameter &p : r.params)
+            if (p.kind == Parameter::Positive ? p.error > p.value : p.error > 0.2) determined = false;
+        // a circuit whose parameters are all determined beats one that is not; then the lower BIC
+        if ((determined && !bestDetermined) || (determined == bestDetermined && bic < bestBic)) {
+            bestBic = bic;
+            bestDetermined = determined;
+            best.circuit = text;
+            best.fit = r;
+        }
+    }
+    for (const Preset &p : presets())
+        if (p.circuit == best.circuit) best.words = p.use;
+    return best;
+}
 
 double highFrequencyIntercept(const Spectrum &s) {
     if (s.isEmpty()) return std::numeric_limits<double>::quiet_NaN();
@@ -224,45 +322,67 @@ QVector<double> initialGuess(const Circuit &c, const Spectrum &s) {
     QVector<double> v;
     for (const Parameter &p : ps) v << p.value;
     if (s.isEmpty()) return v;
-    double zmin = std::numeric_limits<double>::max(), zmax = 0, fpeak = s.freq[0], peak = -1;
-    double fmin = s.freq[0], fmax = s.freq[0];
-    for (int i = 0; i < s.freq.size(); ++i) {
+    const int n = int(s.freq.size());
+    double zmin = std::numeric_limits<double>::max(), fmin = s.freq[0], fmax = s.freq[0];
+    int lowest = 0;
+    for (int i = 0; i < n; ++i) {
         zmin = std::min(zmin, s.z[i].real());
-        zmax = std::max(zmax, s.z[i].real());
-        if (-s.z[i].imag() > peak) {
-            peak = -s.z[i].imag();
-            fpeak = s.freq[i];
-        }
-        fmin = std::min(fmin, s.freq[i]);
+        if (s.freq[i] < fmin) fmin = s.freq[i], lowest = i;
         fmax = std::max(fmax, s.freq[i]);
     }
     double r0 = highFrequencyIntercept(s);
     if (!(r0 > 0)) r0 = std::max(zmin, 1e-3);
-    int nR = 0;
+    // the real part where -Z'' has its last minimum before the low-frequency end (the arcs' end), else at the end
+    QVector<int> idx(n);
+    for (int i = 0; i < n; ++i) idx[i] = i;
+    std::sort(idx.begin(), idx.end(), [&s](int a2, int b2) { return s.freq[a2] > s.freq[b2]; });
+    double arcEnd = s.z[idx[n - 1]].real();
+    for (int k = n - 2; k >= 1; --k)
+        if (-s.z[idx[k]].imag() < -s.z[idx[k - 1]].imag() && -s.z[idx[k]].imag() < -s.z[idx[k + 1]].imag()) {
+            arcEnd = s.z[idx[k]].real();
+            break;
+        }
+    // arcs: an R and a C or Q with the same number (R1 with Q1); spread their time constants over the range
+    auto number = [](const QString &name) {
+        QString d;
+        for (QChar ch : name)
+            if (ch.isDigit()) d += ch;
+        return d;
+    };
+    QStringList arcNums;
     for (const Parameter &p : ps)
-        if (p.unit == QStringLiteral("Ω") && p.name != ps.first().name) ++nR;
-    const double spread = std::max(zmax - r0, r0 * 0.1);
-    const double rEach = spread / std::max(1, nR);
-    const double cGuess = 1.0 / (2 * kPi * std::max(fpeak, 1e-6) * std::max(rEach, 1e-9));
-    bool firstR = true;
+        if (p.unit == QStringLiteral("Ω") && !p.name.contains('_')) {
+            const QString k = number(p.name);
+            for (const Parameter &q : ps)
+                if ((q.name == QStringLiteral("Q") + k || q.name == QStringLiteral("C") + k) && !arcNums.contains(k)) arcNums << k;
+        }
+    const int m = int(arcNums.size());
+    const double spread = std::max(arcEnd - r0, std::max(r0 * 0.1, 1e-6));
+    const double rArc = spread / std::max(1, m);
+    QHash<QString, double> rOf, fOf;
+    for (int a = 0; a < m; ++a) {
+        rOf[arcNums[a]] = rArc;
+        fOf[arcNums[a]] = fmax * std::pow(fmin / fmax, (a + 0.5) / m);
+    }
+    const double zImLow = std::max(-s.z[lowest].imag(), 1e-6 * std::abs(s.z[lowest]));
     for (int k = 0; k < ps.size(); ++k) {
         const Parameter &p = ps[k];
+        const QString num = number(p.name);
         if (p.unit == QStringLiteral("Ω")) {
-            v[k] = (firstR && k == 0) ? r0 : rEach;
-            firstR = false;
+            v[k] = k == 0 ? r0 : (rOf.contains(num) ? rOf[num] : rArc);
         } else if (p.unit == QStringLiteral("F") || p.unit == QStringLiteral("S·sⁿ")) {
-            v[k] = cGuess;
+            if (fOf.contains(num)) v[k] = 1.0 / (2 * kPi * fOf[num] * std::max(rOf[num], 1e-9));
+            else v[k] = 1.0 / (2 * kPi * fmin * zImLow);   // a series element: from the lowest frequency
         } else if (p.kind == Parameter::Exponent) {
             v[k] = 0.9;
         } else if (p.unit == QStringLiteral("H")) {
             v[k] = 1e-7;
         } else if (p.unit == QStringLiteral("Ω·s^-½")) {
-            v[k] = std::max(rEach, 1.0) * std::sqrt(2 * kPi * fmin) / 2;
+            v[k] = zImLow * std::sqrt(2 * kPi * fmin) / 2;
         } else if (p.unit == QStringLiteral("s")) {
             v[k] = 1.0 / (2 * kPi * fmin);
         }
     }
-    Q_UNUSED(fmax);
     return v;
 }
 

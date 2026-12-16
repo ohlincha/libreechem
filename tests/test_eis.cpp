@@ -82,6 +82,17 @@ private slots:
         QVERIFY(!blocks(checkFit(c, r)));
     }
 
+    void shapes() {
+        QCOMPARE(suggestCircuit(synth(QStringLiteral("R0-p(R1,Q1)"), {10, 100, 1e-5, 0.9}, 1e5, 0.1).s).circuit, QStringLiteral("R0-p(R1,Q1)"));
+        QCOMPARE(suggestCircuit(synth(QStringLiteral("R0-Q1"), {10, 1e-5, 0.92}, 1e6, 1).s).circuit, QStringLiteral("R0-Q1"));
+        QCOMPARE(suggestCircuit(synth(QStringLiteral("R0-p(R1,Q1)-W1"), {10, 100, 1e-6, 0.9, 50}, 1e6, 0.05).s).circuit,
+                 QStringLiteral("R0-p(R1,Q1)-W1"));
+        QCOMPARE(suggestCircuit(synth(QStringLiteral("R0-p(R1,Q1)-p(R2,Q2)-W1"), {4, 18, 4e-6, 0.88, 65, 2e-4, 0.82, 30}, 1e5, 0.05).s).circuit,
+                 QStringLiteral("R0-p(R1,Q1)-p(R2,Q2)-W1"));
+        QCOMPARE(suggestCircuit(synth(QStringLiteral("R0-p(R1,Q1)-Q2"), {5, 300, 1e-7, 0.9, 1e-5, 0.93}, 1e6, 0.1).s).circuit,
+                 QStringLiteral("R0-p(R1,Q1)-Q2"));
+    }
+
     void kramersKronig() {
         const EisData good = synth(QStringLiteral("R0-p(R1,Q1)-p(R2,Q2)"), {5, 50, 1e-6, 0.9, 200, 1e-3, 0.8}, 1e5, 0.01, 0.001);
         const KkResult a = linKK(good.s);
