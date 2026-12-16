@@ -1,0 +1,60 @@
+// Cyclic voltammetry: peaks over a baseline, cycle to cycle, and over several scan rates the b-value
+// (i = a·v^b), the capacitive share (Dunn: i = k1·v + k2·v^½) and Randles–Ševčík diffusion coefficients.
+#pragma once
+
+#include "core/methods.h"
+
+namespace echem {
+
+struct CvPeak {
+    bool found = false;
+    bool anodic = true;
+    double ep = kNaN;          // V
+    double ip = kNaN;          // A above the baseline (positive for both directions)
+    double iRaw = kNaN;        // A, the measured current at the peak
+    double baseA = kNaN, baseB = kNaN;   // baseline: i = baseA + baseB·E
+    double eBase0 = kNaN, eBase1 = kNaN; // the potentials the baseline was fitted over
+    bool flatBaseline = false; // too little charging current before the peak: a level baseline
+    bool overloaded = false;   // an overload flag at the peak
+    bool clipped = false;      // at the current limit
+};
+
+struct CvSweep {
+    int first = 0, last = 0;   // indices into the curve (inclusive)
+    bool anodic = true;        // potential increasing
+};
+
+struct CvCurveDetail {
+    double rate = kNaN;             // V/s
+    QVector<CvSweep> sweeps;        // of the cycle used
+    int cycle = 0;                  // the cycle used (1-based), 0: none complete
+    int cycles = 0;                 // complete cycles in the file
+    CvPeak anodic, cathodic;        // the main peaks of the cycle used
+    QVector<double> cycleIpa, cycleIpc;   // per complete cycle (NaN: no peak)
+};
+
+struct CvInput {
+    QVector<Curve> curves;     // one per scan rate
+    QVector<double> rates;     // V/s per curve; NaN or missing: from the file
+    double areaCm2 = kNaN;     // for current densities and Randles–Ševčík
+    double ruOhm = kNaN;       // uncompensated resistance (from the impedance high-frequency intercept), optional
+    int electrons = 0;         // Randles–Ševčík: n (0: not wanted)
+    double concMolL = kNaN;    // Randles–Ševčík: bulk concentration
+    double tempC = 25;
+};
+
+struct CvDetail {
+    QVector<CvCurveDetail> curves;
+    double bA = kNaN, bAErr = kNaN, bC = kNaN, bCErr = kNaN;   // log|ip| against log v
+    double logaA = kNaN, logaC = kNaN;                          // intercepts (A, V/s)
+    QVector<double> dunnE;                // V, the common potentials of the anodic sweeps
+    QVector<double> dunnK1, dunnK2;       // per potential: i = k1·v + k2·v^½
+    QVector<double> capShare;             // per curve, 0..1 (NaN: not worked out)
+    double dA = kNaN, dAErr = kNaN, dC = kNaN, dCErr = kNaN;   // cm²/s
+};
+
+QVector<CvSweep> splitSweeps(const Curve &c, int first, int last);   // at the turning points
+double scanRateOf(const Curve &c);                                  // V/s: the file's setting, else from the data
+Result cyclicVoltammetry(const CvInput &in, CvDetail *detail = nullptr);
+
+}  // namespace echem

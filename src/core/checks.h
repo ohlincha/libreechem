@@ -33,5 +33,8 @@ Findings checkCurve(const Curve &c);
 
 // The stray capacitance of cables and cell holder; above |Z| ≈ 1/(2π f Cstray)/10 a point shows the cables.
 constexpr double kStrayCapacitance = 20e-12;
+// The fit range: leaves out the points at either end that fail the Kramers-Kronig check or that the cables' stray
+// capacitance dominates; everything when too little is left. Returns how many points were left out.
+int autoFitRange(const Spectrum &s, const KkResult &kk, double *fmin, double *fmax);
 
 }  // namespace echem

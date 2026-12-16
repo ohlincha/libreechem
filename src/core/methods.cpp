@@ -561,9 +561,11 @@ double tPlus(double dV, double i0, double iss, double r0, double rss) { return b
 Result bruceVincent(const BruceVincentInput &in, BruceVincentDetail *detail) {
     Result r;
     BruceVincentDetail d;
+    const QString metal = in.metal == QLatin1String("Li") ? QStringLiteral("Li") : QStringLiteral("Na");
+    const QString metalName = metal == QLatin1String("Li") ? QStringLiteral("lithium") : QStringLiteral("sodium");
     if (!in.symmetricMetalCell)
         r.findings << make(Finding::Stop,
-                           QStringLiteral("Bruce–Vincent needs a symmetric cell with lithium (or sodium) metal on both sides."),
+                           QStringLiteral("Bruce–Vincent needs a symmetric cell with %1 metal on both sides.").arg(metalName),
                            QStringLiteral("Confirm the cell type. Steel or other blocking electrodes give no steady current "
                                           "and cannot be used."));
     Circuit c(QStringLiteral("R0"));
@@ -582,8 +584,8 @@ Result bruceVincent(const BruceVincentInput &in, BruceVincentDetail *detail) {
         if (phaseDeg(e->s.z[lowest]) < -70) {
             r.findings << make(Finding::Stop,
                                QStringLiteral("%1: the spectrum ends in a near-vertical line, as with blocking (steel) "
-                                              "electrodes, not lithium.").arg(e == &in.before ? "Before" : "After"),
-                               QStringLiteral("Use the Li|electrolyte|Li cell's spectra."));
+                                              "electrodes, not %2.").arg(e == &in.before ? "Before" : "After", metalName),
+                               QStringLiteral("Use the %1|electrolyte|%1 cell's spectra.").arg(metal));
             break;
         }
     }
@@ -640,13 +642,12 @@ Result bruceVincent(const BruceVincentInput &in, BruceVincentDetail *detail) {
     if (n < 10) {
         r.findings << make(Finding::Stop, QStringLiteral("The polarisation curve has too few points."));
     } else {
-        // steady state: the last 5 % averaged; drift over the last 10 % of the time
-        const int tail = std::max(3, n / 20);
-        double s = 0;
-        for (int k = n - tail; k < n; ++k) s += std::abs(ca.i[k]);
-        d.iss = s / tail;
-        // how far the current still is from its steady state: fit I = a + b exp(-t/tau) to the second half of the
-        // run (tau on a log grid, a and b by least squares) and compare the remaining decay with a
+        // how far the current still is from its steady state, in the second half of the run. Two descriptions:
+        //   A: relaxation only, I = a + b exp(-t/tau), tau up to twice the run;
+        //   B: a finished relaxation plus a slow drift, I = a + b exp(-t/tau) + c (t - t_end), tau at most a fifth of
+        //      the run (so it has run its course): the interface still changing (a growing film) while the ions in
+        //      the electrolyte have settled.
+        // B is taken only when it describes the current clearly better (BIC); the drift is then reported, not blocked.
         const double t0 = ca.t.first(), t1 = ca.t.last(), from = t0 + 0.5 * (t1 - t0);
         QVector<double> tt, ii;
         bool timeOk = true;
@@ -655,39 +656,93 @@ Result bruceVincent(const BruceVincentInput &in, BruceVincentDetail *detail) {
             if (ca.t[k] >= from && std::isfinite(ca.i[k])) tt << ca.t[k], ii << std::abs(ca.i[k]);
         }
         const double run = t1 - t0;
-        double bestSse = 1e300, aBest = d.iss, remaining = 0, remainingErr = 0;
-        // tau from run/100 to 2 run: slower decays than that cannot be told from a constant within this run
-        for (int g = 0; g <= 80 && tt.size() >= 8; ++g) {
+        const int m = int(tt.size());
+        struct Model {
+            double sse = 1e300, a = kNaN, remaining = 0, remainingErr = 0, c = 0, cErr = 0, tau = kNaN;
+        } A, B;
+        for (int g = 0; g <= 80 && m >= 8; ++g) {
             const double tau = run / 100 * std::pow(200.0, g / 80.0);
             QVector<double> e;
             for (double x : tt) e << std::exp(-(x - from) / tau);
             const Line l = fitLine(e, ii);   // I = intercept + slope * e
             if (!std::isfinite(l.slope)) continue;
             double sse = 0;
-            for (int k = 0; k < tt.size(); ++k) sse += std::pow(ii[k] - l.intercept - l.slope * e[k], 2);
-            if (sse < bestSse) {
-                bestSse = sse;
-                aBest = l.intercept;
-                remaining = l.slope * e.last();
-                remainingErr = l.slopeErr * e.last();
+            for (int k = 0; k < m; ++k) sse += std::pow(ii[k] - l.intercept - l.slope * e[k], 2);
+            if (sse < A.sse) A = Model{sse, l.intercept, l.slope * e.last(), l.slopeErr * e.last(), 0, 0, tau};
+            if (tau > run / 5 || m < 12) continue;
+            // B: three linear parameters (1, e, t - t_end) by normal equations
+            double S[3][3] = {}, T[3] = {};
+            for (int k = 0; k < m; ++k) {
+                const double x[3] = {1, e[k], tt[k] - t1};
+                for (int r0 = 0; r0 < 3; ++r0) {
+                    T[r0] += x[r0] * ii[k];
+                    for (int r1 = 0; r1 < 3; ++r1) S[r0][r1] += x[r0] * x[r1];
+                }
             }
+            double inv[3][3];
+            const double det = S[0][0] * (S[1][1] * S[2][2] - S[1][2] * S[2][1]) - S[0][1] * (S[1][0] * S[2][2] - S[1][2] * S[2][0]) +
+                               S[0][2] * (S[1][0] * S[2][1] - S[1][1] * S[2][0]);
+            if (!(std::abs(det) > 0)) continue;
+            for (int r0 = 0; r0 < 3; ++r0)
+                for (int r1 = 0; r1 < 3; ++r1) {
+                    const int a0 = (r1 + 1) % 3, a1 = (r1 + 2) % 3, b0 = (r0 + 1) % 3, b1 = (r0 + 2) % 3;
+                    inv[r0][r1] = (S[a0][b0] * S[a1][b1] - S[a0][b1] * S[a1][b0]) / det;
+                }
+            double co[3];
+            for (int r0 = 0; r0 < 3; ++r0) co[r0] = inv[r0][0] * T[0] + inv[r0][1] * T[1] + inv[r0][2] * T[2];
+            double sse3 = 0;
+            for (int k = 0; k < m; ++k) sse3 += std::pow(ii[k] - co[0] - co[1] * e[k] - co[2] * (tt[k] - t1), 2);
+            const double s2 = sse3 / std::max(1, m - 3);
+            if (sse3 < B.sse)
+                B = Model{sse3, co[0], co[1] * e.last(), std::sqrt(std::max(0.0, inv[1][1] * s2)) * e.last(), co[2],
+                          std::sqrt(std::max(0.0, inv[2][2] * s2)), tau};
+        }
+        auto bic = [m](const Model &x, int k) { return m * std::log(std::max(x.sse, 1e-300) / m) + k * std::log(double(m)); };
+        const bool driftModel = B.sse < 1e299 && std::isfinite(B.a) && B.a > 0 && bic(B, 4) < bic(A, 3) - 6 &&
+                                std::abs(B.c) > 2 * B.cErr;
+        const Model &use = driftModel ? B : A;
+        d.iss = std::isfinite(use.a) && use.a > 0 ? std::abs(ii.isEmpty() ? use.a : ii.last()) : kNaN;
+        {   // the steady current: the last 5 % averaged (with a drift, the current at the end, when the "after" spectrum
+            // is taken)
+            const int tail = std::max(3, n / 20);
+            double sum = 0;
+            for (int k = n - tail; k < n; ++k) sum += std::abs(ca.i[k]);
+            d.iss = sum / tail;
         }
         // a remaining decay within twice its own uncertainty is noise, not drift
-        const double drift = !(aBest > 0) ? 1 : std::abs(remaining) <= 2 * remainingErr ? 0 : std::abs(remaining) / aBest;
-        if (!timeOk || !(run > 0) || tt.size() < 8)
+        const double relax = !(use.a > 0) ? 1 : std::abs(use.remaining) <= 2 * use.remainingErr ? 0 : std::abs(use.remaining) / use.a;
+        d.relaxTau = use.tau;
+        d.driftPerHour = driftModel ? B.c * 3600 / B.a : 0;
+        if (!timeOk || !(run > 0) || m < 8)
             r.findings << make(Finding::Stop,
                                QStringLiteral("The polarisation file's times are not increasing, or the second half of the run "
                                               "has fewer than 8 points: the steady state cannot be judged."),
                                QStringLiteral("Record the current at least every few minutes over the whole run."));
-        else if (drift > 0.02)
+        else if (relax > 0.02)
             r.findings << make(Finding::Stop,
                                QStringLiteral("The current has not reached a steady state: it is still about %1 % away "
-                                              "from where it is heading.").arg(std::min(drift, 9.99) * 100, 0, 'f', 0),
+                                              "from where it is heading.").arg(std::min(relax, 9.99) * 100, 0, 'f', 0),
                                QStringLiteral("Polarise longer (often several hours) until the current is flat."));
-        else if (drift > 0.005)
+        else if (relax > 0.005)
             r.findings << make(Finding::Warning,
-                               QStringLiteral("The current is still about %1 % from its steady value.").arg(drift * 100, 0, 'f', 1),
+                               QStringLiteral("The current is still about %1 % from its steady value.").arg(relax * 100, 0, 'f', 1),
                                QStringLiteral("A longer polarisation would make the steady current more certain."));
+        if (driftModel && relax <= 0.02) {
+            const double overHalf = std::abs(B.c) * (t1 - from) / B.a;
+            const QString text = QStringLiteral("The ions have settled (relaxation time %1 min), but the current still drifts "
+                                                "by %2 % per hour: the interface keeps changing (a growing film). The result "
+                                                "is for the cell at the end of the polarisation, with the spectrum taken "
+                                                "right after it.")
+                                     .arg(B.tau / 60, 0, 'f', 0).arg(std::abs(d.driftPerHour) * 100, 0, 'f', 1);
+            const QString advice = QStringLiteral("Check that the 'after' spectrum was taken straight away. To show that "
+                                                  "the value does not depend on when the polarisation is stopped, take "
+                                                  "spectra during the polarisation (see the help).");
+            r.findings << make(overHalf > 0.25 ? Finding::Stop : Finding::Warning,
+                               overHalf > 0.25 ? text + QStringLiteral(" The drift is too large (%1 % over the second half of "
+                                                                       "the run) for one number.").arg(overHalf * 100, 0, 'f', 0)
+                                               : text,
+                               advice);
+        }
         bool signFlip = false;
         for (int k = 1; k < n; ++k)
             if (ca.i[k] * ca.i[0] < 0) signFlip = true;
@@ -732,7 +787,12 @@ Result bruceVincent(const BruceVincentInput &in, BruceVincentDetail *detail) {
         r.findings << make(Finding::Warning,
                            QStringLiteral("The interface resistance is %1 times the electrolyte's: the result depends mostly "
                                           "on the interface and is uncertain (Bergstrom et al.).").arg(d.ri0 / d.rb0, 0, 'f', 0),
-                           QStringLiteral("Report it as indicative; a thinner interface film (fresh lithium, resting) helps."));
+                           metal == QLatin1String("Na")
+                               ? QStringLiteral("Report it as indicative. Sodium's interface film grows quickly: cut or roll the "
+                                                "sodium just before assembly, let the cell rest until its impedance is steady, "
+                                                "and keep the time from assembly to measurement the same for every cell.")
+                               : QStringLiteral("Report it as indicative; a thinner interface film (freshly scraped lithium, "
+                                                "a rest until the impedance is steady) helps."));
 
     const double t = tPlus(d.dV, d.i0, d.iss, d.ri0, d.riss);
     double tErr = 0;
@@ -851,8 +911,9 @@ Result stabilityWindow(const WindowInput &in) {
                            QStringLiteral("Start the sweep at the open-circuit potential; check for a short circuit."));
     r.findings << make(Finding::Note,
                        QStringLiteral("Breakdown taken where the current density first exceeds %1 mA/cm² for three points; "
-                                      "potentials are as measured (vs. Li/Li⁺ in a Li|separator|steel cell).")
-                           .arg(in.thresholdAcm2 * 1e3, 0, 'g', 3));
+                                      "potentials are as measured (vs. %2/%2⁺ in a %2|separator|steel cell).")
+                           .arg(in.thresholdAcm2 * 1e3, 0, 'g', 3)
+                           .arg(in.metal == QLatin1String("Li") ? QStringLiteral("Li") : QStringLiteral("Na")));
     const QString name = reached ? (anodic ? QStringLiteral("Oxidation limit") : QStringLiteral("Reduction limit"))
                                  : (anodic ? QStringLiteral("Stable up to at least") : QStringLiteral("Stable down to at least"));
     r.values << Quantity{name, QStringLiteral("V"), limit, 0};

@@ -7,6 +7,7 @@
 #include "app/mainwindow.h"
 
 #include <QApplication>
+#include <QCheckBox>
 #include <QIcon>
 #include <QTimer>
 
@@ -27,6 +28,9 @@ int main(int argc, char **argv) {
         args.remove(m, 2);
     }
     if (!args.isEmpty()) w.openFiles(method, args);
+    // pictures for the README: tick named check boxes (LIBREECHEM_CHECK=symmetricCell,...)
+    for (const QString &name : qEnvironmentVariable("LIBREECHEM_CHECK").split(',', Qt::SkipEmptyParts))
+        for (QCheckBox *b : w.findChildren<QCheckBox *>(name)) b->setChecked(true);
     if (qEnvironmentVariableIsSet("LIBREECHEM_HELP")) HelpWindow::show(qEnvironmentVariable("LIBREECHEM_HELP"), &w);
     const QString shot = qEnvironmentVariable("LIBREECHEM_SHOT");
     if (!shot.isEmpty()) {

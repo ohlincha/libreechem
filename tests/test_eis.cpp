@@ -1,5 +1,6 @@
 // Analysis tests on synthetic data with known answers.
 #include "core/checks.h"
+#include "core/cv.h"
 #include "core/eis.h"
 #include "core/measure.h"
 #include "core/methods.h"
@@ -305,6 +306,67 @@ private slots:
         const Curve c = loadCurve(q);
         QCOMPARE(c.t.size(), 2);
         QCOMPARE(c.v[0], 0.01);
+    }
+
+    void cyclicVoltammetry() {
+        // i = Cdl·v + A·√v·shape: a diffusion peak at 0.55 V (anodic) and 0.45 V (cathodic) over a charging current
+        const double cdl = 2e-4, n = 1, area = 1, conc = 1e-3, D = 1e-5, T = 298.15, F = 96485.33212, Rg = 8.314462618;
+        const double A = 0.4463 * n * F * area * conc * 1e-3 * std::sqrt(n * F * D / (Rg * T));
+        auto shape = [](double x) { return x < 0 ? std::exp(-x * x / 9e-4) : 0.6 + 0.4 * std::exp(-x * x / 9e-4); };
+        CvInput in;
+        for (double v : {0.001, 0.002, 0.005, 0.01, 0.02}) {
+            Curve c;
+            c.scanRate = v;
+            double t = 0;
+            for (int cyc = 0; cyc < 3; ++cyc)
+                for (int k = 0; k < 400; ++k) {
+                    const bool up = k < 200;
+                    const double e = up ? k * 0.005 : 1 - (k - 200) * 0.005;
+                    const double i = up ? cdl * v + A * std::sqrt(v) * shape(e - 0.55) : -cdl * v - A * std::sqrt(v) * shape(0.45 - e);
+                    c.t << t, c.v << e, c.i << i;
+                    t += 0.005 / v;
+                }
+            c.meta.path = QStringLiteral("cv%1.csv").arg(v * 1e3);
+            in.curves << c;
+        }
+        in.areaCm2 = area;
+        in.electrons = 1;
+        in.concMolL = conc;
+        CvDetail d;
+        Result r = echem::cyclicVoltammetry(in, &d);
+        QVERIFY2(r.reportable(), qPrintable(r.findings.isEmpty() ? QString() : r.findings.first().text));
+        QVERIFY(std::abs(d.bA - 0.5) < 0.02);
+        QVERIFY(std::abs(d.bC - 0.5) < 0.02);
+        QVERIFY(std::abs(d.curves[0].anodic.ep - 0.55) < 0.006);
+        QVERIFY(std::abs(d.curves[0].cathodic.ep - 0.45) < 0.006);
+        QVERIFY(std::abs(d.curves[0].anodic.ip / (A * std::sqrt(0.001)) - 1) < 0.02);
+        QVERIFY(std::abs(d.dA / D - 1) < 0.05);
+        QCOMPARE(d.curves[0].cycles, 3);
+        // capacitive share: exactly Cdl·v against the total over the common range
+        QVERIFY(d.capShare[0] > 0 && d.capShare[0] < d.capShare[4]);
+        // an overloaded peak blocks the result
+        Curve &c = in.curves[0];
+        c.over = QStringList(c.i.size(), QStringLiteral("..........."));
+        const int kp = 800 + 110;   // third cycle, at 0.55 V
+        c.over[kp] = QStringLiteral("....I......");
+        QVERIFY(!echem::cyclicVoltammetry(in).reportable());
+        // capacitor only: b near 1, no peaks, the capacitive share is the result
+        CvInput cap;
+        for (double v : {0.01, 0.02, 0.05, 0.1}) {
+            Curve k;
+            k.scanRate = v;
+            double t = 0;
+            for (int cyc = 0; cyc < 2; ++cyc)
+                for (int j = 0; j < 200; ++j) {
+                    const bool up = j < 100;
+                    k.t << t, k.v << (up ? j * 0.01 : 1 - (j - 100) * 0.01), k.i << (up ? 1 : -1) * cdl * v;
+                    t += 0.01 / v;
+                }
+            cap.curves << k;
+        }
+        r = echem::cyclicVoltammetry(cap, &d);
+        QVERIFY(r.reportable());
+        QVERIFY(std::abs(d.capShare[0] - 1) < 1e-6);
     }
 
     void csvLoading() {

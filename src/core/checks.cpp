@@ -354,4 +354,24 @@ Findings checkCurve(const Curve &c) {
     return out;
 }
 
+int autoFitRange(const Spectrum &s, const KkResult &kk, double *fmin, double *fmax) {
+    const int n = int(s.freq.size());
+    if (n == 0) return 0;
+    QVector<int> idx(n);
+    for (int i = 0; i < n; ++i) idx[i] = i;
+    std::sort(idx.begin(), idx.end(), [&](int a, int b) { return s.freq[a] < s.freq[b]; });
+    auto bad = [&](int i) {
+        const bool kkBad = kk.ok && i < kk.resReal.size() && std::max(std::abs(kk.resReal[i]), std::abs(kk.resImag[i])) > KkResult::badLimit;
+        const bool stray = std::abs(s.z[i]) > 0.1 / (2 * kPi * s.freq[i] * kStrayCapacitance);
+        return kkBad || stray;
+    };
+    int a = 0, b = n - 1;
+    while (a < b && bad(idx[a])) ++a;
+    while (b > a && bad(idx[b])) --b;
+    if (b - a < 4) a = 0, b = n - 1;   // too little left: use everything
+    *fmin = s.freq[idx[a]];
+    *fmax = s.freq[idx[b]];
+    return a + n - 1 - b;
+}
+
 }  // namespace echem
