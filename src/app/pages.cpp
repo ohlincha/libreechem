@@ -344,6 +344,15 @@ bool tryLoad(const QString &path, Curve *c, QString *err) {
 
 Finding stopFinding(const QString &t, const QString &a = {}) { return Finding{Finding::Stop, t, a}; }
 
+// the metal of the cell (sodium or lithium), remembered across pages
+QComboBox *metalCombo(QWidget *parent) {
+    auto *c = new QComboBox(parent);
+    c->addItem(QStringLiteral("Sodium"), QStringLiteral("Na"));
+    c->addItem(QStringLiteral("Lithium"), QStringLiteral("Li"));
+    c->setCurrentIndex(QSettings().value("cell/metal", "Na").toString() == QLatin1String("Li") ? 1 : 0);
+    return c;
+}
+
 // ---- Impedance fit
 class ImpedancePage : public Page {
 public:
@@ -548,24 +557,7 @@ private:
     }
     void autoRange() {
         rangeNote_.clear();
-        QVector<int> idx(e_.s.freq.size());
-        for (int i = 0; i < idx.size(); ++i) idx[i] = i;
-        std::sort(idx.begin(), idx.end(), [this](int a, int b) { return e_.s.freq[a] < e_.s.freq[b]; });
-        auto bad = [this](int i) {
-            const bool kkBad = kk_.ok && std::max(std::abs(kk_.resReal[i]), std::abs(kk_.resImag[i])) > KkResult::badLimit;
-            const bool stray = std::abs(e_.s.z[i]) > 0.1 / (2 * kPi * e_.s.freq[i] * kStrayCapacitance);
-            return kkBad || stray;
-        };
-        int a = 0, b = int(idx.size()) - 1;
-        while (a < b && bad(idx[a])) ++a;
-        while (b > a && bad(idx[b])) --b;
-        if (b - a < 4) {   // too little left: use everything
-            a = 0;
-            b = int(idx.size()) - 1;
-        }
-        fmin_ = e_.s.freq[idx[a]];
-        fmax_ = e_.s.freq[idx[b]];
-        const int left = a + int(idx.size()) - 1 - b;
+        const int left = autoFitRange(e_.s, kk_, &fmin_, &fmax_);
         if (left > 0)
             rangeNote_ = QStringLiteral("Fit range %1–%2 Hz: %3 failing points at the ends are left out.")
                              .arg(fmin_, 0, 'g', 3).arg(fmax_, 0, 'g', 3).arg(left);
@@ -942,8 +934,20 @@ public:
     QString helpTopic() const override { return QStringLiteral("transference"); }
     explicit TransferencePage(QWidget *p) : Page(p) {
         sampleStep();
-        cell_ = new QCheckBox(QStringLiteral("Li | electrolyte | Li  or  Na | electrolyte | Na"), this);
-        step(QStringLiteral("Cell"), cell_);
+        metal_ = metalCombo(this);
+        cell_ = new QCheckBox(QStringLiteral("metal | electrolyte | metal"), this);
+        cell_->setObjectName(QStringLiteral("symmetricCell"));
+        auto setLabel = [this] {
+            const QString m = metal_->currentData().toString();
+            cell_->setText(QStringLiteral("%1 | electrolyte | %1").arg(m));
+        };
+        setLabel();
+        step(QStringLiteral("Cell"), pair(metal_, cell_));
+        connect(metal_, &QComboBox::currentIndexChanged, this, [this, setLabel] {
+            QSettings().setValue("cell/metal", metal_->currentData().toString());
+            setLabel();
+            recompute();
+        });
         before_ = new FileSlot(FileSlot::Impedance, this);
         step(QStringLiteral("Spectrum before"), before_);
         curve_ = new FileSlot(FileSlot::Curve, this);
@@ -997,7 +1001,7 @@ public:
     }
     QVector<FileSlot *> slots_() const override { return {before_, curve_, after_}; }
     QStringList inputs() const override {
-        return {QStringLiteral("Cell confirmed symmetric metal|electrolyte|metal: %1").arg(cell_->isChecked() ? "yes" : "no"),
+        return {QStringLiteral("Cell confirmed symmetric %1|electrolyte|%1: %2").arg(metal_->currentData().toString(), cell_->isChecked() ? "yes" : "no"),
                 QStringLiteral("Spectrum before: %1").arg(before_->path()), QStringLiteral("Polarisation: %1").arg(curve_->path()),
                 QStringLiteral("Spectrum after: %1").arg(after_->path()), QStringLiteral("Circuit: %1").arg(circuitText(circuit_)),
                 QStringLiteral("Initial current: %1").arg(i0_->currentText()),
@@ -1060,6 +1064,7 @@ protected:
         in.dV = dv_->value() > 0 ? dv_->value() * 1e-3 : kNaN;
         in.circuit = circuitText(circuit_);
         in.symmetricMetalCell = cell_->isChecked();
+        in.metal = metal_->currentData().toString();
         in.useMeasuredI0 = i0_->currentIndex() == 1;
         result_ = bruceVincent(in, &d_);
     }
@@ -1073,6 +1078,7 @@ private:
     Curve c_;
     bool okB_ = false, okA_ = false, okC_ = false, circuitOk_ = false;
     Circuit circ_{QStringLiteral("R0")};
+    QComboBox *metal_;
     BruceVincentDetail d_;
     QString errB_, errA_, errC_, lastCircuit_;
 };
@@ -1089,7 +1095,13 @@ public:
         step(QStringLiteral("Working electrode area"), area_);
         thr_ = number("esw/threshold", 0.01, 0.001, 10, 3, QStringLiteral(" mA/cm²"));
         step(QStringLiteral("Breakdown at"), thr_);
-        note(QStringLiteral("Li | separator + electrolyte | stainless steel, swept from the open-circuit potential at 0.1–1 mV/s."));
+        metal_ = metalCombo(this);
+        step(QStringLiteral("Counter and reference"), metal_);
+        note(QStringLiteral("Metal | separator + electrolyte | stainless steel, swept from the open-circuit potential at 0.1–1 mV/s."));
+        connect(metal_, &QComboBox::currentIndexChanged, this, [this] {
+            QSettings().setValue("cell/metal", metal_->currentData().toString());
+            recompute();
+        });
         connect(slot_, &FileSlot::changed, this, [this](const QString &path) {
             loaded_ = tryLoad(path, &c_, &error_);
             recompute();
@@ -1105,7 +1117,8 @@ public:
     QVector<FileSlot *> slots_() const override { return {slot_}; }
     QStringList inputs() const override {
         return {QStringLiteral("Sweep: %1").arg(slot_->path()),
-                QStringLiteral("Area: %1 cm²; breakdown at %2 mA/cm²").arg(area()).arg(thr_->value())};
+                QStringLiteral("Area: %1 cm²; breakdown at %2 mA/cm²; potentials vs. %3").arg(area()).arg(thr_->value())
+                    .arg(metal_->currentData().toString())};
     }
     QVector<View> views() const override {
         View v{QStringLiteral("Current density"), {}, QStringLiteral("Potential (V)"), QStringLiteral("|Current density| (mA/cm²)"),
@@ -1143,6 +1156,7 @@ protected:
         in.sweep = c_;
         in.areaCm2 = area_->value() > 0 ? area_->value() : kNaN;
         in.thresholdAcm2 = thr_->value() * 1e-3;
+        in.metal = metal_->currentData().toString();
         result_ = stabilityWindow(in);
     }
 
@@ -1150,6 +1164,7 @@ private:
     double area() const { return area_->value() > 0 ? area_->value() : c_.meta.areaCm2; }
     FileSlot *slot_;
     QDoubleSpinBox *area_, *thr_;
+    QComboBox *metal_;
     Curve c_;
     bool loaded_ = false;
 };

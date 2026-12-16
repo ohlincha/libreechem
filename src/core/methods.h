@@ -75,13 +75,16 @@ struct BruceVincentInput {
     Curve polarisation;               // chronoamperometry at a small constant voltage
     double dV = kNaN;                 // V; NaN: from the curve (its mean potential)
     QString circuit = QStringLiteral("R0-p(R1,Q1)");   // R0 = electrolyte, the other R's = interface
-    bool symmetricMetalCell = false;  // the user confirms Li|electrolyte|Li (or Na|..|Na)
+    bool symmetricMetalCell = false;  // the user confirms metal|electrolyte|metal
+    QString metal = QStringLiteral("Na");   // "Na" or "Li"
     bool useMeasuredI0 = false;       // default: I0 = dV / (Rb + Ri) from the first spectrum
 };
 struct BruceVincentDetail {
     FitResult fitBefore, fitAfter;
     double fminBefore = 0, fmaxBefore = 0, fminAfter = 0, fmaxAfter = 0;
     double rb0 = kNaN, ri0 = kNaN, rbss = kNaN, riss = kNaN, i0 = kNaN, i0measured = kNaN, iss = kNaN, dV = kNaN;
+    double relaxTau = kNaN;      // s, the current's relaxation time
+    double driftPerHour = 0;     // fraction of the current per hour, after the relaxation (0: none found)
 };
 Result bruceVincent(const BruceVincentInput &in, BruceVincentDetail *detail = nullptr);
 
@@ -90,6 +93,7 @@ struct WindowInput {
     Curve sweep;
     double areaCm2 = kNaN;            // NaN: from the file
     double thresholdAcm2 = 1e-5;      // current density counted as breakdown (0.01 mA/cm²)
+    QString metal = QStringLiteral("Na");   // the counter/reference metal: "Na" or "Li"
 };
 Result stabilityWindow(const WindowInput &in);
 
