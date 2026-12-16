@@ -1,3 +1,4 @@
+#include <QRegularExpression>
 #include "core/eis.h"
 
 #include <QHash>
@@ -179,6 +180,59 @@ QVector<cplx> Circuit::impedance(const QVector<double> &freq, const QVector<doub
     out.reserve(freq.size());
     for (double f : freq) out << impedance(f, v);
     return out;
+}
+
+namespace {
+QString subscriptDigits(const QString &s) {
+    static const QString sub = QStringLiteral("₀₁₂₃₄₅₆₇₈₉");
+    QString o;
+    for (QChar c : s) o += c.isDigit() ? sub.at(c.digitValue()) : c;
+    return o;
+}
+// split at top-level separators
+QStringList splitTop(const QString &s, QChar sep) {
+    QStringList parts;
+    int depth = 0, from = 0;
+    for (int i = 0; i < s.size(); ++i) {
+        if (s[i] == '(') ++depth;
+        else if (s[i] == ')') --depth;
+        else if (s[i] == sep && depth == 0) { parts << s.mid(from, i - from); from = i + 1; }
+    }
+    parts << s.mid(from);
+    return parts;
+}
+QString displaySeries(const QString &s);
+QString displayTerm(const QString &t) {
+    const QString x = t.trimmed();
+    if (x.startsWith(QLatin1String("p(")) && x.endsWith(')')) {
+        QStringList members;
+        for (const QString &m : splitTop(x.mid(2, x.size() - 3), ',')) {
+            const QString d = displaySeries(m);
+            members << (splitTop(m.trimmed(), '-').size() > 1 ? QStringLiteral("(%1)").arg(d) : d);
+        }
+        return members.join(QStringLiteral("‖"));
+    }
+    return subscriptDigits(x);
+}
+QString displaySeries(const QString &s) {
+    QStringList terms;
+    for (const QString &t : splitTop(s.trimmed(), '-')) terms << displayTerm(t);
+    return terms.join(QStringLiteral(" + "));
+}
+}  // namespace
+
+QString circuitDisplay(const QString &code) { return displaySeries(code); }
+
+QString subscriptNames(const QString &text) {
+    static const QRegularExpression re(QStringLiteral("\\b(Ws|Wo|R|Q|C|W|L|n)(\\d+)\\b"));
+    QString o;
+    qsizetype last = 0;
+    for (auto it = re.globalMatch(text); it.hasNext();) {
+        const auto m = it.next();
+        o += text.mid(last, m.capturedStart() - last) + m.captured(1) + subscriptDigits(m.captured(2));
+        last = m.capturedEnd();
+    }
+    return o + text.mid(last);
 }
 
 QVector<Preset> presets() {

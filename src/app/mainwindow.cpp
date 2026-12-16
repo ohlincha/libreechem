@@ -1,6 +1,7 @@
 #include "app/mainwindow.h"
 
 #include "app/acqviews.h"
+#include "core/eis.h"
 #include "app/helpwindow.h"
 #include "app/runner.h"
 #include "app/theme.h"
@@ -438,7 +439,7 @@ void MainWindow::refresh() {
         headline_->setText(esc(QStringLiteral("%1 = %2").arg(q.name, formatQuantity(q))) + who);
         results_->setRowCount(int(r.values.size()));
         for (int k = 0; k < r.values.size(); ++k) {
-            results_->setItem(k, 0, new QTableWidgetItem(r.values[k].name));
+            results_->setItem(k, 0, new QTableWidgetItem(subscriptNames(r.values[k].name)));
             auto *it = new QTableWidgetItem(formatQuantity(r.values[k]));
             it->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
             results_->setItem(k, 1, it);
@@ -466,9 +467,9 @@ void MainWindow::refresh() {
         for (const Finding &f : r.findings) {
             if (f.level != l) continue;
             html += QStringLiteral("<p style='margin:0 0 8px 0'><b style='color:%1'>%2</b> %3")
-                        .arg(levelColor(l).name(), esc(levelName(l)), esc(f.text));
+                        .arg(levelColor(l).name(), esc(levelName(l)), esc(subscriptNames(f.text)));
             if (!f.advice.isEmpty())
-                html += QStringLiteral("<br><span style='color:%1'>What to do:</span> %2").arg(Theme::current().accentHover.name(), esc(f.advice));
+                html += QStringLiteral("<br><span style='color:%1'>What to do:</span> %2").arg(Theme::current().accentHover.name(), esc(subscriptNames(f.advice)));
             html += QStringLiteral("</p>");
         }
     if (html.isEmpty() && !has) html = QStringLiteral("<p style='color:gray'>Follow the steps on the left.</p>");
@@ -770,8 +771,8 @@ bool MainWindow::writePdf(const QString &path) const {
     for (Finding::Level lv : {Finding::Stop, Finding::Warning, Finding::Note})
         for (const Finding &f : r.findings) {
             if (f.level != lv) continue;
-            text(QStringLiteral("%1: %2").arg(levelName(lv), f.text), 9, false, lv == Finding::Note ? Qt::black : (lv == Finding::Stop ? QColor(190, 30, 30) : QColor(170, 100, 0)));
-            if (!f.advice.isEmpty()) text(QStringLiteral("→ %1").arg(f.advice), 9, false, Qt::darkGray, 12 * pt);
+            text(QStringLiteral("%1: %2").arg(levelName(lv), subscriptNames(f.text)), 9, false, lv == Finding::Note ? Qt::black : (lv == Finding::Stop ? QColor(190, 30, 30) : QColor(170, 100, 0)));
+            if (!f.advice.isEmpty()) text(QStringLiteral("→ %1").arg(subscriptNames(f.advice)), 9, false, Qt::darkGray, 12 * pt);
         }
     y += 6 * pt;
     text(QStringLiteral("Inputs"), 11, true);

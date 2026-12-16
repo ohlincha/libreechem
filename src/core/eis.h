@@ -71,6 +71,10 @@ struct Preset {
     QString use;       // when it applies
 };
 QVector<Preset> presets();
+// a circuit code as people write it: "R0-p(R1,Q1)" → "R₀ + R₁‖Q₁" (subscript numbers, + in series, ‖ in parallel)
+QString circuitDisplay(const QString &code);
+// parameter names in a text with subscript numbers: "R0 and n1" → "R₀ and n₁"
+QString subscriptNames(const QString &text);
 
 // The spectrum's shape: arcs (maxima of -Z''), a low-frequency tail (diffusion, about 45°) or a steep line
 // (blocking electrodes, near 90°), and the circuit that matches it.
