@@ -455,7 +455,7 @@ void MainWindow::refresh() {
         const Theme &th = Theme::current();
         if (stops)
             html += QStringLiteral("<p style='margin:0 0 8px 0;font-size:15px'><b style='color:%1'>Not usable.</b> "
-                                   "Fix what is marked Stop, then measure again.</p>").arg(th.bad.name());
+                                   "Each point in red says what to change before measuring again.</p>").arg(th.bad.name());
         else if (warns)
             html += QStringLiteral("<p style='margin:0 0 8px 0;font-size:15px'><b style='color:%1'>Usable, with care.</b> "
                                    "Report the warnings with the value.</p>").arg(th.warn.name());
