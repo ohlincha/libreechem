@@ -46,6 +46,7 @@ Meta metaOf(const DtaFile &d) {
     m.time = d.time();
     m.experiment = d.experiment;
     m.gamry = true;
+    m.aborted = d.aborted;
     for (const Setting &s : d.settings) m.settings.insert(s.name, s.text());
     const double a = m.setting(QStringLiteral("AREA"));
     if (a > 0) m.areaCm2 = a;

@@ -580,6 +580,20 @@ QDateTime startOf(const Meta &m) {
 }
 }  // namespace
 
+// the chronoamperometry's step that is the polarisation: of Gamry's pre-step, step 1 and step 2, the longest one present
+// (only that step's "vs open circuit" flag matters)
+static QString activeStep(const Meta &m) {
+    QString best;
+    double longest = -1;
+    for (const auto &[v, t] : {std::pair{"VPRESTEP", "TPRESTEP"}, std::pair{"VSTEP1", "TSTEP1"}, std::pair{"VSTEP2", "TSTEP2"}}) {
+        if (!m.settings.contains(QString::fromLatin1(v))) continue;
+        const double d = m.setting(QString::fromLatin1(t));
+        const double len = std::isfinite(d) ? d : 0;
+        if (len > longest) longest = len, best = QString::fromLatin1(v);
+    }
+    return best;
+}
+
 Result bruceVincent(const BruceVincentInput &in, BruceVincentDetail *detail) {
     Result r;
     BruceVincentDetail d;
@@ -642,13 +656,9 @@ Result bruceVincent(const BruceVincentInput &in, BruceVincentDetail *detail) {
         if (m) {
             // a step set "vs open circuit" (Gamry's T flag) is stored against the reference: take the open circuit off
             double eoc = 0;
-            for (const char *k : {"VSTEP1", "VSTEP2", "VPRESTEP"}) {
-                const QString st = ca.meta.settings.value(QString::fromLatin1(k));
-                if (st.split(' ').value(1) == QLatin1String("T") && std::isfinite(ca.meta.setting(QStringLiteral("EOC")))) {
-                    eoc = ca.meta.setting(QStringLiteral("EOC"));
-                    break;
-                }
-            }
+            const QString st = ca.meta.settings.value(activeStep(ca.meta));
+            if (st.split(' ').value(1) == QLatin1String("T") && std::isfinite(ca.meta.setting(QStringLiteral("EOC"))))
+                eoc = ca.meta.setting(QStringLiteral("EOC"));
             d.dV = std::abs(s / m - eoc);
             const double sd = std::sqrt(std::max(0.0, s2 / m - (s / m) * (s / m)));
             if (d.dV > 0 && sd > 0.05 * d.dV)
@@ -663,9 +673,7 @@ Result bruceVincent(const BruceVincentInput &in, BruceVincentDetail *detail) {
     // a step set against the reference (not vs open circuit): in a symmetric cell the reference is the other electrode,
     // so the cell sees the set voltage minus its own open circuit, measured with the spectrum before
     {
-        bool vsRef = false;
-        for (const char *k : {"VSTEP1", "VPRESTEP"})
-            if (ca.meta.settings.value(QString::fromLatin1(k)).split(' ').value(1) == QLatin1String("F")) vsRef = true;
+        const bool vsRef = ca.meta.settings.value(activeStep(ca.meta)).split(' ').value(1) == QLatin1String("F");
         const double eoc = in.before.meta.setting(QStringLiteral("EOC"));
         if (vsRef && std::isfinite(eoc) && std::abs(eoc) > 0.002 && !std::isfinite(in.dV) && d.dV > 0) {
             const double seen = std::abs(d.dV - eoc);
@@ -813,14 +821,20 @@ Result bruceVincent(const BruceVincentInput &in, BruceVincentDetail *detail) {
                                QStringLiteral("The polarisation file's times are not increasing, or the second half of the run "
                                               "has fewer than 8 points: the steady state cannot be judged."),
                                QStringLiteral("Record the current at least every few minutes over the whole run."));
-        else if (relax > 0.02 && observedDrop > 0.01)
+        else if (observedDrop < -0.02)
+            r.findings << make(Finding::Stop,
+                               QStringLiteral("The current rose by %1 % over the second half of the polarisation: a cell "
+                                              "settling into a steady state does not do that.").arg(-observedDrop * 100, 0, 'f', 0),
+                               QStringLiteral("A rising current usually means a short forming through the separator "
+                                              "(dendrites) or a contact problem. Check the cell; build a new one."));
+        else if (!(use.a > 0) || (relax > 0.02 && observedDrop > 0.01))
             r.findings << make(Finding::Stop,
                                QStringLiteral("The current has not reached a steady state: it is still about %1 % away "
-                                              "from where it is heading.").arg(std::min(relax, 9.99) * 100, 0, 'f', 0),
+                                              "from where it is heading.").arg(std::min(relax, 0.99) * 100, 0, 'f', 0),
                                QStringLiteral("Polarise longer (often several hours) until the current is flat."));
         else if (relax > 0.005)
             r.findings << make(Finding::Warning,
-                               QStringLiteral("The current is still about %1 % from its steady value.").arg(relax * 100, 0, 'f', 1),
+                               QStringLiteral("The current is still about %1 % from its steady value.").arg(std::min(relax, 0.99) * 100, 0, 'f', 1),
                                QStringLiteral("A longer polarisation would make the steady current more certain."));
         if (driftModel && relax <= 0.02) {
             const double overHalf = std::abs(B.c) * (t1 - from) / B.a;

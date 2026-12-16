@@ -71,6 +71,6 @@ Curve toCurve(const Step &s, const QVector<Point> &pts, const Meta &meta);
 
 // a .DTA file: Gamry's text layout (header, settings, the table), readable by its software and by ours
 bool writeDta(const QString &path, const Step &s, const QVector<Point> &pts, const QString &title, double ocp,
-              const QString &notes, const QString &instrument, QString *error);
+              const QString &notes, const QString &instrument, QString *error, bool aborted = false);
 
 }  // namespace echem

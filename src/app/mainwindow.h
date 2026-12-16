@@ -34,6 +34,9 @@ public:
     void startRun();
     void showResultsWhenDone() { resultsWhenDone_ = true; }
 
+protected:
+    void closeEvent(QCloseEvent *e) override;
+
 private:
     void showPage(int i);
     void refresh();
