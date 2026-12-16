@@ -445,7 +445,7 @@ bool solve(QVector<double> A, QVector<double> b, int n, QVector<double> *x) {
 }
 
 bool invert(const QVector<double> &A, int n, QVector<double> *inv) {
-    inv->assign(n * n, 0);
+    inv->fill(0, n * n);
     for (int c = 0; c < n; ++c) {
         QVector<double> e(n, 0), x;
         e[c] = 1;
