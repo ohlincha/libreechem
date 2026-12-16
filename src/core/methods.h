@@ -38,7 +38,7 @@ Intercept readIntercept(const Spectrum &s, bool bulkArc = false);
 Findings checkBlockingCell(const EisData &e, const Intercept &x);   // the spectrum suits a resistance reading
 
 // ---- calibration: cell constant (1/cm) from a KCl standard
-// KCl conductivity at temperature T (°C) for a standard labelled sigma25 (S/cm at 25 °C); NaN outside 0–40 °C.
+// KCl conductivity at temperature T (°C) for a standard labelled sigma25 (S/cm at 25 °C); NaN outside 0–35 °C.
 double kclConductivity(double sigma25, double tempC);
 Result cellConstant(const EisData &standard, double sigma25, double tempC);
 

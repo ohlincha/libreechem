@@ -163,6 +163,10 @@ QString Page::sample() const {
     return QFileInfo(firstFile()).completeBaseName();
 }
 
+void Page::setSample(const QString &name) {
+    if (sample_) sample_->setText(name);
+}
+
 void Page::note(const QString &text) {
     auto *l = new QLabel(text, this);
     l->setWordWrap(true);
@@ -409,6 +413,7 @@ public:
                     const int i = circuit_->findData(ch.circuit);
                     if (i >= 0) circuit_->setCurrentIndex(i);
                     else circuit_->setEditText(ch.circuit);
+                    lastCircuit_ = circuitText(circuit_);
                     shapeNote_ = QStringLiteral("Circuit chosen as the simplest of %1 that describes the data; change it "
                                                 "if the system calls for another.").arg(ch.tried);
                 }
@@ -751,14 +756,14 @@ public:
         bl->addLayout(buttons);
         step(QStringLiteral("Spectra (1, 2, 3… layers)"), box);
         thick_ = number("mm/thickness", 0, 0, 100000, 1, QStringLiteral(" µm"), QStringLiteral("—"));
-        thickErr_ = number("mm/thicknessErr", 1, 0, 1000, 1, QStringLiteral(" µm"));
+        thickErr_ = number("mm/thicknessErr2", 0, 0, 1000, 1, QStringLiteral(" µm"), QStringLiteral("± — (not given)"));
         thickErr_->setPrefix(QStringLiteral("± "));
         thickErr_->setToolTip(QStringLiteral("Spread of several readings, or the micrometer's resolution"));
         step(QStringLiteral("Thickness of one layer"), pair(thick_, thickErr_));
         area_ = number("mm/area", 0, 0, 1000, 4, QStringLiteral(" cm²"), QStringLiteral("—"));
         step(QStringLiteral("Electrode area"), area_);
         sigma_ = number("mm/sigma0", 0, 0, 1000, 3, QStringLiteral(" mS/cm"), QStringLiteral("—"));
-        sigmaErr_ = number("mm/sigma0Err", 1, 0, 50, 1, QStringLiteral(" %"));
+        sigmaErr_ = number("mm/sigma0Err2", 0, 0, 50, 1, QStringLiteral(" %"), QStringLiteral("± — (not given)"));
         sigmaErr_->setPrefix(QStringLiteral("± "));
         step(QStringLiteral("Electrolyte conductivity"), pair(sigma_, sigmaErr_));
         sigmaT_ = number("mm/sigma0T", 25, -40, 150, 1, QStringLiteral(" °C"));
@@ -1179,7 +1184,7 @@ public:
         std_ = new QComboBox(this);
         std_->addItem(QStringLiteral("KCl 0.01 M (1.413 mS/cm)"), 1.413);
         std_->addItem(QStringLiteral("KCl 0.1 M (12.88 mS/cm)"), 12.88);
-        std_->addItem(QStringLiteral("KCl 1 M (111.3 mS/cm)"), 111.3);
+        std_->addItem(QStringLiteral("KCl 1 D, demal (111.3 mS/cm)"), 111.3);
         std_->addItem(QStringLiteral("Other (value at 25 °C)"), 0.0);
         std_->setCurrentIndex(QSettings().value("cal/std", 1).toInt());
         step(QStringLiteral("Standard"), std_);

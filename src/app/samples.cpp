@@ -1,5 +1,6 @@
 #include "app/samples.h"
 
+#include <QDateTime>
 #include <QDir>
 #include <QFileInfo>
 #include <QFile>
@@ -21,7 +22,15 @@ QString SampleStore::path() const {
 SampleStore::SampleStore() {
     QFile f(path());
     if (!f.open(QIODevice::ReadOnly)) return;
-    const QJsonArray a = QJsonDocument::fromJson(f.readAll()).array();
+    QJsonParseError err;
+    const QJsonDocument doc = QJsonDocument::fromJson(f.readAll(), &err);
+    if (err.error != QJsonParseError::NoError || !doc.isArray()) {
+        // unreadable: keep it aside rather than overwrite it with the next save
+        f.close();
+        QFile::rename(path(), path() + QStringLiteral(".unreadable-") + QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd-HHmmss")));
+        return;
+    }
+    const QJsonArray a = doc.array();
     for (const QJsonValue &v : a) {
         const QJsonObject o = v.toObject();
         SavedResult r;

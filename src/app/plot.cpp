@@ -155,6 +155,14 @@ void Plot::paintEvent(QPaintEvent *) {
                     const double v = std::log10(m * std::pow(10.0, e));
                     if (v >= lo - 1e-9 && v <= hi + 1e-9) t << qMakePair(v, m == 1);
                 }
+            // less than two decades shown: label 1, 2, 5 as well, so the axis is never without numbers
+            int labelled = 0;
+            for (const auto &x : t) labelled += x.second;
+            if (labelled < 2)
+                for (auto &x : t) {
+                    const double mant = std::pow(10.0, x.first - std::floor(x.first + 1e-9));
+                    if (std::abs(mant - 2) < 1e-6 || std::abs(mant - 5) < 1e-6) x.second = true;
+                }
         } else if (horizontal && !m_cat.isEmpty()) {
             for (int k = 0; k < m_cat.size(); ++k) t << qMakePair(double(k), true);
         } else {

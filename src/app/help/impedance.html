@@ -7,8 +7,8 @@ drifting cell gives a spectrum that fails the Kramers–Kronig check at low freq
 <li>Use an AC amplitude small enough to keep the response linear (typically 5–10 mV rms), but large enough that the AC
 current is well above 1 nA.</li>
 <li>Take at least 7–10 points per decade.</li>
-<li>Very high impedances (above about 100 MΩ at 1 kHz) are dominated by the cables: shield the cell and keep the
-leads short.</li>
+<li>At high impedance the cables' own capacitance (some tens of pF) takes over: at 1 kHz a 20 pF lead is about 8 MΩ, so
+the program warns from about 1 MΩ. Shield the cell and keep the leads short; the limit depends on the set-up.</li>
 </ul>
 <h3>Circuits</h3>
 <p>Elements: <b>R</b> resistor, <b>C</b> capacitor, <b>L</b> inductor, <b>Q</b> constant-phase element
@@ -24,7 +24,7 @@ physical.</p>
 <ul>
 <li><b>Mean deviation of the fit</b> below 1–2 % is good; above 3 % the circuit misses part of the spectrum (a
 warning); above 10 % the fit is not reportable.</li>
-<li>A parameter whose uncertainty is as large as its value is not determined by the data: remove that element or fix
+<li>A parameter whose uncertainty is more than half its value (an exponent: more than ±0.1) is not determined by the data: remove that element or fix
 its value.</li>
 <li>A CPE exponent n below about 0.8 means a strongly distributed process; Q is then not a capacitance. Convert with
 the Brug formula [6] if a capacitance is needed, and say so.</li>

@@ -32,6 +32,7 @@
 #include <QRegularExpression>
 #include <QSaveFile>
 #include <QScrollArea>
+#include <QSet>
 #include <QSettings>
 #include <QSplitter>
 #include <QStackedWidget>
@@ -49,9 +50,9 @@ namespace {
 QString esc(const QString &s) { return s.toHtmlEscaped(); }
 QColor levelColor(Finding::Level l) {
     switch (l) {
-    case Finding::Stop: return QColor(190, 30, 30);
-    case Finding::Warning: return QColor(180, 110, 0);
-    case Finding::Note: return QColor(100, 100, 100);
+    case Finding::Stop: return Theme::current().bad;
+    case Finding::Warning: return Theme::current().warn;
+    case Finding::Note: return Theme::current().muted;
     }
     return {};
 }
@@ -113,10 +114,10 @@ MainWindow::MainWindow() {
     hf.setBold(true);
     headline_->setFont(hf);
     headline_->setTextFormat(Qt::RichText);
-    headline_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-    headline_->setMinimumWidth(120);
+    headline_->setWordWrap(true);
     headline_->setTextInteractionFlags(Qt::TextSelectableByMouse);
-    top->addWidget(headline_, 1);
+    rv->addWidget(headline_);   // its own row: a long name and value never get cut off
+    top->addStretch(1);
     compare_ = new QPushButton(QStringLiteral("Add to comparison"), res);
     compare_->setToolTip(QStringLiteral("Keep this result to compare samples (File → Samples…)"));
     copy_ = new QPushButton(QStringLiteral("Copy result"), res);
@@ -348,6 +349,7 @@ void MainWindow::runFinished(bool completed, const QString &error) {
     measure_->end(completed, error);
     const echem::Sequence seq = setup_->sequence();
     if (seq.page >= 0 && seq.page < pages_.size() && !runner_->analysedFiles().isEmpty()) {
+        pages_[seq.page]->setSample(setup_->cell().name);
         openFiles(seq.page, runner_->analysedFiles());
         if (Page *p = pages_[seq.page]; p && !runner_->analysedFiles().isEmpty()) Q_UNUSED(p);
     }
@@ -445,12 +447,28 @@ void MainWindow::refresh() {
     }
     results_->setVisible(has && r.reportable());
     QString html;
+    // first the verdict in one line (usable or not), then each finding: what is wrong, then what to do
+    if (has) {
+        int stops = 0, warns = 0;
+        for (const Finding &f : r.findings) stops += f.level == Finding::Stop, warns += f.level == Finding::Warning;
+        const Theme &th = Theme::current();
+        if (stops)
+            html += QStringLiteral("<p style='margin:0 0 8px 0;font-size:15px'><b style='color:%1'>Not usable.</b> "
+                                   "Fix what is marked Stop, then measure again.</p>").arg(th.bad.name());
+        else if (warns)
+            html += QStringLiteral("<p style='margin:0 0 8px 0;font-size:15px'><b style='color:%1'>Usable, with care.</b> "
+                                   "Report the warnings with the value.</p>").arg(th.warn.name());
+        else if (r.reportable())
+            html += QStringLiteral("<p style='margin:0 0 8px 0;font-size:15px'><b style='color:%1'>Usable.</b> "
+                                   "Every check passed.</p>").arg(th.green.name());
+    }
     for (Finding::Level l : {Finding::Stop, Finding::Warning, Finding::Note})
         for (const Finding &f : r.findings) {
             if (f.level != l) continue;
-            html += QStringLiteral("<p style='margin:0 0 6px 0'><b style='color:%1'>%2</b> %3")
+            html += QStringLiteral("<p style='margin:0 0 8px 0'><b style='color:%1'>%2</b> %3")
                         .arg(levelColor(l).name(), esc(levelName(l)), esc(f.text));
-            if (!f.advice.isEmpty()) html += QStringLiteral("<br>&nbsp;&nbsp;→ %1").arg(esc(f.advice));
+            if (!f.advice.isEmpty())
+                html += QStringLiteral("<br><span style='color:%1'>What to do:</span> %2").arg(Theme::current().accentHover.name(), esc(f.advice));
             html += QStringLiteral("</p>");
         }
     if (html.isEmpty() && !has) html = QStringLiteral("<p style='color:gray'>Follow the steps on the left.</p>");
@@ -496,7 +514,7 @@ void MainWindow::saveReport() {
     if (name.isEmpty()) name = QStringLiteral("report");
     QString filter;
     const QString p = QFileDialog::getSaveFileName(this, QStringLiteral("Save report"),
-                                                   s.value("reportDir").toString() + QLatin1Char('/') + name + QStringLiteral(".pdf"),
+                                                   s.value("reportDir", QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation)).toString() + QLatin1Char('/') + name + QStringLiteral(".pdf"),
                                                    QStringLiteral("PDF with the plots (*.pdf);;Text (*.txt)"), &filter);
     if (p.isEmpty()) return;
     s.setValue("reportDir", QFileInfo(p).absolutePath());
@@ -504,9 +522,14 @@ void MainWindow::saveReport() {
     const bool txt = p.endsWith(QLatin1String(".txt"), Qt::CaseInsensitive) || filter.startsWith(QLatin1String("Text"));
     if (!txt && !p.endsWith(QLatin1String(".pdf"), Qt::CaseInsensitive)) target += QStringLiteral(".pdf");
     if (txt && !p.endsWith(QLatin1String(".txt"), Qt::CaseInsensitive)) target += QStringLiteral(".txt");
+    // the dialog asked about overwriting p; an added extension makes another file, which may exist too
+    if (target != p && QFileInfo::exists(target) &&
+        QMessageBox::question(this, QStringLiteral("Save report"), QStringLiteral("%1 exists. Replace it?").arg(QDir::toNativeSeparators(target))) !=
+            QMessageBox::Yes)
+        return;
     const bool ok = saveReportTo(target);
-    if (!ok) QMessageBox::warning(this, QStringLiteral("Save report"), QStringLiteral("Could not write %1.").arg(p));
-    else statusBar()->showMessage(QStringLiteral("Report saved: %1").arg(p), 5000);
+    if (!ok) QMessageBox::warning(this, QStringLiteral("Save report"), QStringLiteral("Could not write %1.").arg(QDir::toNativeSeparators(target)));
+    else statusBar()->showMessage(QStringLiteral("Report saved: %1").arg(QDir::toNativeSeparators(target)), 5000);
 }
 
 QVector<View> MainWindow::allViews() const {
@@ -562,7 +585,15 @@ void MainWindow::addToComparison() {
     if (!r.reportable()) return;
     SavedResult s;
     s.method = p->title();
-    s.sample = p->sample().isEmpty() ? QStringLiteral("Sample %1").arg(SampleStore::instance().forMethod(s.method).size() + 1) : p->sample();
+    if (p->sample().isEmpty()) {   // the next unused "Sample N" (a deleted one leaves a gap: never reuse a taken name)
+        QSet<QString> taken;
+        for (const SavedResult &o : SampleStore::instance().forMethod(s.method)) taken << o.sample;
+        int k = 1;
+        while (taken.contains(QStringLiteral("Sample %1").arg(k))) ++k;
+        s.sample = QStringLiteral("Sample %1").arg(k);
+    } else {
+        s.sample = p->sample();
+    }
     s.quantity = r.values.first().name;
     s.unit = r.values.first().unit;
     s.value = r.values.first().value;
@@ -619,7 +650,7 @@ void MainWindow::samplesDialog() {
     });
     connect(ex, &QPushButton::clicked, &d, [&d] {
         QSettings s;
-        const QString p = QFileDialog::getSaveFileName(&d, QStringLiteral("Export CSV"), s.value("reportDir").toString() + QStringLiteral("/samples.csv"),
+        const QString p = QFileDialog::getSaveFileName(&d, QStringLiteral("Export CSV"), s.value("reportDir", QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation)).toString() + QStringLiteral("/samples.csv"),
                                                        QStringLiteral("CSV (*.csv)"));
         if (p.isEmpty()) return;
         if (!SampleStore::instance().exportCsv(p)) QMessageBox::warning(&d, QStringLiteral("Export CSV"), QStringLiteral("Could not write %1.").arg(p));
@@ -633,7 +664,10 @@ void MainWindow::samplesDialog() {
 bool MainWindow::writePdf(const QString &path) const {
     const Page *p = page();
     const Result r = p->result();
-    QPdfWriter w(path);
+    // written to a temporary file and moved into place only when complete
+    QSaveFile file(path);
+    if (!file.open(QIODevice::WriteOnly)) return false;
+    QPdfWriter w(&file);
     w.setPageSize(QPageSize(QPageSize::A4));
     w.setPageMargins(QMarginsF(16, 14, 16, 14), QPageLayout::Millimeter);
     w.setResolution(300);
@@ -736,13 +770,14 @@ bool MainWindow::writePdf(const QString &path) const {
     for (Finding::Level lv : {Finding::Stop, Finding::Warning, Finding::Note})
         for (const Finding &f : r.findings) {
             if (f.level != lv) continue;
-            text(QStringLiteral("%1: %2").arg(levelName(lv), f.text), 9, false, lv == Finding::Note ? Qt::black : levelColor(lv));
+            text(QStringLiteral("%1: %2").arg(levelName(lv), f.text), 9, false, lv == Finding::Note ? Qt::black : (lv == Finding::Stop ? QColor(190, 30, 30) : QColor(170, 100, 0)));
             if (!f.advice.isEmpty()) text(QStringLiteral("→ %1").arg(f.advice), 9, false, Qt::darkGray, 12 * pt);
         }
     y += 6 * pt;
     text(QStringLiteral("Inputs"), 11, true);
     for (const QString &s : p->inputs()) text(s, 9);
-    return g.end();
+    if (!g.end()) return false;
+    return file.commit();
 }
 
 void MainWindow::copyResult() {
