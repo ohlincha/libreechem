@@ -1,0 +1,155 @@
+#include "core/acquire.h"
+
+#include <QDateTime>
+#include <QFile>
+#include <QFileInfo>
+#include <QSaveFile>
+#include <QTextStream>
+#include <cmath>
+
+namespace echem {
+
+QString techniqueName(Technique t) {
+    switch (t) {
+    case Technique::Ocp: return QStringLiteral("Open circuit");
+    case Technique::Eis: return QStringLiteral("Impedance spectrum");
+    case Technique::Hold: return QStringLiteral("Constant potential");
+    case Technique::Current: return QStringLiteral("Constant current");
+    case Technique::Sweep: return QStringLiteral("Sweep");
+    }
+    return {};
+}
+
+EisData toSpectrum(const QVector<Point> &pts, const Meta &meta) {
+    EisData e;
+    e.meta = meta;
+    for (const Point &p : pts) {
+        if (!(p.f > 0)) continue;
+        e.s.freq << p.f;
+        e.s.z << p.z;
+        e.time << p.t;
+        e.idc << p.i;
+        e.vdc << p.v;
+        e.range << p.range;
+    }
+    return e;
+}
+
+Curve toCurve(const Step &s, const QVector<Point> &pts, const Meta &meta) {
+    Curve c;
+    c.meta = meta;
+    for (const Point &p : pts) {
+        c.t << p.t;
+        c.v << p.v;
+        c.i << p.i;
+        c.cycle << p.cycle;
+        c.range << p.range;
+        c.over << (p.overload ? QStringLiteral("....I......") : QStringLiteral("..........."));
+    }
+    if (s.kind == Technique::Sweep) c.scanRate = s.rate;
+    return c;
+}
+
+namespace {
+QString num(double v) { return QString::number(v, 'E', 5); }
+QString g(double v) { return QString::number(v, 'g', 7); }
+}  // namespace
+
+bool writeDta(const QString &path, const Step &s, const QVector<Point> &pts, const QString &title, double ocp,
+              const QString &notes, const QString &instrument, QString *error) {
+    QSaveFile f(path);
+    if (!f.open(QIODevice::WriteOnly)) {
+        if (error) *error = QStringLiteral("Cannot write %1: %2").arg(path, f.errorString());
+        return false;
+    }
+    QTextStream o(&f);
+    const QDateTime now = QDateTime::currentDateTime();
+    const char *tag = s.kind == Technique::Eis       ? "EISPOT"
+                      : s.kind == Technique::Ocp     ? "CORPOT"
+                      : s.kind == Technique::Hold    ? "CHRONOA"
+                      : s.kind == Technique::Current ? "CHRONOP"
+                      : s.lsv                        ? "LSV"
+                                                     : "CV";
+    o << "EXPLAIN\r\nTAG\t" << tag << "\r\n";
+    o << "TITLE\tLABEL\t" << title << "\tTest &Identifier\r\n";
+    o << "DATE\tLABEL\t" << now.toString(QStringLiteral("yyyy-MM-dd")) << "\tDate\r\n";
+    o << "TIME\tLABEL\t" << now.toString(QStringLiteral("H:mm:ss")) << "\tTime\r\n";
+    o << "PSTAT\tPSTAT\t" << instrument << "\tPotentiostat\r\n";
+    o << "AREA\tQUANT\t" << num(s.areaCm2) << "\t&Area (cm^2)\r\n";
+    if (std::isfinite(ocp)) o << "EOC\tQUANT\t" << g(ocp) << "\tOpen Circuit (V)\r\n";
+    switch (s.kind) {
+    case Technique::Eis:
+        o << "VDC\tPOTEN\t" << num(s.vdc) << "\t" << (s.vsOcp ? "T" : "F") << "\tDC &Voltage (V)\r\n";
+        o << "FREQINIT\tQUANT\t" << num(s.fStart) << "\tInitial Fre&q. (Hz)\r\n";
+        o << "FREQFINAL\tQUANT\t" << num(s.fEnd) << "\tFinal Fre&q. (Hz)\r\n";
+        o << "PTSPERDEC\tQUANT\t" << num(s.perDecade) << "\tPoints/&decade\r\n";
+        o << "VAC\tQUANT\t" << num(s.vacMv) << "\tAC &Voltage (mV rms)\r\n";
+        break;
+    case Technique::Hold:
+        o << "VSTEP1\tPOTEN\t" << num(s.value) << "\t" << (s.vsOcp ? "T" : "F") << "\tPre-step V (V)\r\n";
+        o << "TSTEP1\tQUANT\t" << num(s.duration) << "\tPre-step Time (s)\r\n";
+        o << "SAMPLETIME\tQUANT\t" << num(s.interval) << "\tSample &Period (s)\r\n";
+        break;
+    case Technique::Current:
+        o << "ISTEP1\tQUANT\t" << num(s.value) << "\tStep 1 Current (A)\r\n";
+        o << "TSTEP1\tQUANT\t" << num(s.duration) << "\tStep 1 Time (s)\r\n";
+        o << "SAMPLETIME\tQUANT\t" << num(s.interval) << "\tSample &Period (s)\r\n";
+        break;
+    case Technique::Ocp:
+        o << "TOTALTIME\tQUANT\t" << num(s.duration) << "\tTotal &Time (s)\r\n";
+        o << "SAMPLETIME\tQUANT\t" << num(s.interval) << "\tSample &Period (s)\r\n";
+        break;
+    case Technique::Sweep:
+        o << "VINIT\tPOTEN\t" << num(s.vInit) << "\t" << (s.vsOcp ? "T" : "F") << "\tInitial &E (V)\r\n";
+        o << "VLIMIT1\tPOTEN\t" << num(s.v1) << "\t" << (s.vsOcp ? "T" : "F") << "\tScan Limit &1 (V)\r\n";
+        if (!s.lsv) {
+            o << "VLIMIT2\tPOTEN\t" << num(s.v2) << "\t" << (s.vsOcp ? "T" : "F") << "\tScan Limit &2 (V)\r\n";
+            o << "VFINAL\tPOTEN\t" << num(s.vFinal) << "\t" << (s.vsOcp ? "T" : "F") << "\t&Final E (V)\r\n";
+            o << "CYCLES\tIQUANT\t" << s.cycles << "\tC&ycles (#)\r\n";
+        }
+        o << "SCANRATE\tQUANT\t" << num(s.rate * 1e3) << "\tScan Ra&te (mV/s)\r\n";
+        o << "STEPSIZE\tQUANT\t" << num(s.vStep * 1e3) << "\tStep &Size (mV)\r\n";
+        break;
+    }
+    // notes: what wrote the file and the cell, as Gamry keeps free text
+    const QStringList lines = (QStringLiteral("LibreEchem\n") + notes).split('\n');
+    o << "NOTES\tNOTES\t" << lines.size() << "\t&Notes...\r\n";
+    for (const QString &l : lines) o << "\t" << l << "\r\n";
+    if (s.kind == Technique::Eis) {
+        o << "ZCURVE\tTABLE\r\n";
+        o << "\tPt\tTime\tFreq\tZreal\tZimag\tZsig\tZmod\tZphz\tIdc\tVdc\tIERange\r\n";
+        o << "\t#\ts\tHz\tohm\tohm\tV\tohm\t°\tA\tV\t#\r\n";
+        int k = 0;
+        for (const Point &p : pts) {
+            const double mod = std::abs(p.z), ph = std::arg(p.z) * 180 / 3.14159265358979323846;
+            o << "\t" << k++ << "\t" << g(p.t) << "\t" << g(p.f) << "\t" << g(p.z.real()) << "\t" << g(p.z.imag()) << "\t1\t" << g(mod)
+              << "\t" << g(ph) << "\t" << g(p.i) << "\t" << g(p.v) << "\t" << p.range << "\r\n";
+        }
+    } else {
+        // Gamry writes one CURVEn table per cycle for sweeps; one CURVE otherwise
+        int cycle = -1, k = 0;
+        auto head = [&](int c) {
+            o << (s.kind == Technique::Sweep ? QStringLiteral("CURVE%1").arg(c) : QStringLiteral("CURVE")) << "\tTABLE\r\n";
+            o << "\tPt\tT\tVf\tIm\tVu\tSig\tAch\tIERange\tOver\r\n";
+            o << "\t#\ts\tV vs. Ref.\tA\tV\tV\tV\t#\tbits\r\n";
+        };
+        for (const Point &p : pts) {
+            if (p.cycle != cycle && (s.kind == Technique::Sweep || cycle < 0)) {
+                cycle = p.cycle;
+                head(cycle);
+                k = 0;
+            }
+            o << "\t" << k++ << "\t" << g(p.t) << "\t" << g(p.v) << "\t" << g(p.i) << "\t0\t" << g(p.v) << "\t0\t" << p.range << "\t"
+              << (p.overload ? "....I......" : "...........") << "\r\n";
+        }
+        if (pts.isEmpty()) head(1);
+    }
+    o.flush();
+    if (!f.commit()) {
+        if (error) *error = QStringLiteral("Cannot write %1: %2").arg(path, f.errorString());
+        return false;
+    }
+    return true;
+}
+
+}  // namespace echem

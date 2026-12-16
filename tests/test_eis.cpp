@@ -1,5 +1,7 @@
 // Analysis tests on synthetic data with known answers.
+#include "core/acquire.h"
 #include "core/checks.h"
+#include "core/simcell.h"
 #include "core/cv.h"
 #include "core/eis.h"
 #include "core/measure.h"
@@ -389,6 +391,52 @@ private slots:
         QCOMPARE(kindOf(q), Kind::Curve);
         const Curve c = loadCurve(q);
         QCOMPARE(c.i[1], 0.4e-3);
+    }
+
+    void simulatorBruceVincent() {
+        // the simulator's sodium cell through a whole Bruce–Vincent sequence, saved as .DTA, read back and analysed:
+        // t+ must come out as the model's
+        QTemporaryDir dir;
+        SimInstrument sim(SimInstrument::SodiumCell, 1e9);
+        std::atomic_bool stop{false};
+        QString err;
+        auto runTo = [&](const Step &s, double ocp, const QString &name) {
+            QVector<Point> pts;
+            QVERIFY2(sim.run(s, ocp, [&](const Point &p) { pts << p; }, stop, &err), qPrintable(err));
+            QVERIFY(writeDta(dir.filePath(name), s, pts, name, ocp, QStringLiteral("cell: Na|Na"), sim.name(), &err));
+        };
+        Step rest;
+        rest.kind = Technique::Ocp;
+        rest.duration = 4 * 3600;
+        rest.interval = 10;
+        rest.settleMvPerMin = 0.05;
+        runTo(rest, 0, QStringLiteral("rest.DTA"));
+        const double ocp = sim.ocpNow();
+        Step eis;
+        eis.kind = Technique::Eis;
+        eis.fStart = 1e6;
+        eis.fEnd = 0.1;
+        runTo(eis, ocp, QStringLiteral("before.DTA"));
+        Step hold;
+        hold.kind = Technique::Hold;
+        hold.value = 0.010;
+        hold.duration = 4 * 3600;
+        hold.interval = 10;
+        runTo(hold, ocp, QStringLiteral("ca.DTA"));
+        eis.vdc = 0.010;
+        runTo(eis, ocp, QStringLiteral("after.DTA"));
+        BruceVincentInput in;
+        in.before = loadImpedance(dir.filePath(QStringLiteral("before.DTA")));
+        in.after = loadImpedance(dir.filePath(QStringLiteral("after.DTA")));
+        in.polarisation = loadCurve(dir.filePath(QStringLiteral("ca.DTA")));
+        in.symmetricMetalCell = true;
+        QCOMPARE(in.before.s.freq.size(), 71);
+        QCOMPARE(in.polarisation.t.size(), 1441);
+        BruceVincentDetail d;
+        const Result r = bruceVincent(in, &d);
+        for (const Finding &f : r.findings) qDebug() << levelName(f.level) << f.text;
+        QVERIFY(r.reportable());
+        QVERIFY2(std::abs(r.values[0].value - sim.tPlus()) < 0.03, qPrintable(QString::number(r.values[0].value)));
     }
 };
 
