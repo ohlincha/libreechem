@@ -137,7 +137,7 @@ struct Parser {
             add(*n, QStringLiteral("n") + num, QString(), Parameter::Exponent, 0.9);
         } else if (kind == QLatin1String("W")) {
             n->type = Circuit::Node::W;
-            add(*n, label, QStringLiteral("Ω·s^-½"), Parameter::Positive, 100);
+            add(*n, label, QStringLiteral("Ω·s⁻½"), Parameter::Positive, 100);
         } else if (kind == QLatin1String("Ws") || kind == QLatin1String("Wo")) {
             n->type = kind == QLatin1String("Ws") ? Circuit::Node::Ws : Circuit::Node::Wo;
             add(*n, label + QStringLiteral("_R"), QStringLiteral("Ω"), Parameter::Positive, 100);
@@ -377,7 +377,7 @@ QVector<double> initialGuess(const Circuit &c, const Spectrum &s) {
             v[k] = 0.9;
         } else if (p.unit == QStringLiteral("H")) {
             v[k] = 1e-7;
-        } else if (p.unit == QStringLiteral("Ω·s^-½")) {
+        } else if (p.unit == QStringLiteral("Ω·s⁻½")) {
             v[k] = zImLow * std::sqrt(2 * kPi * fmin) / 2;
         } else if (p.unit == QStringLiteral("s")) {
             v[k] = 1.0 / (2 * kPi * fmin);

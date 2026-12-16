@@ -246,8 +246,11 @@ Result conductivity(const EisData &e, double L, double A, double K) {
 
 // ------------------------------------------------------------------ MacMullin
 
-Result macMullin(const MacMullinInput &in) {
+Result macMullin(const MacMullinInput &in, MacMullinDetail *detail) {
     Result r;
+    MacMullinDetail dummy;
+    MacMullinDetail &d = detail ? *detail : dummy;
+    d = MacMullinDetail{};
     const int n = int(in.measurements.size());
     if (n == 0) {
         r.findings << make(Finding::Stop, QStringLiteral("Add at least one spectrum."));
@@ -275,6 +278,9 @@ Result macMullin(const MacMullinInput &in) {
         perFile << qMakePair(fileName(m.data.meta), f);
         layers << m.layers;
         res << x.r;
+        d.layers << m.layers;
+        d.r << x.r;
+        d.lineR << kNaN;
     }
     r.findings << mergeFindings(perFile);
     double rLayer = kNaN, rErr = 0;
@@ -292,6 +298,11 @@ Result macMullin(const MacMullinInput &in) {
         const Line l = fitLine(layers, res);
         rLayer = l.slope;
         rErr = l.slopeErr;
+        d.slope = l.slope;
+        d.intercept = l.intercept;
+        d.interceptErr = l.interceptErr;
+        d.r2 = l.r2;
+        for (int k = 0; k < n; ++k) d.lineR[k] = l.intercept + l.slope * layers[k];
         if (!(l.slope > 0))
             r.findings << make(Finding::Stop, QStringLiteral("The resistance does not rise with the number of layers."),
                                QStringLiteral("Check that the files and layer counts match, and that each stack was wetted."));
@@ -314,7 +325,34 @@ Result macMullin(const MacMullinInput &in) {
     }
     const double sigmaEff = in.layerThicknessCm / (rLayer * in.areaCm2);
     const double nm = in.sigma0 / sigmaEff;
-    const double nmErr = rLayer > 0 ? nm * rErr / rLayer : 0;
+    // relative uncertainties: the fit (slope), one layer's thickness, the electrolyte conductivity
+    d.relFit = rLayer > 0 ? rErr / rLayer : 0;
+    d.relThickness = in.layerThicknessCm > 0 ? in.thicknessErrCm / in.layerThicknessCm : 0;
+    d.relSigma0 = in.sigma0ErrRel;
+    const double relSep = std::hypot(d.relFit, d.relThickness);
+    const double relNm = std::hypot(relSep, d.relSigma0);
+    const double nmErr = nm * relNm;
+    if (std::isfinite(nm)) {
+        if (!(in.thicknessErrCm > 0))
+            r.findings << make(Finding::Warning,
+                               QStringLiteral("No uncertainty given for the thickness: the ± covers only the scatter of the "
+                                              "resistances, which is usually the smallest part."),
+                               QStringLiteral("Enter the spread of several thickness readings (or the micrometer's resolution)."));
+        if (!(in.sigma0ErrRel > 0))
+            r.findings << make(Finding::Note, QStringLiteral("No uncertainty given for the electrolyte conductivity."));
+        const double parts[3] = {d.relThickness, d.relSigma0, d.relFit};
+        const QString names[3] = {QStringLiteral("the thickness"), QStringLiteral("the electrolyte conductivity"),
+                                  QStringLiteral("the scatter of the resistances")};
+        int big = 0;
+        for (int k = 1; k < 3; ++k)
+            if (parts[k] > parts[big]) big = k;
+        if (relNm > 0)
+            r.findings << make(Finding::Note,
+                               QStringLiteral("Uncertainty ±%1 %: thickness %2 %, electrolyte conductivity %3 %, scatter of the "
+                                              "resistances %4 %; %5 dominates.")
+                                   .arg(relNm * 100, 0, 'f', 1).arg(d.relThickness * 100, 0, 'f', 1)
+                                   .arg(d.relSigma0 * 100, 0, 'f', 1).arg(d.relFit * 100, 0, 'f', 1).arg(names[big]));
+    }
     if (std::isfinite(nm) && nm < 1)
         r.findings << make(Finding::Stop,
                            QStringLiteral("MacMullin number %1: below 1, the soaked separator would conduct better than the "
@@ -329,8 +367,18 @@ Result macMullin(const MacMullinInput &in) {
                                           "the pores."));
     r.values << Quantity{QStringLiteral("MacMullin number"), QString(), nm, nmErr};
     r.values << Quantity{QStringLiteral("Conductivity of the soaked separator"), QStringLiteral("mS/cm"), sigmaEff * 1e3,
-                         rLayer > 0 ? sigmaEff * 1e3 * rErr / rLayer : 0};
+                         sigmaEff * 1e3 * relSep};
+    if (std::isfinite(in.porosity) && in.porosity > 0 && in.porosity < 1) {
+        r.values << Quantity{QStringLiteral("Tortuosity factor (N_M × porosity)"), QString(), nm * in.porosity, nmErr * in.porosity};
+        if (nm * in.porosity < 1)
+            r.findings << make(Finding::Warning,
+                               QStringLiteral("Tortuosity factor %1 is below 1, which no porous layer can have.").arg(nm * in.porosity, 0, 'f', 2),
+                               QStringLiteral("Check the porosity (a fraction, 0–1) and the thickness."));
+    }
     r.values << Quantity{QStringLiteral("Resistance of one layer"), QStringLiteral("Ω"), rLayer, rErr};
+    r.values << Quantity{QStringLiteral("Areal resistance of one layer"), QStringLiteral("Ω cm²"), rLayer * in.areaCm2, rErr * in.areaCm2};
+    if (std::isfinite(d.intercept))
+        r.values << Quantity{QStringLiteral("Contact resistance (line at 0 layers)"), QStringLiteral("Ω"), d.intercept, d.interceptErr};
     return r;
 }
 
