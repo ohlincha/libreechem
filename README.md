@@ -18,7 +18,7 @@ in C++/Qt with proper installers (Windows setup, macOS app, Debian/Ubuntu packag
   (the default), or semicolons and decimal commas.
 - Into one folder, files of the same name from different folders keep apart (`day1/EIS.DTA`, `day2/EIS.DTA` →
   `EIS.xlsx`, `day2_EIS.xlsx`).
-- Numbers stay numbers; nothing is rounded. Gamry's overload flags (column *Over*) are kept as text.
+- Numbers stay numbers, with every digit in the file (Excel itself shows at most 15). Gamry's overload flags (column *Over*) are kept as text.
 - Existing files are only replaced when you say so.
 
 Open DTA Converter, *Add files…* or *Add folder…* (every .DTA file in it and its subfolders; or drop them on the
@@ -34,8 +34,8 @@ dtaconvert info FILE
 ## Install
 
 From the [releases](https://github.com/ohlincha/libreechem/releases): Windows (`DTA-Converter-…-Windows-x64-Setup.exe`,
-no administrator rights needed), macOS 12+ (`DTA-Converter-…-macOS-universal.dmg`, Apple Silicon and Intel; signed
-ad hoc: the first time, right-click the app and choose *Open*), Debian 13 / Ubuntu 24.04 (`dta-converter_…deb`, or
+no administrator rights needed), macOS 12+ (`DTA-Converter-…-macOS-universal.dmg`, Apple Silicon and Intel; not notarized:
+the first time, open it once, then *System Settings ▸ Privacy & Security ▸ Open Anyway*), Debian 13 / Ubuntu 24.04 (`dta-converter_…deb`, or
 `sudo apt install dta-converter` from the [APT repository](https://ohlincha.github.io/apt)).
 
 Build from source: Qt 6.2+ and CMake 3.21+.

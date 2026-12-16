@@ -4,11 +4,14 @@
 #include <QCoreApplication>
 #include <QFileInfo>
 #include <cstdio>
+#ifdef Q_OS_WIN
+#include <windows.h>
+#endif
 
 using namespace echem;
 
 static const char *kUsage =
-    "dtaconvert convert [--xlsx] [--csv] [--csv-semicolon] [--out FOLDER] [--overwrite] FILE|FOLDER ...\n"
+    "dtaconvert convert [--xlsx] [--csv] [--csv-semicolon] [--out FOLDER] [--overwrite] [--] FILE|FOLDER ...\n"
     "                   Gamry .DTA files to Excel (the default) and/or CSV\n"
     "                   (--csv: commas and decimal points; --csv-semicolon: semicolons and decimal commas)\n"
     "dtaconvert info FILE   what is in a data file\n";
@@ -24,6 +27,9 @@ static int usage(const QString &msg = QString()) {
 
 int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
+#ifdef Q_OS_WIN
+    SetConsoleOutputCP(CP_UTF8);   // ° and å, ä, ö in names and units
+#endif
     QStringList a = app.arguments().mid(1);
     if (a.isEmpty()) return usage();
     if (a[0] == QLatin1String("-h") || a[0] == QLatin1String("--help")) {
@@ -56,9 +62,14 @@ int main(int argc, char **argv) {
     o.xlsx = false;
     QString outDir;
     QStringList files;
+    bool options = true;
     for (qsizetype i = 1; i < a.size(); ++i) {
         const QString &x = a[i];
-        if (x == QLatin1String("--out")) {
+        if (!options || !x.startsWith('-')) {
+            files << x;
+        } else if (x == QLatin1String("--")) {   // the rest are files, even "-0.5V.DTA"
+            options = false;
+        } else if (x == QLatin1String("--out")) {
             if (i + 1 >= a.size()) return usage(QStringLiteral("--out needs a folder"));
             outDir = a[++i];
         } else if (x == QLatin1String("--csv")) {
@@ -71,16 +82,18 @@ int main(int argc, char **argv) {
             o.xlsx = true;
         } else if (x == QLatin1String("--overwrite")) {
             o.overwrite = true;
-        } else if (x.startsWith('-')) {
-            return usage(QStringLiteral("unknown option ") + x);
         } else {
-            files << x;
+            return usage(QStringLiteral("unknown option ") + x);
         }
     }
     if (files.isEmpty()) return usage(QStringLiteral("no files given"));
     if (!o.csv) o.xlsx = true;
     int bad = 0;
     const QStringList found = expand(files);
+    if (found.isEmpty()) {
+        err(QStringLiteral("dtaconvert: no Gamry data files (.DTA) there"));
+        return 1;
+    }
     const auto where = plan(found, outDir);
     for (const QString &f : found) {
         const Target t = where.value(f);

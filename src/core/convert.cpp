@@ -16,10 +16,10 @@ static QString key(const QString &path) {   // file names compare as the system 
 
 static void walk(const QString &dir, QStringList &out) {
     QDir d(dir);
-    const QStringList files = d.entryList(QDir::Files | QDir::Hidden, QDir::Name);
+    const QStringList files = d.entryList(QDir::Files, QDir::Name);   // (not hidden: no macOS "._" copies, no .git)
     for (const QString &f : files)
-        if (isDta(f)) out << d.filePath(f);
-    const QStringList dirs = d.entryList(QDir::Dirs | QDir::NoDotAndDotDot | QDir::NoSymLinks | QDir::Hidden, QDir::Name);
+        if (isDta(f) && !f.startsWith(QLatin1String("._"))) out << d.filePath(f);
+    const QStringList dirs = d.entryList(QDir::Dirs | QDir::NoDotAndDotDot | QDir::NoSymLinks, QDir::Name);
     for (const QString &s : dirs) walk(d.filePath(s), out);
 }
 

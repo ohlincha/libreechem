@@ -20,6 +20,7 @@ class MainWindow : public QMainWindow {
     Q_OBJECT
 public:
     MainWindow();
+    ~MainWindow() override;
     void addPaths(const QStringList &paths);
 
 protected:
@@ -44,6 +45,7 @@ private:
 
     QTreeWidget *tree_;
     QLabel *empty_;
+    QAction *addFilesAct_, *addFolderAct_;
     QPushButton *addFiles_, *addFolder_, *clear_, *choose_, *convert_, *open_;
     QRadioButton *beside_, *inFolder_;
     QLineEdit *folder_;

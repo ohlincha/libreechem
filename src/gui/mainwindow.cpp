@@ -28,6 +28,8 @@
 #include <QTreeWidget>
 #include <QUrl>
 #include <QVBoxLayout>
+#include <algorithm>
+#include <functional>
 
 using namespace echem;
 
@@ -39,8 +41,8 @@ MainWindow::MainWindow() {
     QSettings cfg;
 
     QMenu *file = menuBar()->addMenu(QStringLiteral("&File"));
-    file->addAction(QStringLiteral("Add files…"), QKeySequence::Open, this, &MainWindow::addFiles);
-    file->addAction(QStringLiteral("Add folder…"), this, &MainWindow::addFolder);
+    addFilesAct_ = file->addAction(QStringLiteral("Add files…"), QKeySequence::Open, this, &MainWindow::addFiles);
+    addFolderAct_ = file->addAction(QStringLiteral("Add folder…"), this, &MainWindow::addFolder);
     file->addSeparator();
     file->addAction(QStringLiteral("Quit"), QKeySequence(QStringLiteral("Ctrl+Q")), this, &QWidget::close);
     QMenu *help = menuBar()->addMenu(QStringLiteral("&Help"));
@@ -144,6 +146,14 @@ MainWindow::MainWindow() {
     updateState();
 }
 
+MainWindow::~MainWindow() {
+    if (worker_) {   // (quit by the system while converting: the current file is finished first)
+        stop_ = true;
+        worker_->wait();
+        delete worker_;
+    }
+}
+
 QString MainWindow::lastDir() const {
     const QString d = QSettings().value("lastdir").toString();
     return d.isEmpty() ? QDir::homePath() : d;
@@ -152,11 +162,19 @@ QString MainWindow::lastDir() const {
 // ------------------------------------------------------------------ list
 
 void MainWindow::addPaths(const QStringList &paths) {
+    auto key = [](const QString &p) {   // as the system compares names
+        const QString a = QFileInfo(p).absoluteFilePath();
+#if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
+        return a.toLower();
+#else
+        return a;
+#endif
+    };
     QSet<QString> known;
-    for (const Item &it : items_) known.insert(QFileInfo(it.path).absoluteFilePath());
+    for (const Item &it : items_) known.insert(key(it.path));
     int added = 0;
     for (const QString &p : expand(paths)) {
-        if (known.contains(QFileInfo(p).absoluteFilePath())) continue;
+        if (known.contains(key(p))) continue;
         Item it{p, {}, false};
         QString exp, date, pts, status;
         try {
@@ -175,7 +193,7 @@ void MainWindow::addPaths(const QStringList &paths) {
         row->setToolTip(ColFile, QDir::toNativeSeparators(p));
         tree_->addTopLevelItem(row);
         items_.append(it);
-        known.insert(QFileInfo(p).absoluteFilePath());
+        known.insert(key(p));
         ++added;
     }
     relabel();
@@ -251,6 +269,8 @@ void MainWindow::updateState() {
     folder_->setEnabled(folderMode && !busy_);
     for (QWidget *w : std::initializer_list<QWidget *>{choose_, addFiles_, addFolder_, beside_, inFolder_, xlsx_, csv_})
         w->setEnabled(!busy_);
+    addFilesAct_->setEnabled(!busy_);
+    addFolderAct_->setEnabled(!busy_);
     style_->setEnabled(csv_->isChecked() && !busy_);
     convert_->setEnabled(have && !busy_ && (xlsx_->isChecked() || csv_->isChecked()) &&
                          (!folderMode || !folder_->text().trimmed().isEmpty()));
@@ -393,6 +413,11 @@ void MainWindow::closeEvent(QCloseEvent *e) {
         if (!closing_ && QMessageBox::question(this, QStringLiteral("Converting"),
                                                QStringLiteral("Stop after the current file and quit?")) != QMessageBox::Yes) {
             e->ignore();
+            return;
+        }
+        if (!busy_) {   // it finished while the question was open
+            saveSettings();
+            e->accept();
             return;
         }
         saveSettings();

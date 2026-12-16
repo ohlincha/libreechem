@@ -170,6 +170,10 @@ private slots:
         QCOMPARE(Value(-1.25e-300).toString(), QStringLiteral("-1.25e-300"));
         QCOMPARE(number("1.3E+000").toString(), QStringLiteral("1.3"));
         QCOMPARE(number("....a").toString(), QStringLiteral("....a"));
+        QCOMPARE(number("0,001").num, 0.001);       // a decimal comma, never a group separator
+        QCOMPARE(number("1,234").num, 1.234);
+        QCOMPARE(number("-1,25E-003").num, -0.00125);
+        QVERIFY(!number("1,234,5").isNum);
     }
 
     // ------------------------------------------------------------ writing
@@ -283,6 +287,8 @@ private slots:
         QCOMPARE(sheetName("History", used), QStringLiteral("History_"));
         QCOMPARE(sheetName("'x'", used), QStringLiteral("x"));
         QCOMPARE(sheetName("x", used), QStringLiteral("x (2)"));
+        QCOMPARE(sheetName(QString(30, 'a') + "'b", used), QString(30, 'a'));   // cut, then no apostrophe at the end
+        QCOMPARE(sheetName("a\x01" "b", used), QStringLiteral("a_b"));
         QCOMPARE(xmlText(QStringLiteral("a_x0041_b\x01<")), QStringLiteral("a_x005F_x0041_b_x0001_&lt;"));
     }
 
