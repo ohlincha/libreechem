@@ -52,6 +52,7 @@ struct Curve {
     double scanRate = kNaN;        // V/s (sweeps)
     double maxCurrent = kNaN;      // A, the "max current" setting
     int overloaded() const;        // points with a current overload flag
+    bool overloadedAt(int k) const;   // this point has one
 };
 
 class LoadError : public std::runtime_error {

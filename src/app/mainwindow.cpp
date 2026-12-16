@@ -172,6 +172,7 @@ Page *MainWindow::page() const { return pages_.value(stack_->currentIndex()); }
 void MainWindow::showPage(int i) {
     stack_->setCurrentIndex(i);
     QSettings().setValue("method", i);
+    pages_[i]->shown();
     refresh();
 }
 
@@ -234,6 +235,10 @@ void MainWindow::refresh() {
         headline_->setText(QString());
     } else if (r.values.isEmpty()) {
         headline_->setText(QStringLiteral("Incomplete"));
+    } else if (!r.reportable() && !blocks(r.findings)) {
+        headline_->setText(QStringLiteral("<span style='color:#be1e1e'>No result</span> "
+                                          "<span style='font-weight:normal;font-size:small'>— the value could not be worked out "
+                                          "from these inputs</span>"));
     } else if (!r.reportable()) {
         headline_->setText(QStringLiteral("<span style='color:#be1e1e'>Not reportable</span> "
                                           "<span style='font-weight:normal;font-size:small'>— the reasons are listed</span>"));

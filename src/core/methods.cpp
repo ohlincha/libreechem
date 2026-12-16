@@ -82,7 +82,8 @@ Line fitLine(const QVector<double> &x, const QVector<double> &y) {
 
 // ------------------------------------------------------------------ intercept
 
-Intercept readIntercept(const Spectrum &s) {
+namespace {
+Intercept highIntercept(const Spectrum &s) {
     Intercept x;
     const int n = int(s.freq.size());
     if (n == 0) return x;
@@ -115,6 +116,66 @@ Intercept readIntercept(const Spectrum &s) {
     x.f = s.freq[best];
     return x;
 }
+}  // namespace
+
+Intercept readIntercept(const Spectrum &s, bool bulkArc) {
+    Intercept x = highIntercept(s);
+    x.rHigh = x.r;
+    const int n = int(s.freq.size());
+    if (n < 5 || !(x.r > 0)) return x;
+    QVector<int> idx(n);
+    for (int i = 0; i < n; ++i) idx[i] = i;
+    std::sort(idx.begin(), idx.end(), [&s](int a, int b) { return s.freq[a] > s.freq[b]; });
+    QVector<double> y(n), zr(n);
+    double zmax = 0;
+    for (int k = 0; k < n; ++k) {
+        y[k] = -s.z[idx[k]].imag();
+        zr[k] = s.z[idx[k]].real();
+        zmax = std::max(zmax, std::abs(s.z[idx[k]]));
+    }
+    // noise allowance relative to the local size (the blocking line may be orders of magnitude larger than an arc)
+    auto tol = [&](int k) { return 0.01 * std::abs(y[k]) + 1e-4 * std::hypot(zr[k], y[k]); };
+    // the blocking line: from the lowest frequency upwards -Z'' falls; its foot is where it starts to rise again
+    int m = n - 1;
+    const bool tail = y[n - 1] > y[n - 2] - tol(n - 2);   // the lowest frequencies still rising: a blocking line
+    if (tail)
+        while (m > 0 && y[m - 1] <= y[m] + tol(m)) --m;
+    // an arc above the foot (higher frequencies)?
+    double peak = -INFINITY;
+    for (int k = 0; k < m; ++k) peak = std::max(peak, y[k]);
+    // the arc's high-frequency side: the smallest Z' above the foot
+    double left = INFINITY;
+    int kl = 0;
+    for (int k = 0; k < m; ++k)
+        if (zr[k] < left) left = zr[k], kl = k;
+    const bool arc = tail && m > 0 && peak - y[m] > 0.05 * std::abs(cplx(zr[m], y[m])) && zr[m] - left > 0.1 * zr[m];
+    if (!tail) {
+        // the lowest frequencies fall back towards the axis: still inside an arc
+        double top = -INFINITY;
+        for (int k = 0; k < n; ++k) top = std::max(top, y[k]);
+        double lo = INFINITY;
+        for (int k = 0; k < n; ++k) lo = std::min(lo, zr[k]);
+        if (top - y[n - 1] > 0.05 * std::abs(cplx(zr[n - 1], y[n - 1])) && zr[n - 1] - lo > 0.1 * zr[n - 1]) x.arcOpen = true;
+        return x;
+    }
+    if (arc) {
+        x.arc = true;
+        x.rArc = zr[m];
+        x.fArc = s.freq[idx[m]];
+        if (!(x.rHigh < x.rArc - 0.05 * x.rArc)) {   // the axis reading landed at the foot: use the arc's high-frequency side
+            x.r = x.rHigh = left;
+            x.f = s.freq[idx[kl]];
+            x.crossing = false;
+        }
+        if (bulkArc) {
+            x.r = x.rArc;
+            x.f = x.fArc;
+            x.crossing = true;   // read at the foot, not at the axis
+            x.bulkArc = true;
+        }
+    }
+    return x;
+}
 
 Findings checkBlockingCell(const EisData &e, const Intercept &x) {
     Findings out;
@@ -124,6 +185,25 @@ Findings checkBlockingCell(const EisData &e, const Intercept &x) {
         out << make(Finding::Stop, QStringLiteral("No positive resistance can be read from the spectrum."));
         return out;
     }
+    if (x.arcOpen) {
+        out << make(Finding::Stop,
+                    QStringLiteral("An arc is still open at the lowest frequency: the spectrum never reaches the blocking "
+                                   "line, so the bulk resistance cannot be told apart from the other processes."),
+                    QStringLiteral("Measure to lower frequencies until −Z'' rises steeply (the blocking line), and use "
+                                   "blocking electrodes (stainless steel)."));
+        return out;
+    }
+    if (x.arc && !x.bulkArc)
+        out << make(Finding::Warning,
+                    QStringLiteral("An arc of %1 Ω lies between the high-frequency intercept (%2 Ω) and the blocking line "
+                                   "(%3 Ω). For a liquid electrolyte it comes from contacts or the electrode surface and is "
+                                   "not counted.").arg(x.rArc - x.rHigh, 0, 'g', 3).arg(x.rHigh, 0, 'g', 3).arg(x.rArc, 0, 'g', 3),
+                    QStringLiteral("For a polymer or solid electrolyte the arc is the bulk: choose that on the Conductivity "
+                                   "page. For a liquid, press the cell together firmly and check the electrodes."));
+    if (x.bulkArc)
+        out << make(Finding::Note,
+                    QStringLiteral("Bulk resistance read at the end of the arc (%1 Ω at %2 Hz), where the blocking line begins.")
+                        .arg(x.r, 0, 'g', 4).arg(x.f, 0, 'g', 3));
     if (!x.crossing) {
         int k = 0;
         for (int i = 0; i < s.freq.size(); ++i)
@@ -176,18 +256,24 @@ Findings checkBlockingCell(const EisData &e, const Intercept &x) {
 // ------------------------------------------------------------------ KCl
 
 double kclConductivity(double sigma25, double t) {
-    if (!(t >= 0 && t <= 40) || !(sigma25 > 0)) return kNaN;
+    if (!(t >= 0 && t <= 35) || !(sigma25 > 0)) return kNaN;
     // ASTM D1125 / Jones & Bradshaw (1933): mS/cm at 0, 18, 25 °C for 0.01, 0.1 and 1 demal KCl
     struct Std { double s0, s18, s25; };
     static const Std tab[3] = {{0.77364, 1.22052, 1.40877}, {7.1379, 11.1667, 12.8560}, {65.144, 97.838, 111.342}};
-    const double ms = sigma25 * 1e3;
-    const Std &k = ms < 4 ? tab[0] : (ms < 40 ? tab[1] : tab[2]);
-    // quadratic through the three points, as a ratio to 25 °C
+    // quadratic in temperature through the three points, as a ratio to 25 °C, for each standard
     const double x0 = 0, x1 = 18, x2 = 25;
     const double l0 = (t - x1) * (t - x2) / ((x0 - x1) * (x0 - x2)), l1 = (t - x0) * (t - x2) / ((x1 - x0) * (x1 - x2)),
                  l2 = (t - x0) * (t - x1) / ((x2 - x0) * (x2 - x1));
-    const double ratio = (k.s0 * l0 + k.s18 * l1 + k.s25 * l2) / k.s25;
-    return sigma25 * ratio;
+    double ratio[3], lg[3];
+    for (int j = 0; j < 3; ++j) {
+        ratio[j] = (tab[j].s0 * l0 + tab[j].s18 * l1 + tab[j].s25 * l2) / tab[j].s25;
+        lg[j] = std::log(tab[j].s25 * 1e-3);
+    }
+    // between the standards: interpolate the ratio in log(σ25), so that it changes smoothly with the value entered
+    const double x = std::clamp(std::log(sigma25), lg[0], lg[2]);
+    const int j = x <= lg[1] ? 0 : 1;
+    const double w = (x - lg[j]) / (lg[j + 1] - lg[j]);
+    return sigma25 * (ratio[j] * (1 - w) + ratio[j + 1] * w);
 }
 
 Result cellConstant(const EisData &e, double sigma25, double tempC) {
@@ -199,8 +285,13 @@ Result cellConstant(const EisData &e, double sigma25, double tempC) {
     if (!(sigma25 > 0))
         r.findings << make(Finding::Stop, QStringLiteral("Enter the standard's conductivity at 25 °C (from its bottle)."));
     else if (!std::isfinite(sig))
-        r.findings << make(Finding::Stop, QStringLiteral("Enter the temperature of the standard (0–40 °C)."),
+        r.findings << make(Finding::Stop, QStringLiteral("Enter the temperature of the standard (0–35 °C)."),
                            QStringLiteral("Measure it with a thermometer next to the cell; conductivity changes by about 2 % per °C."));
+    if (tempC > 25 && std::isfinite(sig))
+        r.findings << make(Finding::Warning,
+                           QStringLiteral("%1 °C lies above the highest tabulated temperature (25 °C): the standard's "
+                                          "conductivity is extrapolated.").arg(tempC, 0, 'f', 1),
+                           QStringLiteral("Calibrate at 18–25 °C, or use the certificate's value at this temperature (Other)."));
     const double k = sig * x.r;
     r.values << Quantity{QStringLiteral("Cell constant"), QStringLiteral("cm⁻¹"), k, 0};
     r.values << Quantity{QStringLiteral("Resistance"), QStringLiteral("Ω"), x.r, 0};
@@ -210,10 +301,12 @@ Result cellConstant(const EisData &e, double sigma25, double tempC) {
 
 // ------------------------------------------------------------------ conductivity
 
-Result conductivity(const EisData &e, double L, double A, double K) {
+Result conductivity(const EisData &e, double L, double A, double K, bool bulkArc) {
     Result r;
     r.findings << checkSpectrum(e, linKK(e.s));
-    const Intercept x = readIntercept(e.s);
+    const Intercept x = readIntercept(e.s, bulkArc);
+    if (bulkArc && !x.arc)
+        r.findings << make(Finding::Note, QStringLiteral("No bulk arc is resolved in the spectrum: the high-frequency intercept is used."));
     r.findings << checkBlockingCell(e, x);
     double sigma = kNaN;
     if (K > 0) {
@@ -309,6 +402,12 @@ Result macMullin(const MacMullinInput &in, MacMullinDetail *detail) {
         if (distinct.size() < 3)
             r.findings << make(Finding::Warning, QStringLiteral("Only two stack sizes: the straight line cannot be checked."),
                                QStringLiteral("Add a third stack size."));
+        else if (l.r2 < 0.95)
+            r.findings << make(Finding::Stop,
+                               QStringLiteral("The resistances are far from a straight line with the number of layers (r² = %1): "
+                                              "the slope is not the resistance of one layer.").arg(l.r2, 0, 'f', 3),
+                               QStringLiteral("Check the layer counts in the table, then rebuild the stacks with the same "
+                                              "pressure and wetting."));
         else if (l.r2 < 0.98)
             r.findings << make(Finding::Warning,
                                QStringLiteral("The resistances do not lie on a straight line with the number of layers (r² = %1).")
@@ -319,7 +418,7 @@ Result macMullin(const MacMullinInput &in, MacMullinDetail *detail) {
                                QStringLiteral("The contacts add %1 Ω, a large share of one layer's %2 Ω.")
                                    .arg(l.intercept, 0, 'g', 3).arg(l.slope, 0, 'g', 3));
         if (l.slope > 0 && l.intercept < -0.2 * l.slope)
-            r.findings << make(Finding::Warning, QStringLiteral("The line through the stacks has a negative intercept (%1 Ω).").arg(l.intercept, 0, 'g', 3),
+            r.findings << make(Finding::Stop, QStringLiteral("The line through the stacks has a negative intercept (%1 Ω).").arg(l.intercept, 0, 'g', 3),
                                QStringLiteral("The thinner stacks may be compressed or shorted; check them."));
         r.values.reserve(4);
     }
@@ -385,26 +484,68 @@ Result macMullin(const MacMullinInput &in, MacMullinDetail *detail) {
 // ------------------------------------------------------------------ Bruce-Vincent
 
 namespace {
-// R0 = electrolyte; the interface = the other plain resistances (not diffusion elements)
-void splitResistances(const FitResult &f, double *rb, double *ri, double *riErr) {
-    *rb = kNaN;
-    *ri = 0;
-    double var = 0;
-    for (int k = 0; k < f.params.size(); ++k) {
-        const Parameter &p = f.params[k];
-        if (p.unit != QStringLiteral("Ω") || p.name.contains('_')) continue;
-        if (k == 0) {
-            *rb = p.value;
+// The electrolyte: the resistances in series at the top level of the circuit (outside any p(...)); the interface: the
+// resistances inside parallel groups (not diffusion elements). Returns false if either is missing.
+bool splitResistances(const QString &circuit, const FitResult &f, double *rb, double *rbErr, double *ri, double *riErr) {
+    QStringList top;   // element names at depth 0
+    int depth = 0;
+    QString cur;
+    for (QChar ch : circuit) {
+        if (ch == QLatin1Char('(')) ++depth;
+        if (ch == QLatin1Char(')')) --depth;
+        if (depth == 0 && ch == QLatin1Char('-')) {
+            top << cur.trimmed();
+            cur.clear();
         } else {
-            *ri += p.value;
-            var += p.error * p.error;
+            cur += ch;
         }
     }
-    *riErr = std::sqrt(var);
+    top << cur.trimmed();
+    *rb = 0, *ri = 0;
+    double vb = 0, vi = 0;
+    int nb = 0, ni = 0;
+    for (const Parameter &p : f.params) {
+        if (p.unit != QStringLiteral("Ω") || p.name.contains('_') || !p.name.startsWith(QLatin1Char('R'))) continue;
+        const double e2 = std::isfinite(p.error) ? p.error * p.error : 0;
+        if (top.contains(p.name)) *rb += p.value, vb += e2, ++nb;
+        else *ri += p.value, vi += e2, ++ni;
+    }
+    *rbErr = std::sqrt(vb);
+    *riErr = std::sqrt(vi);
+    if (!nb) *rb = kNaN;
+    if (!ni) *ri = kNaN;
+    return nb > 0 && ni > 0;
 }
 
-FitResult fitArc(const Circuit &c, const EisData &e, double *fmin, double *fmax) {
-    if (!firstArc(e.s, fmin, fmax)) {
+// the interface arcs: from the highest frequency down to the foot of the low-frequency diffusion tail (if any)
+bool arcsRange(const Spectrum &s, double *fmin, double *fmax) {
+    const int n = int(s.freq.size());
+    if (n < 5) return false;
+    QVector<int> idx(n);
+    for (int i = 0; i < n; ++i) idx[i] = i;
+    std::sort(idx.begin(), idx.end(), [&s](int a, int b) { return s.freq[a] > s.freq[b]; });
+    QVector<double> y(n);
+    double zmax = 0;
+    for (int k = 0; k < n; ++k) {
+        y[k] = -s.z[idx[k]].imag();
+        zmax = std::max(zmax, std::abs(s.z[idx[k]]));
+    }
+    QVector<double> zr(n);
+    for (int k = 0; k < n; ++k) zr[k] = s.z[idx[k]].real();
+    auto tol = [&](int k) { return 0.01 * std::abs(y[k]) + 1e-4 * std::hypot(zr[k], y[k]); };
+    int m = n - 1;
+    if (y[n - 1] > y[n - 2] - tol(n - 2))   // a rising tail at the lowest frequencies: walk up to its foot
+        while (m > 0 && y[m - 1] <= y[m] + tol(m)) --m;
+    double peak = -INFINITY;
+    for (int k = 0; k < m; ++k) peak = std::max(peak, y[k]);
+    if (!(peak - y[m] > 0.02 * std::hypot(zr[m], y[m]))) return false;   // no arc above the foot
+    *fmax = s.freq[idx[0]] * 1.0001;
+    *fmin = s.freq[idx[m]] * 0.9999;
+    return true;
+}
+
+FitResult fitArcs(const Circuit &c, const EisData &e, double *fmin, double *fmax) {
+    if (!arcsRange(e.s, fmin, fmax)) {
         *fmin = 0;
         *fmax = 0;
     }
@@ -446,20 +587,22 @@ Result bruceVincent(const BruceVincentInput &in, BruceVincentDetail *detail) {
             break;
         }
     }
-    d.fitBefore = fitArc(c, in.before, &d.fminBefore, &d.fmaxBefore);
-    d.fitAfter = fitArc(c, in.after, &d.fminAfter, &d.fmaxAfter);
+    d.fitBefore = fitArcs(c, in.before, &d.fminBefore, &d.fmaxBefore);
+    d.fitAfter = fitArcs(c, in.after, &d.fminAfter, &d.fmaxAfter);
     if (d.fmaxBefore == 0 || d.fmaxAfter == 0)
         r.findings << make(Finding::Stop, QStringLiteral("No interface arc found in %1.").arg(d.fmaxBefore == 0 ? "the spectrum before" : "the spectrum after"),
                            QStringLiteral("The interfacial resistance is read from the arc; measure to higher frequency "
                                           "if the arc is cut off."));
     addPrefixed(&r.findings, checkFit(c, d.fitBefore), QStringLiteral("Fit before"));
     addPrefixed(&r.findings, checkFit(c, d.fitAfter), QStringLiteral("Fit after"));
-    double ri0Err = 0, rissErr = 0;
-    splitResistances(d.fitBefore, &d.rb0, &d.ri0, &ri0Err);
-    splitResistances(d.fitAfter, &d.rbss, &d.riss, &rissErr);
-    if (!(d.ri0 > 0) || !(d.riss > 0))
-        r.findings << make(Finding::Stop, QStringLiteral("The circuit has no interface resistance (an R besides R0)."),
-                           QStringLiteral("Use a circuit such as R0-p(R1,Q1)."));
+    double ri0Err = 0, rissErr = 0, rb0Err = 0, rbssErr = 0;
+    const bool split0 = splitResistances(in.circuit, d.fitBefore, &d.rb0, &rb0Err, &d.ri0, &ri0Err);
+    const bool split1 = splitResistances(in.circuit, d.fitAfter, &d.rbss, &rbssErr, &d.riss, &rissErr);
+    if (!split0 || !split1 || !(d.ri0 > 0) || !(d.riss > 0) || !(d.rb0 > 0))
+        r.findings << make(Finding::Stop,
+                           QStringLiteral("The circuit needs a series resistance for the electrolyte and at least one "
+                                          "resistance in a parallel group for the interface."),
+                           QStringLiteral("Use R0-p(R1,Q1), or R0-p(R1,Q1)-p(R2,Q2) when the interface shows two arcs."));
 
     // polarisation
     const Curve &ca = in.polarisation;
@@ -467,11 +610,20 @@ Result bruceVincent(const BruceVincentInput &in, BruceVincentDetail *detail) {
     const int n = int(ca.i.size());
     d.dV = in.dV;
     if (!std::isfinite(d.dV) && n > 0) {
-        double s = 0;
+        double s = 0, s2 = 0;
         int m = 0;
         for (double v : ca.v)
-            if (std::isfinite(v)) s += v, ++m;
-        if (m) d.dV = std::abs(s / m);
+            if (std::isfinite(v)) s += v, s2 += v * v, ++m;
+        if (m) {
+            d.dV = std::abs(s / m);
+            const double sd = std::sqrt(std::max(0.0, s2 / m - (s / m) * (s / m)));
+            if (d.dV > 0 && sd > 0.05 * d.dV)
+                r.findings << make(Finding::Stop,
+                                   QStringLiteral("The voltage in the polarisation file is not constant (spread %1 mV around "
+                                                  "%2 mV): this is not a potentiostatic step.").arg(sd * 1e3, 0, 'f', 1).arg(d.dV * 1e3, 0, 'f', 1),
+                                   QStringLiteral("Use a chronoamperometry at a constant ΔV, or enter ΔV if the file holds "
+                                                  "something else in its voltage column."));
+        }
     }
     d.dV = std::abs(d.dV);
     if (!(d.dV > 0))
@@ -497,12 +649,16 @@ Result bruceVincent(const BruceVincentInput &in, BruceVincentDetail *detail) {
         // run (tau on a log grid, a and b by least squares) and compare the remaining decay with a
         const double t0 = ca.t.first(), t1 = ca.t.last(), from = t0 + 0.5 * (t1 - t0);
         QVector<double> tt, ii;
-        for (int k = 0; k < n; ++k)
-            if (ca.t[k] >= from) tt << ca.t[k], ii << std::abs(ca.i[k]);
-        double bestSse = 1e300, aBest = d.iss, remaining = 0;
+        bool timeOk = true;
+        for (int k = 0; k < n; ++k) {
+            if (!std::isfinite(ca.t[k]) || (k > 0 && !(ca.t[k] > ca.t[k - 1]))) timeOk = false;
+            if (ca.t[k] >= from && std::isfinite(ca.i[k])) tt << ca.t[k], ii << std::abs(ca.i[k]);
+        }
         const double run = t1 - t0;
-        for (int g = 0; g <= 80 && tt.size() >= 4; ++g) {
-            const double tau = run / 100 * std::pow(1000.0, g / 80.0);   // run/100 .. 10 run
+        double bestSse = 1e300, aBest = d.iss, remaining = 0, remainingErr = 0;
+        // tau from run/100 to 2 run: slower decays than that cannot be told from a constant within this run
+        for (int g = 0; g <= 80 && tt.size() >= 8; ++g) {
+            const double tau = run / 100 * std::pow(200.0, g / 80.0);
             QVector<double> e;
             for (double x : tt) e << std::exp(-(x - from) / tau);
             const Line l = fitLine(e, ii);   // I = intercept + slope * e
@@ -513,10 +669,17 @@ Result bruceVincent(const BruceVincentInput &in, BruceVincentDetail *detail) {
                 bestSse = sse;
                 aBest = l.intercept;
                 remaining = l.slope * e.last();
+                remainingErr = l.slopeErr * e.last();
             }
         }
-        const double drift = aBest > 0 ? std::abs(remaining) / aBest : 1;
-        if (drift > 0.02)
+        // a remaining decay within twice its own uncertainty is noise, not drift
+        const double drift = !(aBest > 0) ? 1 : std::abs(remaining) <= 2 * remainingErr ? 0 : std::abs(remaining) / aBest;
+        if (!timeOk || !(run > 0) || tt.size() < 8)
+            r.findings << make(Finding::Stop,
+                               QStringLiteral("The polarisation file's times are not increasing, or the second half of the run "
+                                              "has fewer than 8 points: the steady state cannot be judged."),
+                               QStringLiteral("Record the current at least every few minutes over the whole run."));
+        else if (drift > 0.02)
             r.findings << make(Finding::Stop,
                                QStringLiteral("The current has not reached a steady state: it is still about %1 % away "
                                               "from where it is heading.").arg(std::min(drift, 9.99) * 100, 0, 'f', 0),
@@ -539,7 +702,7 @@ Result bruceVincent(const BruceVincentInput &in, BruceVincentDetail *detail) {
     if (std::isfinite(i0calc) && std::isfinite(d.i0measured) && i0calc > 0) {
         const double ratio = d.i0measured / i0calc;
         if (ratio > 2 || ratio < 0.5)
-            r.findings << make(Finding::Stop,
+            r.findings << make(in.useMeasuredI0 ? Finding::Stop : Finding::Warning,
                                QStringLiteral("The first measured current (%1 µA) and the one expected from the spectrum before "
                                               "(ΔV/(Rb+Ri) = %2 µA) differ by a factor %3: the spectrum and the polarisation "
                                               "do not describe the same cell state.")
@@ -573,11 +736,14 @@ Result bruceVincent(const BruceVincentInput &in, BruceVincentDetail *detail) {
 
     const double t = tPlus(d.dV, d.i0, d.iss, d.ri0, d.riss);
     double tErr = 0;
-    if (std::isfinite(t)) {   // propagate the fit uncertainties of the two interface resistances
-        const double h0 = std::max(ri0Err, 1e-12), hs = std::max(rissErr, 1e-12);
-        const double d0 = (tPlus(d.dV, d.i0, d.iss, d.ri0 + h0, d.riss) - t) / h0 * ri0Err;
-        const double ds = (tPlus(d.dV, d.i0, d.iss, d.ri0, d.riss + hs) - t) / hs * rissErr;
-        tErr = std::sqrt(d0 * d0 + ds * ds);
+    const double den = d.dV - d.iss * d.riss;
+    if (std::isfinite(t) && den > 0) {
+        // analytical derivatives. With I0 = ΔV/(Rb0+Ri0), t+ = Iss·Rb0/(ΔV − Iss·Rss): Ri0 drops out
+        const double dRss = t * d.iss / den;
+        double dRb0 = 0, dRi0 = 0;
+        if (in.useMeasuredI0) dRi0 = -d.iss / den;
+        else dRb0 = t / d.rb0;
+        tErr = std::sqrt(std::pow(dRss * rissErr, 2) + std::pow(dRb0 * rb0Err, 2) + std::pow(dRi0 * ri0Err, 2));
     }
     if (std::isfinite(d.dV) && (d.dV - d.i0 * d.ri0 <= 0 || d.dV - d.iss * d.riss <= 0))
         r.findings << make(Finding::Stop,
@@ -595,8 +761,8 @@ Result bruceVincent(const BruceVincentInput &in, BruceVincentDetail *detail) {
     r.values << Quantity{QStringLiteral("Iss"), QStringLiteral("µA"), d.iss * 1e6, 0};
     r.values << Quantity{QStringLiteral("R interface before"), QStringLiteral("Ω"), d.ri0, ri0Err};
     r.values << Quantity{QStringLiteral("R interface after"), QStringLiteral("Ω"), d.riss, rissErr};
-    r.values << Quantity{QStringLiteral("R electrolyte before"), QStringLiteral("Ω"), d.rb0, 0};
-    r.values << Quantity{QStringLiteral("R electrolyte after"), QStringLiteral("Ω"), d.rbss, 0};
+    r.values << Quantity{QStringLiteral("R electrolyte before"), QStringLiteral("Ω"), d.rb0, rb0Err};
+    r.values << Quantity{QStringLiteral("R electrolyte after"), QStringLiteral("Ω"), d.rbss, rbssErr};
     if (detail) *detail = d;
     return r;
 }
@@ -632,13 +798,39 @@ Result stabilityWindow(const WindowInput &in) {
         r.findings << make(Finding::Stop, QStringLiteral("Too few points."));
         return r;
     }
-    const bool anodic = c.v.last() > c.v.first();
+    for (int k = 0; k < n; ++k)
+        if (!std::isfinite(c.v[k]) || !std::isfinite(c.i[k])) {
+            r.findings << make(Finding::Stop, QStringLiteral("The file has points without a potential or current."));
+            return r;
+        }
+    // the first sweep: from the start to where the potential turns back (a CV) or the end
+    double vmin = c.v[0], vmax = c.v[0];
+    for (double v : c.v) vmin = std::min(vmin, v), vmax = std::max(vmax, v);
+    if (vmax - vmin < 0.1) {
+        r.findings << make(Finding::Stop, QStringLiteral("The potential hardly changes (%1 mV): this is not a sweep.").arg((vmax - vmin) * 1e3, 0, 'f', 0),
+                           QStringLiteral("Open a linear sweep voltammetry file."));
+        return r;
+    }
+    int k0 = 1;
+    while (k0 < n && std::abs(c.v[k0] - c.v[0]) < 0.02) ++k0;   // the direction from the first 20 mV
+    const bool anodic = k0 < n && c.v[k0] > c.v[0];
+    int end = n;
+    double ext = c.v[0];
+    for (int k = 1; k < n; ++k) {
+        if (anodic ? c.v[k] > ext : c.v[k] < ext) ext = c.v[k];
+        if (std::abs(c.v[k] - ext) > 0.05) {   // turned back by more than 50 mV
+            end = k;
+            break;
+        }
+    }
+    if (end < n)
+        r.findings << make(Finding::Note, QStringLiteral("The potential turns back at %1 V: only the first sweep is used.").arg(ext, 0, 'f', 2));
     double limit = kNaN;
-    for (int k = 0; k + 3 < n; ++k) {
+    for (int k = 0; k + 2 < end; ++k) {
         bool above = true;
         for (int j = k; j < k + 3; ++j) {
             const double jd = (anodic ? c.i[j] : -c.i[j]) / area;
-            if (!(jd > in.thresholdAcm2)) above = false;
+            if (!(jd > in.thresholdAcm2) || c.overloadedAt(j)) above = false;
         }
         if (above) {
             limit = c.v[k];
@@ -647,11 +839,12 @@ Result stabilityWindow(const WindowInput &in) {
     }
     bool reached = std::isfinite(limit);
     if (!reached) {
-        limit = c.v.last();
+        limit = ext;
+        const QString sign = anodic ? QStringLiteral("≥") : QStringLiteral("≤");
         r.findings << make(Finding::Note,
                            QStringLiteral("The current stayed below the threshold up to the end of the sweep: stable to at "
                                           "least %1 V.").arg(limit, 0, 'f', 2),
-                           QStringLiteral("Report it as \"≥ %1 V\".").arg(limit, 0, 'f', 2));
+                           QStringLiteral("Report it as \"%1 %2 V\".").arg(sign).arg(limit, 0, 'f', 2));
     }
     if (reached && std::abs(limit - c.v.first()) < 0.05)
         r.findings << make(Finding::Stop, QStringLiteral("The current exceeds the threshold right from the start."),
@@ -660,7 +853,9 @@ Result stabilityWindow(const WindowInput &in) {
                        QStringLiteral("Breakdown taken where the current density first exceeds %1 mA/cm² for three points; "
                                       "potentials are as measured (vs. Li/Li⁺ in a Li|separator|steel cell).")
                            .arg(in.thresholdAcm2 * 1e3, 0, 'g', 3));
-    r.values << Quantity{anodic ? QStringLiteral("Oxidation limit") : QStringLiteral("Reduction limit"), QStringLiteral("V"), limit, 0};
+    const QString name = reached ? (anodic ? QStringLiteral("Oxidation limit") : QStringLiteral("Reduction limit"))
+                                 : (anodic ? QStringLiteral("Stable up to at least") : QStringLiteral("Stable down to at least"));
+    r.values << Quantity{name, QStringLiteral("V"), limit, 0};
     r.values << Quantity{QStringLiteral("Scan rate"), QStringLiteral("mV/s"), rate * 1e3, 0};
     return r;
 }
@@ -693,19 +888,23 @@ Result resistorCheckDc(const Curve &c, double R, double tol, QVector<RangeCheck>
         x.points = int(by[g].first.size());
         if (x.points < 5) continue;
         const Line l = fitLine(by[g].first, by[g].second);
-        // with a narrow voltage span on a range, compare point by point instead of by slope
-        double vmax = 0;
-        for (double vv : by[g].first) vmax = std::max(vmax, std::abs(vv));
-        double sum = 0;
-        int m = 0;
-        for (int k = 0; k < x.points; ++k) {   // V/I of the points away from zero volts
-            const double vv = by[g].first[k], ii = by[g].second[k];
-            if (std::abs(vv) > 0.1 * vmax && std::abs(ii) > 0) {
-                sum += vv / ii;
-                ++m;
+        double vmax = 0, lo = INFINITY, hi = -INFINITY;
+        for (double vv : by[g].first) vmax = std::max(vmax, std::abs(vv)), lo = std::min(lo, vv), hi = std::max(hi, vv);
+        if (hi - lo > 0.2 * vmax && l.slope > 0) {
+            x.r = 1 / l.slope;   // a wide span on this range: the slope, free of any offset
+        } else {
+            // a narrow span: point by point, with the overall offset taken off the current
+            double sum = 0;
+            int m = 0;
+            for (int k = 0; k < x.points; ++k) {
+                const double vv = by[g].first[k], ii = by[g].second[k] - (std::isfinite(all.intercept) ? all.intercept : 0);
+                if (std::abs(vv) > 0.1 * vmax && std::abs(ii) > 0) {
+                    sum += vv / ii;
+                    ++m;
+                }
             }
+            x.r = m > 0 ? sum / m : kNaN;
         }
-        x.r = m > 0 ? sum / m : 1 / l.slope;
         x.deviation = x.r / R - 1;
         x.pass = std::abs(x.deviation) <= tol;
         rc << x;

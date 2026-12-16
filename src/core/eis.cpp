@@ -278,12 +278,12 @@ Choice chooseCircuit(const Spectrum &s, double fmin, double fmax) {
         for (int k = 0; k < start.size(); ++k) start[k].value = g[k];
         const FitResult r = fit(c, s, start, fmin, fmax);
         ++best.tried;
-        if (!r.ok || r.chi2 <= 0) continue;
+        if (!r.ok || !(r.chi2 >= 0)) continue;
         const int npts = 2 * r.points, k = int(start.size());
-        const double bic = npts * std::log(r.chi2 / npts) + k * std::log(double(npts));
-        bool determined = r.message.isEmpty();
+        const double bic = npts * std::log(std::max(r.chi2, 1e-300) / npts) + k * std::log(double(npts));
+        bool determined = r.determined && r.converged;   // the same limits as checkFit
         for (const Parameter &p : r.params)
-            if (p.kind == Parameter::Positive ? p.error > p.value : p.error > 0.2) determined = false;
+            if (!p.fixed && (p.kind == Parameter::Positive ? !(p.error <= 0.5 * p.value) : !(p.error <= 0.1))) determined = false;
         // a circuit whose parameters are all determined beats one that is not; then the lower BIC
         if ((determined && !bestDetermined) || (determined == bestDetermined && bic < bestBic)) {
             bestBic = bic;
@@ -492,6 +492,7 @@ struct Run {
     QVector<double> u;
     double chi2 = std::numeric_limits<double>::max();
     int iterations = 0;
+    bool converged = true;
     bool ok = false;
 };
 
@@ -559,6 +560,7 @@ Run levenbergMarquardt(const Problem &P, QVector<double> u) {
     run.u = u;
     run.chi2 = chi;
     run.ok = true;
+    run.converged = run.iterations < 500;
     return run;
 }
 }  // namespace
@@ -615,12 +617,16 @@ FitResult fit(const Circuit &c, const Spectrum &s, const QVector<Parameter> &sta
     const int dof = 2 * out.points - n;
     out.chi2nu = best.chi2 / dof;
     out.iterations = best.iterations;
+    out.converged = best.converged;
     double sumErr = 0;
     for (int i = 0; i < P.f.size(); ++i) sumErr += std::abs(c.impedance(P.f[i], v) - P.z[i]) / std::abs(P.z[i]);
     out.meanError = sumErr / std::max(1, out.points);
     // standard errors: covariance = s² (JᵀJ)⁻¹ in u, then to the parameters' own scale
     QVector<double> r, rp, rm;
-    P.residuals(best.u, &r);
+    if (!P.residuals(best.u, &r)) {
+        out.message = QStringLiteral("the fitted circuit gives no finite impedance");
+        return out;   // ok stays false
+    }
     const int m = int(r.size());
     QVector<double> J(m * n), JtJ(n * n, 0), cov;
     for (int k = 0; k < n; ++k) {
@@ -635,15 +641,51 @@ FitResult fit(const Circuit &c, const Spectrum &s, const QVector<Parameter> &sta
     for (int i = 0; i < m; ++i)
         for (int a = 0; a < n; ++a)
             for (int b = 0; b < n; ++b) JtJ[a * n + b] += J[i * n + a] * J[i * n + b];
-    if (invert(JtJ, n, &cov)) {
-        for (int k = 0; k < n; ++k) {
-            const int idx = P.free[k];
-            const double var = cov[k * n + k] * out.chi2nu;
-            out.params[idx].error = var > 0 ? std::sqrt(var) * std::abs(dVdU(start[idx], v[idx])) : 0;
-        }
-    } else {
-        out.message = QStringLiteral("some parameters cannot be told apart (no uncertainties): fix one or use a simpler circuit");
+    // parameters at a bound (an exponent at 1, a log-scaled value run off to 0 or ∞) have a vanishing column: they
+    // are reported as at their limit and left out; the others' covariance is computed without them
+    QVector<double> d(n);
+    double dmax = 0;
+    for (int k = 0; k < n; ++k) {
+        d[k] = std::sqrt(JtJ[k * n + k]);
+        if (std::isfinite(d[k])) dmax = std::max(dmax, d[k]);
     }
+    QVector<int> act;
+    for (int k = 0; k < n; ++k) {
+        if (std::isfinite(d[k]) && d[k] > 1e-7 * dmax) act << k;
+        else out.params[P.free[k]].atLimit = true;
+    }
+    const int na = int(act.size());
+    bool good = na > 0;
+    QVector<double> S(na * na), L(na * na, 0), cs;
+    for (int a = 0; a < na; ++a)
+        for (int b = 0; b < na; ++b) S[a * na + b] = JtJ[act[a] * n + act[b]] / (d[act[a]] * d[act[b]]);
+    // smallest pivot of a Cholesky factorisation of the scaled matrix: below 1e-10 it is numerically singular
+    for (int j = 0; j < na && good; ++j) {
+        double sum = S[j * na + j];
+        for (int k = 0; k < j; ++k) sum -= L[j * na + k] * L[j * na + k];
+        if (!(sum > 1e-10)) {
+            good = false;
+            break;
+        }
+        L[j * na + j] = std::sqrt(sum);
+        for (int i = j + 1; i < na; ++i) {
+            double t = S[i * na + j];
+            for (int k = 0; k < j; ++k) t -= L[i * na + k] * L[j * na + k];
+            L[i * na + j] = t / L[j * na + j];
+        }
+    }
+    if (good) good = invert(S, na, &cs);
+    for (int a = 0; a < na; ++a) {
+        const int k = act[a], idx = P.free[k];
+        const double var = good ? cs[a * na + a] / (d[k] * d[k]) * out.chi2nu : std::numeric_limits<double>::quiet_NaN();
+        out.params[idx].error = var > 0 && std::isfinite(var) ? std::sqrt(var) * std::abs(dVdU(start[idx], v[idx]))
+                                                               : std::numeric_limits<double>::quiet_NaN();
+        if (!(var > 0) || !std::isfinite(var)) good = false;
+    }
+    for (int k = 0; k < n; ++k)
+        if (out.params[P.free[k]].atLimit) out.params[P.free[k]].error = std::numeric_limits<double>::quiet_NaN();
+    out.determined = good;
+    if (!good) out.message = QStringLiteral("some parameters cannot be told apart (no uncertainties): fix one or use a simpler circuit");
     out.ok = true;
     return out;
 }
@@ -706,8 +748,10 @@ KkResult linKK(const Spectrum &s) {
         fmax = std::max(fmax, f);
     }
     if (!(fmin > 0) || fmax <= fmin) return out;
+    for (int i = 0; i < n; ++i)
+        if (!(s.freq[i] > 0) || !std::isfinite(s.z[i].real()) || !std::isfinite(s.z[i].imag())) return out;
     const double tmin = 1 / (2 * kPi * fmax), tmax = 1 / (2 * kPi * fmin);
-    const int mMax = std::min(80, (2 * n - 4) / 2);
+    const int mMax = std::min(80, n / 2);   // at most one element per two points: more would follow any noise
     const int mStart = std::min(mMax, std::max(3, int(std::ceil(2 * std::log10(fmax / fmin)))));
     QVector<double> best;
     int bestM = 0;
@@ -761,9 +805,10 @@ KkResult linKK(const Spectrum &s) {
         out.resImag << di;
         sum += std::abs(dr) + std::abs(di);
         out.maxAbs = std::max({out.maxAbs, std::abs(dr), std::abs(di)});
-        if (std::max(std::abs(dr), std::abs(di)) > KkResult::badLimit) ++out.bad;
+        if (!(std::max(std::abs(dr), std::abs(di)) <= KkResult::badLimit)) ++out.bad;   // NaN counts as failing
     }
     out.meanAbs = sum / (2 * n);
+    if (!std::isfinite(out.meanAbs)) out.ok = false;
     return out;
 }
 

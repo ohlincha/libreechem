@@ -66,6 +66,7 @@ public:
     virtual bool analysis() const { return true; }   // false: a calibration (no sample)
     virtual bool comparable() const { return analysis(); }   // its main result can be compared across samples
     virtual QString helpTopic() const = 0;                    // the help page for this method
+    virtual void shown() {}                                   // the page comes into view
     QString loadError() const { return error_; }
 public slots:
     void recompute();

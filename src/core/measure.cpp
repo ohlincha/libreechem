@@ -15,10 +15,15 @@ double Meta::setting(const QString &name) const {
     return v.isNum ? v.num : kNaN;
 }
 
+bool Curve::overloadedAt(int k) const {
+    if (k < 0 || k >= over.size()) return false;
+    const QString &o = over[k];
+    return o.size() > 8 && (o[4] != '.' || o[5] != '.' || o[8] != '.');   // I/E, history I, ADC current
+}
+
 int Curve::overloaded() const {
     int n = 0;
-    for (const QString &o : over)
-        if (o.size() > 8 && (o[4] != '.' || o[5] != '.' || o[8] != '.')) ++n;   // I/E, history I, ADC current
+    for (int k = 0; k < over.size(); ++k) n += overloadedAt(k);
     return n;
 }
 
@@ -89,17 +94,19 @@ Csv readCsv(const QString &path) {
     if (!f.open(QIODevice::ReadOnly)) throw LoadError(QStringLiteral("cannot open %1").arg(path));
     const QByteArray raw = f.read(512LL * 1024 * 1024);
     const QStringList lines = decode(raw).split(QRegularExpression(QStringLiteral("\r\n|\n|\r")));
-    // the separator: the one splitting the most lines into the same number (> 1) of fields
+    // the separator: the one that splits the most lines (outside quotes) into the most common field count (> 1);
+    // ties go to tab, then semicolon, then comma (a comma may be a decimal comma)
     QChar sep = ',';
     int bestScore = -1;
     for (QChar c : {QChar('\t'), QChar(';'), QChar(',')}) {
-        int score = 0, fields = -1;
-        for (int i = 0; i < std::min<int>(int(lines.size()), 50); ++i) {
-            const int k = int(lines[i].count(c));
-            if (k == 0) continue;
-            if (fields < 0) fields = k;
-            if (k == fields) ++score;
+        QHash<int, int> counts;
+        for (int i = 0; i < std::min<int>(int(lines.size()), 400); ++i) {
+            if (lines[i].trimmed().isEmpty()) continue;
+            const int k = int(splitLine(lines[i], c).size());
+            if (k > 1) counts[k]++;
         }
+        int score = 0;
+        for (auto it = counts.cbegin(); it != counts.cend(); ++it) score = std::max(score, it.value());
         if (score > bestScore) {
             bestScore = score;
             sep = c;
@@ -110,20 +117,21 @@ Csv readCsv(const QString &path) {
     for (const QString &line : lines) {
         if (line.trimmed().isEmpty()) continue;
         const QStringList fields = splitLine(line, sep);
+        // a data row: at least two numbers and most fields numeric (text columns such as a time stamp or an
+        // overload flag are kept as NaN; only the columns used must be numbers)
         QVector<double> vals;
-        bool allNum = true;
+        int nums = 0, texts = 0;
         for (const QString &x : fields) {
             if (x.isEmpty()) {
                 vals << kNaN;
                 continue;
             }
             const Value v = number(x);
-            if (!v.isNum) {
-                allNum = false;
-                break;
-            }
-            vals << v.num;
+            if (v.isNum) ++nums;
+            else ++texts;
+            vals << (v.isNum ? v.num : kNaN);
         }
+        const bool allNum = nums >= 2 && nums >= texts;
         if (allNum && fields.size() >= 2) {
             if (csv.rows.isEmpty()) csv.header = lastText;
             csv.rows << vals;
@@ -138,6 +146,7 @@ Csv readCsv(const QString &path) {
 // "Freq (Hz)" -> name "freq", unit "Hz"; "-Im(Z)/Ohm" -> "-im(z)", "Ohm"
 void splitHeader(const QString &h, QString *name, QString *unit) {
     QString n = h.trimmed(), u;
+    n.replace(QChar(0x2212), QLatin1Char('-'));   // Unicode minus
     static const QRegularExpression bracket(QStringLiteral("^(.*?)\\s*[\\(\\[]([^\\)\\]]*)[\\)\\]]\\s*$"));
     const auto m = bracket.match(n);
     if (m.hasMatch() && !m.captured(1).endsWith(QStringLiteral("im")) && !m.captured(1).endsWith(QStringLiteral("re"))
@@ -149,7 +158,10 @@ void splitHeader(const QString &h, QString *name, QString *unit) {
         n = n.section('/', 0, -2);
     }
     *name = n.toLower().remove(' ').remove('<').remove('>').remove('_').remove('"');
-    *unit = u.trimmed();
+    u = u.trimmed();
+    const int vs = u.indexOf(QStringLiteral(" vs"), 0, Qt::CaseInsensitive);   // "mV vs. Ref." -> "mV"
+    if (vs > 0) u = u.left(vs).trimmed();
+    *unit = u;
 }
 
 // the factor to SI; unit case matters for m/M
@@ -160,8 +172,18 @@ double unitFactor(const QString &u) {
         {"V", 1},      {"mV", 1e-3},   {"Ohm", 1},    {"ohm", 1},     {"Ω", 1},     {"kOhm", 1e3}, {"kohm", 1e3},
         {"kΩ", 1e3},   {"MOhm", 1e6},  {"Mohm", 1e6}, {"MΩ", 1e6},    {"mOhm", 1e-3}, {"mΩ", 1e-3},
         {"Hz", 1},     {"kHz", 1e3},   {"MHz", 1e6},  {"mHz", 1e-3},  {"s", 1},     {"ms", 1e-3}, {"min", 60},
-        {"h", 3600},   {"Ohm.cm2", 1}, {"Ω·cm²", 1}};
-    return f.value(u, 1);
+        {"h", 3600},   {"KHz", 1e3},   {"Ohm", 1},    {"Ohms", 1},    {"ohms", 1},  {"sec", 1}, {"hr", 3600}};
+    return f.value(u, kNaN);   // unknown (or per area): NaN, refused by the loaders
+}
+
+// the factor for column k, or a LoadError naming the column
+double factorOf(const QStringList &units, const QStringList &header, int k, const QString &path) {
+    const QString u = units.value(k);
+    const double f = unitFactor(u);
+    if (std::isfinite(f)) return f;
+    if (u.contains(QStringLiteral("cm"))) throw LoadError(QStringLiteral("%1: column \"%2\" is per area (%3); LibreEchem needs Ω, A and V, "
+                                                                     "not normalised values").arg(path, header.value(k), u));
+    throw LoadError(QStringLiteral("%1: the unit \"%2\" of column \"%3\" is not understood").arg(path, u, header.value(k)));
 }
 
 int find(const QStringList &names, const QStringList &want) {
@@ -287,8 +309,8 @@ EisData loadImpedance(const QString &path) {
             throw LoadError(QStringLiteral("%1: no frequency, Z' and Z'' columns found (columns: %2)").arg(path, c.header.join(", ")));
         }
     }
-    const double ff = kf < units.size() ? unitFactor(units[kf]) : 1, fr = kr < units.size() ? unitFactor(units[kr]) : 1,
-                 fi = ki < units.size() ? unitFactor(units[ki]) : 1;
+    const double ff = factorOf(units, c.header, kf, path), fr = factorOf(units, c.header, kr, path),
+                 fi = factorOf(units, c.header, ki, path);
     int positive = 0;
     for (const QVector<double> &r : c.rows) {
         if (std::max({kf, kr, ki}) >= r.size()) continue;
@@ -298,7 +320,12 @@ EisData loadImpedance(const QString &path) {
         e.s.z << cplx(re, im);
         if (im > 0) ++positive;
     }
-    if (!negIm && positive > 0.8 * e.s.z.size()) {
+    // a mostly positive Z'' read as −Z'', unless the spectrum is nearly resistive (an inductive resistor stays as it is)
+    QVector<double> share;
+    for (const cplx &z : e.s.z) share << std::abs(z.imag()) / std::max(std::abs(z), 1e-300);
+    std::sort(share.begin(), share.end());
+    const bool reactive = !share.isEmpty() && share[share.size() / 2] > 0.05;
+    if (!negIm && reactive && positive > 0.8 * e.s.z.size()) {
         for (cplx &z : e.s.z) z = std::conj(z);
         e.meta.assumptions << QStringLiteral("The Z'' column is mostly positive, so it was read as −Z''. "
                                              "Name it −Z'' in the file to make this explicit.");
@@ -353,10 +380,12 @@ Curve loadCurve(const QString &path) {
     const int ki = find(names, {"i", "im", "current", "i/ma", "current(a)"});
     const int kc = find(names, {"cycle", "cyclenumber", "cycleno", "cycleindex"});
     if (kt < 0 || ki < 0) throw LoadError(QStringLiteral("%1: no time and current columns found (columns: %2)").arg(path, csv.header.join(", ")));
-    const double ft = unitFactor(units.value(kt)), fv = kv >= 0 ? unitFactor(units.value(kv)) : 1, fi = unitFactor(units.value(ki));
+    const double ft = factorOf(units, csv.header, kt, path), fv = kv >= 0 ? factorOf(units, csv.header, kv, path) : 1,
+                 fi = factorOf(units, csv.header, ki, path);
     if (units.value(ki).isEmpty()) c.meta.assumptions << QStringLiteral("The current column has no unit: read as A.");
     for (const QVector<double> &r : csv.rows) {
         if (std::max({kt, ki, kv}) >= r.size()) continue;
+        if (!std::isfinite(r[kt]) || !std::isfinite(r[ki])) continue;
         c.t << r[kt] * ft;
         c.v << (kv >= 0 ? r[kv] * fv : kNaN);
         c.i << r[ki] * fi;
