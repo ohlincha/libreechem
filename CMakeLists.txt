@@ -43,6 +43,9 @@ if(LIBREECHEM_GUI)
   qt_add_resources(libreechem appicon PREFIX "/" BASE resources FILES resources/icon.png)
   target_link_libraries(libreechem PRIVATE echem_core Qt6::Widgets)
   set_target_properties(libreechem PROPERTIES OUTPUT_NAME LibreEchem)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(libreechem PRIVATE -Wno-missing-field-initializers)   # View{...}, Series{...} leave the rest default
+  endif()
 endif()
 
 include(cmake/Install.cmake)

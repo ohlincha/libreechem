@@ -2,18 +2,26 @@
 
 #include "app/pages.h"
 #include "app/plot.h"
+#include "app/samples.h"
 
 #include <QApplication>
 #include <QClipboard>
 #include <QDateTime>
 #include <QFileDialog>
+#include <QDialog>
+#include <QDialogButtonBox>
 #include <QFileInfo>
+#include <QHeaderView>
+#include <QPageLayout>
+#include <QPainter>
+#include <QPdfWriter>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QListWidget>
 #include <QMenuBar>
 #include <QMessageBox>
 #include <QPushButton>
+#include <QRegularExpression>
 #include <QSaveFile>
 #include <QScrollArea>
 #include <QSettings>
@@ -21,6 +29,7 @@
 #include <QStackedWidget>
 #include <QStatusBar>
 #include <QTabWidget>
+#include <QTableWidget>
 #include <QTextBrowser>
 #include <QVBoxLayout>
 
@@ -94,21 +103,30 @@ MainWindow::MainWindow() {
     headline_->setTextFormat(Qt::RichText);
     headline_->setTextInteractionFlags(Qt::TextSelectableByMouse);
     top->addWidget(headline_, 1);
+    compare_ = new QPushButton(QStringLiteral("Add to comparison"), res);
+    compare_->setToolTip(QStringLiteral("Keep this result to compare samples (File → Samples…)"));
     copy_ = new QPushButton(QStringLiteral("Copy result"), res);
     save_ = new QPushButton(QStringLiteral("Save report…"), res);
     clear_ = new QPushButton(QStringLiteral("Clear"), res);
+    top->addWidget(compare_);
     top->addWidget(copy_);
     top->addWidget(save_);
     top->addWidget(clear_);
     rv->addLayout(top);
-    values_ = new QLabel(res);
-    values_->setWordWrap(true);
-    values_->setTextFormat(Qt::RichText);
-    values_->setTextInteractionFlags(Qt::TextSelectableByMouse);
-    rv->addWidget(values_);
+    auto *row = new QHBoxLayout;
+    results_ = new QTableWidget(0, 2, res);
+    results_->setHorizontalHeaderLabels({QStringLiteral("Quantity"), QStringLiteral("Value")});
+    results_->verticalHeader()->hide();
+    results_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
+    results_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
+    results_->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    results_->setSelectionMode(QAbstractItemView::ContiguousSelection);
+    results_->setFocusPolicy(Qt::NoFocus);
+    row->addWidget(results_, 1);
     findings_ = new QTextBrowser(res);
     findings_->setOpenExternalLinks(false);
-    rv->addWidget(findings_, 1);
+    row->addWidget(findings_, 1);
+    rv->addLayout(row, 1);
     cv->addWidget(res, 2);
 
     auto *split = new QSplitter(this);
@@ -118,6 +136,7 @@ MainWindow::MainWindow() {
     split->setChildrenCollapsible(false);
     setCentralWidget(split);
 
+    connect(compare_, &QPushButton::clicked, this, &MainWindow::addToComparison);
     connect(copy_, &QPushButton::clicked, this, &MainWindow::copyResult);
     connect(save_, &QPushButton::clicked, this, &MainWindow::saveReport);
     connect(clear_, &QPushButton::clicked, this, [this] { page()->clearData(); });
@@ -128,6 +147,7 @@ MainWindow::MainWindow() {
     auto *file = menuBar()->addMenu(QStringLiteral("&File"));
     QAction *rep = file->addAction(QStringLiteral("Save report…"), this, &MainWindow::saveReport);
     rep->setShortcut(QKeySequence::Save);
+    file->addAction(QStringLiteral("Samples…"), this, &MainWindow::samplesDialog);
     file->addSeparator();
     file->addAction(QStringLiteral("Quit"), QKeySequence::Quit, qApp, &QApplication::quit);
     auto *help = menuBar()->addMenu(QStringLiteral("&Help"));
@@ -161,20 +181,42 @@ void MainWindow::openFiles(int method, const QStringList &files) {
 void MainWindow::refresh() {
     Page *p = page();
     if (!p) return;
-    // plots: reuse the widgets, one tab per view
-    const QVector<View> views = p->views();
+    // plots and tables: reuse the widgets, one tab per view
+    const QVector<View> views = allViews();
     const int current = tabs_->currentIndex();
-    while (plots_.size() < views.size()) plots_ << new Plot(tabs_);
     tabs_->blockSignals(true);
     while (tabs_->count() > 0) tabs_->removeTab(0);
-    for (int k = 0; k < views.size(); ++k) {
-        Plot *pl = plots_[k];
-        const View &v = views[k];
+    int np = 0, nt = 0;
+    for (const View &v : views) {
+        if (!v.tableHeaders.isEmpty()) {
+            if (nt == tables_.size()) {
+                auto *t = new QTableWidget(tabs_);
+                t->verticalHeader()->hide();
+                t->setEditTriggers(QAbstractItemView::NoEditTriggers);
+                t->setSelectionMode(QAbstractItemView::ContiguousSelection);
+                tables_ << t;
+            }
+            QTableWidget *t = tables_[nt++];
+            t->clear();
+            t->setColumnCount(int(v.tableHeaders.size()));
+            t->setHorizontalHeaderLabels(v.tableHeaders);
+            t->setRowCount(int(v.tableRows.size()));
+            for (int i = 0; i < v.tableRows.size(); ++i)
+                for (int j = 0; j < v.tableRows[i].size() && j < v.tableHeaders.size(); ++j)
+                    t->setItem(i, j, new QTableWidgetItem(v.tableRows[i][j]));
+            t->resizeColumnsToContents();
+            t->horizontalHeader()->setStretchLastSection(true);
+            tabs_->addTab(t, v.title);
+            continue;
+        }
+        if (np == plots_.size()) plots_ << new Plot(tabs_);
+        Plot *pl = plots_[np++];
         pl->setSeries(v.series);
         pl->setLabels(v.xLabel, v.yLabel);
         pl->setLog(v.logX, v.logY);
         pl->setEqualScale(v.equal);
         pl->setXMax(v.xMax);
+        pl->setXCategories(v.xCategories);
         pl->setPlaceholder(v.placeholder);
         tabs_->addTab(pl, v.title);
     }
@@ -183,22 +225,28 @@ void MainWindow::refresh() {
 
     const Result r = p->result();
     const bool has = p->hasData();
+    results_->setRowCount(0);
     if (!has) {
         headline_->setText(QString());
-        values_->setText(QString());
     } else if (r.values.isEmpty()) {
         headline_->setText(QStringLiteral("Incomplete"));
-        values_->setText(QString());
     } else if (!r.reportable()) {
-        headline_->setText(QStringLiteral("<span style='color:#be1e1e'>Not reportable</span>"));
-        values_->setText(QStringLiteral("See the reasons below."));
+        headline_->setText(QStringLiteral("<span style='color:#be1e1e'>Not reportable</span> "
+                                          "<span style='font-weight:normal;font-size:small'>— the reasons are listed</span>"));
     } else {
         const Quantity &q = r.values.first();
-        headline_->setText(esc(QStringLiteral("%1 = %2").arg(q.name, formatQuantity(q))));
-        QStringList rest;
-        for (int k = 1; k < r.values.size(); ++k) rest << esc(QStringLiteral("%1 = %2").arg(r.values[k].name, formatQuantity(r.values[k])));
-        values_->setText(rest.join(QStringLiteral(" &nbsp;·&nbsp; ")));
+        const QString who = p->sample().isEmpty() ? QString() : QStringLiteral(" <span style='font-weight:normal'>(%1)</span>").arg(esc(p->sample()));
+        headline_->setText(esc(QStringLiteral("%1 = %2").arg(q.name, formatQuantity(q))) + who);
+        results_->setRowCount(int(r.values.size()));
+        for (int k = 0; k < r.values.size(); ++k) {
+            results_->setItem(k, 0, new QTableWidgetItem(r.values[k].name));
+            auto *it = new QTableWidgetItem(formatQuantity(r.values[k]));
+            it->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
+            results_->setItem(k, 1, it);
+        }
+        results_->resizeColumnToContents(1);
     }
+    results_->setVisible(has && r.reportable());
     QString html;
     for (Finding::Level l : {Finding::Stop, Finding::Warning, Finding::Note})
         for (const Finding &f : r.findings) {
@@ -211,6 +259,8 @@ void MainWindow::refresh() {
     if (html.isEmpty() && !has) html = QStringLiteral("<p style='color:gray'>Follow the steps on the left.</p>");
     findings_->setHtml(html);
     copy_->setEnabled(has && r.reportable());
+    compare_->setVisible(p->comparable());
+    compare_->setEnabled(has && r.reportable());
     save_->setEnabled(has);
     clear_->setEnabled(has);
     statusBar()->showMessage(has ? p->title() : QStringLiteral("%1: no data").arg(p->title()));
@@ -221,8 +271,9 @@ QString MainWindow::report() const {
     const Result r = p->result();
     QStringList l;
     l << QStringLiteral("LibreEchem %1 — %2").arg(QApplication::applicationVersion(), p->title())
-      << QStringLiteral("Date: %1").arg(QDateTime::currentDateTime().toString(QStringLiteral("yyyy-MM-dd HH:mm"))) << QString()
-      << QStringLiteral("Inputs");
+      << QStringLiteral("Date: %1").arg(QDateTime::currentDateTime().toString(QStringLiteral("yyyy-MM-dd HH:mm")));
+    if (p->analysis() && !p->sample().isEmpty()) l << QStringLiteral("Sample: %1").arg(p->sample());
+    l << QString() << QStringLiteral("Inputs");
     for (const QString &s : p->inputs()) l << QStringLiteral("  ") + s;
     l << QString();
     if (r.reportable()) {
@@ -244,14 +295,258 @@ QString MainWindow::report() const {
 void MainWindow::saveReport() {
     if (!page()->hasData()) return;
     QSettings s;
+    QString name = page()->sample();
+    name.replace(QRegularExpression(QStringLiteral("[^\\w\\-. ]")), QStringLiteral("_"));
+    if (name.isEmpty()) name = QStringLiteral("report");
+    QString filter;
     const QString p = QFileDialog::getSaveFileName(this, QStringLiteral("Save report"),
-                                                   s.value("reportDir").toString() + QStringLiteral("/report.txt"),
-                                                   QStringLiteral("Text (*.txt)"));
+                                                   s.value("reportDir").toString() + QLatin1Char('/') + name + QStringLiteral(".pdf"),
+                                                   QStringLiteral("PDF with the plots (*.pdf);;Text (*.txt)"), &filter);
     if (p.isEmpty()) return;
     s.setValue("reportDir", QFileInfo(p).absolutePath());
-    QSaveFile f(p);
-    if (!f.open(QIODevice::WriteOnly) || f.write(report().toUtf8()) < 0 || !f.commit())
-        QMessageBox::warning(this, QStringLiteral("Save report"), QStringLiteral("Could not write %1.").arg(p));
+    QString target = p;
+    const bool txt = p.endsWith(QLatin1String(".txt"), Qt::CaseInsensitive) || filter.startsWith(QLatin1String("Text"));
+    if (!txt && !p.endsWith(QLatin1String(".pdf"), Qt::CaseInsensitive)) target += QStringLiteral(".pdf");
+    if (txt && !p.endsWith(QLatin1String(".txt"), Qt::CaseInsensitive)) target += QStringLiteral(".txt");
+    const bool ok = saveReportTo(target);
+    if (!ok) QMessageBox::warning(this, QStringLiteral("Save report"), QStringLiteral("Could not write %1.").arg(p));
+    else statusBar()->showMessage(QStringLiteral("Report saved: %1").arg(p), 5000);
+}
+
+QVector<View> MainWindow::allViews() const {
+    const Page *p = page();
+    QVector<View> v = p->views();
+    if (!p->comparable()) return v;
+    const QVector<SavedResult> saved = SampleStore::instance().forMethod(p->title());
+    if (saved.isEmpty()) return v;
+    const SavedResult &f = saved.first();
+    View c{QStringLiteral("Samples (%1)").arg(saved.size()), {}, QString(),
+           f.unit.isEmpty() ? f.quantity : QStringLiteral("%1 (%2)").arg(f.quantity, f.unit), false, false, false, {}};
+    Plot::Series pts{{}, QColor(31, 102, 180), false, true, QStringLiteral("Saved (± standard uncertainty)"), {}, {}};
+    pts.size = 5;
+    for (int k = 0; k < saved.size(); ++k) {
+        pts.pts << QPointF(k, saved[k].value);
+        pts.yErr << saved[k].error;
+        c.xCategories << saved[k].sample;
+    }
+    c.series << pts;
+    bool positive = true;
+    for (const SavedResult &x : saved) positive &= x.value > 0;
+    if (positive) c.series << Plot::Series{{QPointF(0, 0)}, QColor(), false, false, QString(), {}, {}};   // from 0
+    // this measurement, if it is not saved yet
+    const Result r = p->result();
+    bool in = false;
+    for (const SavedResult &x : saved) in |= x.sample == p->sample();
+    if (p->hasData() && r.reportable() && !in && r.values.first().name == f.quantity) {
+        Plot::Series now{{QPointF(saved.size(), r.values.first().value)}, QColor(220, 110, 20), false, true,
+                         QStringLiteral("This measurement (not added)"), {}, {}};
+        now.ring = true;
+        now.size = 6;
+        now.yErr = {r.values.first().error};
+        c.series << now;
+        c.xCategories << (p->sample().isEmpty() ? QStringLiteral("this") : p->sample());
+    }
+    v << c;
+    return v;
+}
+
+bool MainWindow::saveReportTo(const QString &path) {
+    if (path.endsWith(QLatin1String(".txt"), Qt::CaseInsensitive)) {
+        QSaveFile f(path);
+        return f.open(QIODevice::WriteOnly) && f.write(report().toUtf8()) >= 0 && f.commit();
+    }
+    return writePdf(path);
+}
+
+void MainWindow::showTab(int i) { tabs_->setCurrentIndex(i); }
+
+void MainWindow::addToComparison() {
+    Page *p = page();
+    const Result r = p->result();
+    if (!r.reportable()) return;
+    SavedResult s;
+    s.method = p->title();
+    s.sample = p->sample().isEmpty() ? QStringLiteral("Sample %1").arg(SampleStore::instance().forMethod(s.method).size() + 1) : p->sample();
+    s.quantity = r.values.first().name;
+    s.unit = r.values.first().unit;
+    s.value = r.values.first().value;
+    s.error = r.values.first().error;
+    s.date = QDateTime::currentDateTime().toString(QStringLiteral("yyyy-MM-dd HH:mm"));
+    s.files = p->inputs();
+    SampleStore::instance().add(s);
+    statusBar()->showMessage(QStringLiteral("Added to the comparison: %1").arg(s.sample), 4000);
+    refresh();
+    for (int k = 0; k < tabs_->count(); ++k)
+        if (tabs_->tabText(k).startsWith(QLatin1String("Samples"))) tabs_->setCurrentIndex(k);
+}
+
+void MainWindow::samplesDialog() {
+    QDialog d(this);
+    d.setWindowTitle(QStringLiteral("Samples"));
+    d.resize(820, 420);
+    auto *v = new QVBoxLayout(&d);
+    auto *t = new QTableWidget(&d);
+    t->setColumnCount(5);
+    t->setHorizontalHeaderLabels({QStringLiteral("Method"), QStringLiteral("Sample"), QStringLiteral("Quantity"),
+                                  QStringLiteral("Value"), QStringLiteral("Date")});
+    t->verticalHeader()->hide();
+    t->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    t->setSelectionBehavior(QAbstractItemView::SelectRows);
+    auto fill = [t] {
+        const auto &all = SampleStore::instance().all();
+        t->setRowCount(int(all.size()));
+        for (int k = 0; k < all.size(); ++k) {
+            const SavedResult &r = all[k];
+            const QStringList c{r.method, r.sample, r.quantity, formatQuantity(Quantity{r.quantity, r.unit, r.value, r.error}), r.date};
+            for (int j = 0; j < c.size(); ++j) {
+                auto *it = new QTableWidgetItem(c[j]);
+                it->setToolTip(r.files.join(QLatin1Char('\n')));
+                t->setItem(k, j, it);
+            }
+        }
+        t->resizeColumnsToContents();
+        t->horizontalHeader()->setStretchLastSection(true);
+    };
+    fill();
+    v->addWidget(t, 1);
+    auto *bb = new QDialogButtonBox(QDialogButtonBox::Close, &d);
+    QPushButton *rm = bb->addButton(QStringLiteral("Remove"), QDialogButtonBox::ActionRole);
+    QPushButton *ex = bb->addButton(QStringLiteral("Export CSV…"), QDialogButtonBox::ActionRole);
+    rm->setEnabled(false);
+    connect(t, &QTableWidget::itemSelectionChanged, &d, [t, rm] { rm->setEnabled(!t->selectedItems().isEmpty()); });
+    connect(rm, &QPushButton::clicked, &d, [t, fill] {
+        QList<int> rows;
+        for (const QModelIndex &i : t->selectionModel()->selectedRows()) rows << i.row();
+        std::sort(rows.begin(), rows.end(), std::greater<int>());
+        for (int r : rows) SampleStore::instance().remove(r);
+        fill();
+    });
+    connect(ex, &QPushButton::clicked, &d, [&d] {
+        QSettings s;
+        const QString p = QFileDialog::getSaveFileName(&d, QStringLiteral("Export CSV"), s.value("reportDir").toString() + QStringLiteral("/samples.csv"),
+                                                       QStringLiteral("CSV (*.csv)"));
+        if (p.isEmpty()) return;
+        if (!SampleStore::instance().exportCsv(p)) QMessageBox::warning(&d, QStringLiteral("Export CSV"), QStringLiteral("Could not write %1.").arg(p));
+    });
+    connect(bb, &QDialogButtonBox::rejected, &d, &QDialog::reject);
+    v->addWidget(bb);
+    d.exec();
+    refresh();
+}
+
+bool MainWindow::writePdf(const QString &path) const {
+    const Page *p = page();
+    const Result r = p->result();
+    QPdfWriter w(path);
+    w.setPageSize(QPageSize(QPageSize::A4));
+    w.setPageMargins(QMarginsF(16, 14, 16, 14), QPageLayout::Millimeter);
+    w.setResolution(300);
+    w.setTitle(QStringLiteral("%1 — %2").arg(p->title(), p->sample()));
+    w.setCreator(QStringLiteral("LibreEchem %1").arg(QApplication::applicationVersion()));
+    QPainter g;
+    if (!g.begin(&w)) return false;
+    const double W = w.width(), H = w.height(), pt = w.resolution() / 72.0;
+    double y = 0;
+    auto font = [&](double size, bool bold = false) {
+        QFont f(QStringLiteral("Sans Serif"));
+        f.setPointSizeF(size);
+        f.setBold(bold);
+        g.setFont(f);
+    };
+    auto need = [&](double h) {
+        if (y + h > H) {
+            w.newPage();
+            y = 0;
+        }
+    };
+    auto text = [&](const QString &s, double size, bool bold = false, const QColor &c = Qt::black, double indent = 0) {
+        font(size, bold);
+        g.setPen(c);
+        const QRectF br = g.boundingRect(QRectF(indent, 0, W - indent, 1e6), Qt::TextWordWrap, s);
+        need(br.height());
+        g.drawText(QRectF(indent, y, W - indent, br.height()), Qt::TextWordWrap, s);
+        y += br.height() + 2 * pt;
+    };
+    text(QStringLiteral("%1%2").arg(p->title(), p->sample().isEmpty() || !p->analysis() ? QString() : QStringLiteral(": ") + p->sample()), 16, true);
+    text(QStringLiteral("LibreEchem %1 · %2").arg(QApplication::applicationVersion(),
+                                                   QDateTime::currentDateTime().toString(QStringLiteral("yyyy-MM-dd HH:mm"))),
+         9, false, Qt::darkGray);
+    y += 6 * pt;
+    if (r.reportable()) {
+        const Quantity &q = r.values.first();
+        text(QStringLiteral("%1 = %2").arg(q.name, formatQuantity(q)), 14, true);
+        font(10);
+        const double rowH = g.fontMetrics().height() * 1.3;
+        for (int k = 1; k < r.values.size(); ++k) {
+            need(rowH);
+            g.setPen(Qt::black);
+            g.drawText(QRectF(0, y, W * 0.55, rowH), Qt::AlignVCenter, r.values[k].name);
+            g.drawText(QRectF(W * 0.55, y, W * 0.45, rowH), Qt::AlignVCenter, formatQuantity(r.values[k]));
+            y += rowH;
+        }
+        text(QStringLiteral("± = standard uncertainty (k = 1)."), 8, false, Qt::darkGray);
+    } else {
+        text(QStringLiteral("NOT REPORTABLE: see the findings."), 14, true, QColor(190, 30, 30));
+    }
+    y += 6 * pt;
+    // plots, two per page width at A4: one per row, 16:9
+    QPalette light;
+    light.setColor(QPalette::Base, Qt::white);
+    light.setColor(QPalette::Text, Qt::black);
+    for (const View &v : allViews()) {
+        bool any = false;
+        for (const auto &s : v.series) any |= !s.pts.isEmpty();
+        if (!v.tableHeaders.isEmpty()) {
+            if (v.tableRows.isEmpty()) continue;
+            font(9);
+            const double rowH = g.fontMetrics().height() * 1.3, cw = W / v.tableHeaders.size();
+            need(rowH * std::min<qsizetype>(v.tableRows.size() + 1, 4) + 30 * pt);   // title and header with rows
+            text(v.title, 11, true);
+            auto row = [&](const QStringList &c, bool bold) {
+                need(rowH);
+                font(9, bold);
+                g.setPen(Qt::black);
+                for (int j = 0; j < c.size(); ++j)
+                    g.drawText(QRectF(j * cw, y, cw - 4 * pt, rowH), Qt::AlignVCenter,
+                               g.fontMetrics().elidedText(c[j], Qt::ElideMiddle, int(cw - 4 * pt)));
+                y += rowH;
+            };
+            row(v.tableHeaders, true);
+            for (const QStringList &c : v.tableRows) row(c, false);
+            y += 6 * pt;
+            continue;
+        }
+        if (!any) continue;
+        Plot pl;
+        pl.setPalette(light);
+        pl.setSeries(v.series);
+        pl.setLabels(v.xLabel, v.yLabel);
+        pl.setLog(v.logX, v.logY);
+        pl.setEqualScale(v.equal);
+        pl.setXMax(v.xMax);
+        pl.setXCategories(v.xCategories);
+        pl.resize(720, 370);
+        const double h = W * 370.0 / 720.0;
+        need(h + 30 * pt);
+        text(v.title, 11, true);
+        g.save();
+        g.translate(0, y);
+        g.scale(W / 720.0, W / 720.0);
+        pl.render(&g, QPoint(), QRegion(), QWidget::DrawChildren);
+        g.restore();
+        y += h + 8 * pt;
+    }
+    text(QStringLiteral("Findings"), 11, true);
+    for (Finding::Level lv : {Finding::Stop, Finding::Warning, Finding::Note})
+        for (const Finding &f : r.findings) {
+            if (f.level != lv) continue;
+            text(QStringLiteral("%1: %2").arg(levelName(lv), f.text), 9, false, lv == Finding::Note ? Qt::black : levelColor(lv));
+            if (!f.advice.isEmpty()) text(QStringLiteral("→ %1").arg(f.advice), 9, false, Qt::darkGray, 12 * pt);
+        }
+    y += 6 * pt;
+    text(QStringLiteral("Inputs"), 11, true);
+    for (const QString &s : p->inputs()) text(s, 9);
+    return g.end();
 }
 
 void MainWindow::copyResult() {
@@ -271,7 +566,11 @@ void MainWindow::instructions() {
             "can also be dropped on its button) and enter the numbers.<br>3. The result and its checks update at once.</p>"
             "<p><b>Not reportable</b> means a check failed: the reasons and what to do are listed. Warnings do not block the "
             "result but belong in the lab book. Points ringed in red in the plots fail a check.</p>"
-            "<p>Save report… writes the inputs, the result and every finding to a text file.</p>"));
+            "<p>± is the standard uncertainty: the scatter of the data together with the uncertainties you enter (thickness, "
+            "conductivity); the findings say which part dominates.</p>"
+            "<p><b>Add to comparison</b> keeps the result under the sample's name; the Samples tab plots all samples of that "
+            "method side by side, and File → Samples… lists, removes and exports them (CSV).</p>"
+            "<p>Save report… writes a PDF with the result, the plots, the findings and the inputs (or a text file).</p>"));
 }
 
 void MainWindow::methods() {

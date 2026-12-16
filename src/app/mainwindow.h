@@ -11,6 +11,8 @@ class QListWidget;
 class QPushButton;
 class QStackedWidget;
 class QTabWidget;
+class QTableWidget;
+struct View;
 class QTextBrowser;
 
 class MainWindow : public QMainWindow {
@@ -18,13 +20,19 @@ class MainWindow : public QMainWindow {
 public:
     MainWindow();
     void openFiles(int method, const QStringList &files);   // command line: files into the method's inputs
+    bool saveReportTo(const QString &path);                 // pdf or txt by the extension
+    void showTab(int i);
 
 private:
     void showPage(int i);
     void refresh();
     Page *page() const;
     QString report() const;
+    bool writePdf(const QString &path) const;
+    QVector<View> allViews() const;   // the page's views and, for analyses, the comparison of samples
     void saveReport();
+    void addToComparison();
+    void samplesDialog();
     void copyResult();
     void instructions();
     void methods();
@@ -36,7 +44,9 @@ private:
     QVector<int> rowToPage_;
     QTabWidget *tabs_;
     QVector<Plot *> plots_;
-    QLabel *headline_, *values_;
+    QVector<QTableWidget *> tables_;
+    QLabel *headline_;
+    QTableWidget *results_;
     QTextBrowser *findings_;
-    QPushButton *copy_, *save_, *clear_;
+    QPushButton *compare_, *copy_, *save_, *clear_;
 };

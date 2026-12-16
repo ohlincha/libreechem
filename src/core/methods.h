@@ -50,8 +50,18 @@ struct MacMullinInput {
     double layerThicknessCm = kNaN, areaCm2 = kNaN;
     double sigma0 = kNaN;            // electrolyte conductivity, S/cm
     double sigma0TempC = kNaN, measuredTempC = kNaN;
+    double thicknessErrCm = 0;       // standard uncertainty of one layer's thickness (0: not given)
+    double sigma0ErrRel = 0;         // relative standard uncertainty of the electrolyte conductivity
+    double porosity = kNaN;          // 0..1, optional: tortuosity factor = N_M * porosity
 };
-Result macMullin(const MacMullinInput &in);
+struct MacMullinDetail {
+    QVector<int> layers;
+    QVector<double> r;               // ohm, per measurement (high-frequency intercept)
+    QVector<double> lineR;           // ohm, the straight line's value at that stack (NaN: one stack size)
+    double slope = kNaN, intercept = kNaN, interceptErr = 0, r2 = kNaN;
+    double relThickness = 0, relSigma0 = 0, relFit = 0;   // contributions to the relative uncertainty
+};
+Result macMullin(const MacMullinInput &in, MacMullinDetail *detail = nullptr);
 
 // ---- Bruce-Vincent transference number (Evans, Vincent, Bruce, Polymer 28, 2324, 1987)
 struct BruceVincentInput {

@@ -1,6 +1,7 @@
 // LibreEchem: the window.
 //   LibreEchem [--method N] [FILE...]       files into the method's inputs (in its order)
-//   LIBREECHEM_SHOT=out.png,SECONDS         save a screenshot and quit
+//   LIBREECHEM_SHOT=out.png,SECONDS[,TAB]   save a screenshot (of plot tab TAB) and quit
+//   LIBREECHEM_REPORT=out.pdf               also write the report (pdf or txt) before quitting
 #include "app/mainwindow.h"
 
 #include <QApplication>
@@ -28,7 +29,11 @@ int main(int argc, char **argv) {
     if (!shot.isEmpty()) {
         const QString path = shot.section(',', 0, 0);
         const double secs = shot.section(',', 1, 1).isEmpty() ? 2 : shot.section(',', 1, 1).toDouble();
+        const int tab = shot.section(',', 2, 2).isEmpty() ? -1 : shot.section(',', 2, 2).toInt();
+        if (tab >= 0) QTimer::singleShot(int(secs * 500), &w, [&w, tab] { w.showTab(tab); });
         QTimer::singleShot(int(secs * 1000), &w, [&w, path] {
+            const QString rep = qEnvironmentVariable("LIBREECHEM_REPORT");
+            if (!rep.isEmpty()) w.saveReportTo(rep);
             w.grab().save(path);
             QApplication::quit();
         });

@@ -11,6 +11,7 @@ class QComboBox;
 class QDoubleSpinBox;
 class QFormLayout;
 class QLabel;
+class QLineEdit;
 class QPushButton;
 class QTableWidget;
 
@@ -21,6 +22,9 @@ struct View {
     bool logX = false, logY = false, equal = false;
     QString placeholder;
     double xMax = 0;   // > 0: zoom the x axis to 0..xMax
+    QStringList xCategories;            // x = 0, 1, 2 ... labelled
+    QStringList tableHeaders;           // not empty: this view is a table, not a plot
+    QVector<QStringList> tableRows;
 };
 
 // One file input: a button that opens a file and shows its name; also accepts a dropped file.
@@ -58,6 +62,9 @@ public:
     virtual QVector<FileSlot *> slots_() const = 0;
     virtual void openFiles(const QStringList &files);   // into the inputs, in order
     echem::Result result() const { return result_; }
+    QString sample() const;              // the sample's name (typed, else the first file's name)
+    virtual bool analysis() const { return true; }   // false: a calibration (no sample)
+    virtual bool comparable() const { return analysis(); }   // its main result can be compared across samples
     QString loadError() const { return error_; }
 public slots:
     void recompute();
@@ -70,9 +77,12 @@ protected:
     QFormLayout *form_;
     void step(const QString &label, QWidget *field);
     void note(const QString &text);   // a line of small text under the steps
+    void sampleStep();                // step: the sample's name (for the report and the comparison)
+    virtual QString firstFile() const;
     QDoubleSpinBox *number(const QString &key, double def, double lo, double hi, int decimals, const QString &suffix,
                            const QString &special = QString());
     echem::Result result_;
+    QLineEdit *sample_ = nullptr;
     QString error_;
     int steps_ = 0;
 };
@@ -84,3 +94,4 @@ View curveView(const echem::Curve &c, const QString &title = QString());
 
 QVector<Page *> makePages(QWidget *parent);
 QString formatQuantity(const echem::Quantity &q);
+QString formatValue(const echem::Quantity &q);   // without the unit

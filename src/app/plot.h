@@ -17,6 +17,10 @@ public:
         QString label;
         QVector<bool> flagged;   // per point: ringed in red
         QVector<bool> faded;     // per point: drawn faint (outside the range used)
+        QVector<double> yErr;    // per point: error bar (± this), 0 or missing: none
+        QStringList text;        // per point: a short label next to it
+        double size = 0;         // marker radius (0: automatic)
+        bool ring = false;       // markers as open rings (a point read off another series)
     };
     explicit Plot(QWidget *parent = nullptr);
     void setSeries(const QVector<Series> &s);
@@ -25,6 +29,7 @@ public:
     void setEqualScale(bool on);   // same units per pixel on both axes (Nyquist)
     void setXMax(double x);        // > 0: the x axis ends there (zoom on the high-frequency part)
     void setPlaceholder(const QString &t);
+    void setXCategories(const QStringList &c);   // x = 0, 1, 2 ... labelled with these (samples, layer counts)
     void clear();
     QSize sizeHint() const override { return {700, 420}; }
     QSize minimumSizeHint() const override { return {300, 200}; }
@@ -43,6 +48,7 @@ private:
     double px(double x) const;
     double py(double y) const;
     QVector<Series> m_s;
+    QStringList m_cat;
     QString m_xl, m_yl, m_placeholder;
     bool m_logX = false, m_logY = false, m_equal = false;
     double m_xMax = 0;

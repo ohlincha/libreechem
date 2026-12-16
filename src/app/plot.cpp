@@ -38,6 +38,10 @@ void Plot::setPlaceholder(const QString &t) {
     m_placeholder = t;
     update();
 }
+void Plot::setXCategories(const QStringList &c) {
+    m_cat = c;
+    update();
+}
 void Plot::clear() {
     m_s.clear();
     update();
@@ -59,6 +63,13 @@ void Plot::bounds() {
             c = std::min(c, ty(p.y()));
             d = std::max(d, ty(p.y()));
         }
+    for (const Series &s : m_s)
+        for (int i = 0; i < s.pts.size() && i < s.yErr.size(); ++i) {
+            const QPointF p = s.pts[i];
+            if (!usable(p) || !(s.yErr[i] > 0) || m_logY) continue;
+            c = std::min(c, p.y() - s.yErr[i]);
+            d = std::max(d, p.y() + s.yErr[i]);
+        }
     if (!std::isfinite(a)) a = 0, b = 1, c = 0, d = 1;
     if (m_xMax > 0) b = tx(m_xMax);
     if (b - a < 1e-12) a -= 0.5, b += 0.5;
@@ -75,6 +86,10 @@ void Plot::bounds() {
             b = a + s * r.width();
             d = c + s * r.height();
         }
+    } else if (!m_cat.isEmpty()) {
+        a = -0.5, b = m_cat.size() - 0.5;
+        const double py = (d - c) * 0.08;
+        c -= py, d += py;
     } else {
         const double px = (b - a) * 0.04, py = (d - c) * 0.06;
         a -= m_logX ? 0 : px, b += m_logX ? 0 : px;
@@ -137,6 +152,8 @@ void Plot::paintEvent(QPaintEvent *) {
                     const double v = std::log10(m * std::pow(10.0, e));
                     if (v >= lo - 1e-9 && v <= hi + 1e-9) t << qMakePair(v, m == 1);
                 }
+        } else if (horizontal && !m_cat.isEmpty()) {
+            for (int k = 0; k < m_cat.size(); ++k) t << qMakePair(double(k), true);
         } else {
             for (double v : linTicks(lo, hi, horizontal ? 8 : 5)) t << qMakePair(v, true);
         }
@@ -147,7 +164,13 @@ void Plot::paintEvent(QPaintEvent *) {
             else p.drawLine(QPointF(r.left(), pos), QPointF(r.right(), pos));
             if (!lab) continue;
             p.setPen(muted);
-            const QString s = log ? fmt(std::pow(10.0, v)) : fmt(v);
+            QString s = log ? fmt(std::pow(10.0, v)) : fmt(v);
+            if (horizontal && !m_cat.isEmpty()) {
+                const double w = r.width() / m_cat.size();
+                s = p.fontMetrics().elidedText(m_cat.value(int(std::lround(v))), Qt::ElideRight, int(w) - 4);
+                p.drawText(QRectF(pos - w / 2, r.bottom() + 4, w, 18), Qt::AlignHCenter | Qt::AlignTop, s);
+                continue;
+            }
             if (horizontal) p.drawText(QRectF(pos - 45, r.bottom() + 4, 90, 18), Qt::AlignHCenter | Qt::AlignTop, s);
             else p.drawText(QRectF(0, pos - 9, r.left() - 8, 18), Qt::AlignRight | Qt::AlignVCenter, s);
         }
@@ -190,12 +213,33 @@ void Plot::paintEvent(QPaintEvent *) {
             p.setBrush(Qt::NoBrush);
             p.drawPath(path);
         }
+        for (int i = 0; i < s.pts.size() && i < s.yErr.size(); ++i) {
+            const QPointF q = s.pts[i];
+            if (!usable(q) || !(s.yErr[i] > 0)) continue;
+            const double x = px(q.x()), y0 = py(q.y() - s.yErr[i]), y1 = py(q.y() + s.yErr[i]);
+            p.setPen(QPen(s.color, 1.4));
+            p.drawLine(QPointF(x, y0), QPointF(x, y1));
+            p.drawLine(QPointF(x - 5, y0), QPointF(x + 5, y0));
+            p.drawLine(QPointF(x - 5, y1), QPointF(x + 5, y1));
+        }
+        for (int i = 0; i < s.pts.size() && i < s.text.size(); ++i) {
+            const QPointF q = s.pts[i];
+            if (!usable(q) || s.text[i].isEmpty()) continue;
+            p.setPen(fg);
+            p.drawText(QPointF(px(q.x()) + 10, py(q.y()) + 18), s.text[i]);
+        }
         if (!s.markers) continue;
-        const double rad = s.pts.size() > 400 ? 1.6 : 3.2;
+        const double rad = s.size > 0 ? s.size : s.pts.size() > 400 ? 1.6 : 3.2;
         for (int i = 0; i < s.pts.size(); ++i) {
             const QPointF q = s.pts[i];
             if (!usable(q)) continue;
             const QPointF z(px(q.x()), py(q.y()));
+            if (s.ring) {
+                p.setPen(QPen(s.color, 2));
+                p.setBrush(Qt::NoBrush);
+                p.drawEllipse(z, rad, rad);
+                continue;
+            }
             const bool faded = i < s.faded.size() && s.faded[i];
             QColor c = s.color;
             if (faded) c.setAlphaF(0.3);
@@ -210,13 +254,26 @@ void Plot::paintEvent(QPaintEvent *) {
         }
     }
     p.setClipping(false);
-    // legend, top left
+    // legend, top left, on a box so data under it don't mix with it
+    int lw = 0;
+    for (const Series &s : m_s)
+        if (!s.label.isEmpty()) lw += p.fontMetrics().horizontalAdvance(s.label) + 46;
+    if (lw > 0) {
+        QColor box = bg;
+        box.setAlphaF(0.88);
+        p.setPen(Qt::NoPen);
+        p.setBrush(box);
+        p.drawRoundedRect(QRectF(r.left() + 4, r.top() + 3, lw - 10, 22), 3, 3);
+    }
     int lx = int(r.left()) + 10;
     for (const Series &s : m_s) {
         if (s.label.isEmpty()) continue;
         p.setPen(QPen(s.color, 2));
         if (s.line) p.drawLine(lx, int(r.top()) + 14, lx + 18, int(r.top()) + 14);
-        else {
+        else if (s.ring) {
+            p.setBrush(Qt::NoBrush);
+            p.drawEllipse(QPointF(lx + 9, r.top() + 14), 4.5, 4.5);
+        } else {
             p.setBrush(s.color);
             p.drawEllipse(QPointF(lx + 9, r.top() + 14), 3.2, 3.2);
         }
@@ -233,7 +290,8 @@ void Plot::paintEvent(QPaintEvent *) {
             for (const QPointF &q : s.pts) {
                 if (!usable(q)) continue;
                 const double d = std::hypot(px(q.x()) - m_mouse.x(), py(q.y()) - m_mouse.y());
-                if (d < best) best = d, read = QStringLiteral("%1, %2").arg(fmt(q.x()), fmt(q.y()));
+                if (d < best)
+                    best = d, read = QStringLiteral("%1, %2").arg(m_cat.isEmpty() ? fmt(q.x()) : m_cat.value(int(std::lround(q.x()))), fmt(q.y()));
             }
         }
         if (!read.isEmpty()) {

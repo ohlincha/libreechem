@@ -11,6 +11,7 @@
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QLabel>
+#include <QLineEdit>
 #include <QMimeData>
 #include <QPushButton>
 #include <QSettings>
@@ -46,23 +47,37 @@ QString displayName(const QString &path) { return QFileInfo(path).fileName(); }
 
 }  // namespace
 
-QString formatQuantity(const Quantity &q) {
-    QString v;
-    if (!std::isfinite(q.value)) {
-        v = QStringLiteral("—");
-    } else if (q.error > 0 && std::isfinite(q.error)) {
-        // the uncertainty to two significant digits, the value to the same place
-        const int place = int(std::floor(std::log10(q.error))) - 1;
-        const int dec = std::max(0, -place);
-        if (std::abs(q.value) >= 1e5 || std::abs(q.value) < 1e-3) {
-            v = QStringLiteral("%1 ± %2").arg(q.value, 0, 'e', 2).arg(q.error, 0, 'e', 1);
-        } else {
-            v = QStringLiteral("%1 ± %2").arg(q.value, 0, 'f', dec).arg(q.error, 0, 'f', dec);
+static QString superscript(int n) {
+    static const QString digits = QStringLiteral("⁰¹²³⁴⁵⁶⁷⁸⁹");
+    QString s = n < 0 ? QStringLiteral("⁻") : QString();
+    for (QChar c : QString::number(std::abs(n))) s += digits[c.digitValue()];
+    return s;
+}
+
+QString formatValue(const Quantity &q) {
+    if (!std::isfinite(q.value)) return QStringLiteral("—");
+    if (q.error > 0 && std::isfinite(q.error)) {
+        // the uncertainty to one significant digit, two when it starts with 1 or 2; the value to the same place
+        const int mag = int(std::floor(std::log10(q.error)));
+        const double lead = q.error / std::pow(10.0, mag);
+        const int place = lead < 3 ? mag - 1 : mag;
+        const double unit = std::pow(10.0, place);
+        const double v = std::round(q.value / unit) * unit, e = std::round(q.error / unit) * unit;
+        if (std::abs(q.value) >= 1e5 || (std::abs(q.value) < 1e-3 && q.value != 0)) {
+            const int ex = int(std::floor(std::log10(std::abs(q.value))));
+            const double sc = std::pow(10.0, ex);
+            const int dec = std::max(0, ex - place);
+            return QStringLiteral("(%1 ± %2) × 10%3").arg(v / sc, 0, 'f', dec).arg(e / sc, 0, 'f', dec).arg(superscript(ex));
         }
-    } else {
-        v = (std::abs(q.value) >= 1e6 || (std::abs(q.value) < 1e-3 && q.value != 0)) ? QString::number(q.value, 'e', 4)
-                                                                                       : QString::number(q.value, 'g', 5);
+        const int dec = std::max(0, -place);
+        return QStringLiteral("%1 ± %2").arg(v, 0, 'f', dec).arg(e, 0, 'f', dec);
     }
+    return (std::abs(q.value) >= 1e6 || (std::abs(q.value) < 1e-3 && q.value != 0)) ? QString::number(q.value, 'e', 3)
+                                                                                     : QString::number(q.value, 'g', 4);
+}
+
+QString formatQuantity(const Quantity &q) {
+    const QString v = formatValue(q);
     return q.unit.isEmpty() ? v : v + QLatin1Char(' ') + q.unit;
 }
 
@@ -122,6 +137,24 @@ Page::Page(QWidget *parent) : QWidget(parent) {
 void Page::step(const QString &label, QWidget *field) {
     ++steps_;
     form_->addRow(QStringLiteral("%1. %2").arg(steps_).arg(label), field);
+}
+
+void Page::sampleStep() {
+    sample_ = new QLineEdit(this);
+    sample_->setPlaceholderText(QStringLiteral("e.g. sample 1"));
+    connect(sample_, &QLineEdit::editingFinished, this, &Page::recompute);
+    step(QStringLiteral("Sample"), sample_);
+}
+
+QString Page::firstFile() const {
+    for (FileSlot *f : slots_())
+        if (!f->path().isEmpty()) return f->path();
+    return QString();
+}
+
+QString Page::sample() const {
+    if (sample_ && !sample_->text().trimmed().isEmpty()) return sample_->text().trimmed();
+    return QFileInfo(firstFile()).completeBaseName();
 }
 
 void Page::note(const QString &text) {
@@ -250,6 +283,16 @@ View curveView(const Curve &c, const QString &title) {
 // ------------------------------------------------------------------ the pages
 
 // the Nyquist view of a blocking cell zoomed on the bulk resistance (the capacitive line would hide it)
+// two fields on one step's row (a value and its uncertainty)
+static QWidget *pair(QWidget *a, QWidget *b) {
+    auto *w = new QWidget(a->parentWidget());
+    auto *l = new QHBoxLayout(w);
+    l->setContentsMargins(0, 0, 0, 0);
+    l->addWidget(a, 3);
+    l->addWidget(b, 2);
+    return w;
+}
+
 static void zoomOnIntercept(View *v, const QVector<double> &intercepts) {
     double r = 0;
     for (double x : intercepts)
@@ -299,7 +342,10 @@ Finding stopFinding(const QString &t, const QString &a = {}) { return Finding{Fi
 // ---- Impedance fit
 class ImpedancePage : public Page {
 public:
+    bool comparable() const override { return false; }   // a fit, not one number per sample
+public:
     explicit ImpedancePage(QWidget *p) : Page(p) {
+        sampleStep();
         slot_ = new FileSlot(FileSlot::Impedance, this);
         step(QStringLiteral("Spectrum"), slot_);
         circuit_ = circuitCombo(this, "fit/circuit", "R0-p(R1,Q1)");
@@ -563,6 +609,7 @@ struct CellConstant {
 class ConductivityPage : public Page {
 public:
     explicit ConductivityPage(QWidget *p) : Page(p) {
+        sampleStep();
         slot_ = new FileSlot(FileSlot::Impedance, this);
         step(QStringLiteral("Spectrum (blocking electrodes)"), slot_);
         thick_ = number("cond/thickness", 0, 0, 100000, 1, QStringLiteral(" µm"), QStringLiteral("—"));
@@ -636,6 +683,7 @@ private:
 class MacMullinPage : public Page {
 public:
     explicit MacMullinPage(QWidget *p) : Page(p) {
+        sampleStep();
         table_ = new QTableWidget(0, 2, this);
         table_->setHorizontalHeaderLabels({QStringLiteral("Spectrum"), QStringLiteral("Layers")});
         table_->verticalHeader()->hide();
@@ -656,15 +704,22 @@ public:
         bl->addLayout(buttons);
         step(QStringLiteral("Spectra (1, 2, 3… layers)"), box);
         thick_ = number("mm/thickness", 0, 0, 100000, 1, QStringLiteral(" µm"), QStringLiteral("—"));
-        step(QStringLiteral("Thickness of one layer"), thick_);
+        thickErr_ = number("mm/thicknessErr", 1, 0, 1000, 1, QStringLiteral(" µm"));
+        thickErr_->setPrefix(QStringLiteral("± "));
+        thickErr_->setToolTip(QStringLiteral("Spread of several readings, or the micrometer's resolution"));
+        step(QStringLiteral("Thickness of one layer"), pair(thick_, thickErr_));
         area_ = number("mm/area", 0, 0, 1000, 4, QStringLiteral(" cm²"), QStringLiteral("—"));
         step(QStringLiteral("Electrode area"), area_);
         sigma_ = number("mm/sigma0", 0, 0, 1000, 3, QStringLiteral(" mS/cm"), QStringLiteral("—"));
-        step(QStringLiteral("Electrolyte conductivity"), sigma_);
+        sigmaErr_ = number("mm/sigma0Err", 1, 0, 50, 1, QStringLiteral(" %"));
+        sigmaErr_->setPrefix(QStringLiteral("± "));
+        step(QStringLiteral("Electrolyte conductivity"), pair(sigma_, sigmaErr_));
         sigmaT_ = number("mm/sigma0T", 25, -40, 150, 1, QStringLiteral(" °C"));
         step(QStringLiteral("… measured at"), sigmaT_);
         measT_ = number("mm/measT", 25, -40, 150, 1, QStringLiteral(" °C"));
         step(QStringLiteral("Separator measured at"), measT_);
+        poro_ = number("mm/porosity", 0, 0, 99, 0, QStringLiteral(" %"), QStringLiteral("— (optional)"));
+        step(QStringLiteral("Porosity"), poro_);
         note(QStringLiteral("Stacks of 1, 2 and 3 layers remove the contact resistance (slope of R against layers)."));
         remove_->setEnabled(false);
         connect(add_, &QPushButton::clicked, this, [this] {
@@ -694,6 +749,7 @@ public:
     void clearData() override {
         table_->setRowCount(0);
         data_.clear();
+        detail_ = MacMullinDetail{};
         errors_.clear();
         recompute();
     }
@@ -706,43 +762,71 @@ public:
     QStringList inputs() const override {
         QStringList l;
         for (int r = 0; r < data_.size(); ++r) l << QStringLiteral("Spectrum, %1 layer(s): %2").arg(layers(r)).arg(data_[r].data.meta.path);
-        l << QStringLiteral("Thickness of one layer: %1 µm; electrode area: %2 cm²").arg(thick_->value()).arg(area_->value())
-          << QStringLiteral("Electrolyte conductivity: %1 mS/cm at %2 °C; separator measured at %3 °C")
-                 .arg(sigma_->value()).arg(sigmaT_->value()).arg(measT_->value());
+        l << QStringLiteral("Thickness of one layer: %1 ± %2 µm; electrode area: %3 cm²").arg(thick_->value()).arg(thickErr_->value()).arg(area_->value())
+          << QStringLiteral("Electrolyte conductivity: %1 mS/cm ± %2 % at %3 °C; separator measured at %4 °C")
+                 .arg(sigma_->value()).arg(sigmaErr_->value()).arg(sigmaT_->value()).arg(measT_->value());
+        if (poro_->value() > 0) l << QStringLiteral("Porosity: %1 %").arg(poro_->value());
         return l;
     }
     QVector<View> views() const override {
-        View ny{QStringLiteral("Nyquist"), {}, QStringLiteral("Z' (Ω)"), QStringLiteral("−Z'' (Ω)"), false, false, true,
-                QStringLiteral("Add the spectra of the stacks")};
-        View rl{QStringLiteral("R against layers"), {}, QStringLiteral("Layers"), QStringLiteral("R (Ω)"), false, false, false,
-                QStringLiteral("Add the spectra of the stacks")};
-        Plot::Series pts{{}, cData, false, true, QStringLiteral("Measured"), {}, {}};
-        QVector<double> xs, ys;
+        const QString empty = QStringLiteral("Add the spectra of the stacks");
+        View ny{QStringLiteral("Nyquist"), {}, QStringLiteral("Z' (Ω)"), QStringLiteral("−Z'' (Ω)"), false, false, true, empty};
+        View rl{QStringLiteral("Resistance against layers"), {}, QStringLiteral("Layers"), QStringLiteral("R (Ω)"), false, false,
+                false, empty};
+        View tab{QStringLiteral("Stacks"), {}, {}, {}, false, false, false, empty};
+        tab.tableHeaders = {QStringLiteral("Layers"), QStringLiteral("File"), QStringLiteral("R (Ω)"), QStringLiteral("Line (Ω)"),
+                            QStringLiteral("Off the line")};
+        const MacMullinDetail &d = detail_;
+        Plot::Series read{{}, QColor(40, 40, 40), false, true, QStringLiteral("R read here"), {}, {}};
+        read.ring = true;
+        read.size = 6;
+        QVector<double> ys;
+        int maxL = 1;
         for (int r = 0; r < data_.size(); ++r) {
-            Plot::Series s{{}, palette6[r % palette6.size()], true, true, QStringLiteral("%1 L").arg(layers(r)), {}, {}};
+            const int L = layers(r);
+            maxL = std::max(maxL, L);
+            Plot::Series s{{}, palette6[r % palette6.size()], true, true, QStringLiteral("%1 %2").arg(L).arg(L == 1 ? "layer" : "layers"), {}, {}};
             for (int i = 0; i < data_[r].data.s.freq.size(); ++i) s.pts << QPointF(data_[r].data.s.z[i].real(), -data_[r].data.s.z[i].imag());
             ny.series << s;
-            const Intercept x = readIntercept(data_[r].data.s);
-            pts.pts << QPointF(layers(r), x.r);
-            xs << layers(r);
-            ys << x.r;
+            const double R = r < d.r.size() ? d.r[r] : kNaN;
+            read.pts << QPointF(R, 0);
+            ys << R;
         }
-        if (!pts.pts.isEmpty()) rl.series << pts;
+        if (!read.pts.isEmpty()) ny.series << read;
         zoomOnIntercept(&ny, ys);
-        if (result_.values.size() >= 3 && std::isfinite(result_.values[2].value) && xs.size() >= 2) {
-            // the line: slope = R per layer; intercept from the mean
-            double mx = 0, my = 0;
-            for (int k = 0; k < xs.size(); ++k) mx += xs[k], my += ys[k];
-            mx /= xs.size(), my /= ys.size();
-            const double b = result_.values[2].value, a = my - b * mx;
-            rl.series << Plot::Series{{QPointF(0, a), QPointF(*std::max_element(xs.begin(), xs.end()), a + b * *std::max_element(xs.begin(), xs.end()))},
-                                      cFit, true, false, QStringLiteral("Line"), {}, {}};
+        for (int L = 0; L <= maxL; ++L) rl.xCategories << QString::number(L);
+        if (!d.r.isEmpty()) {
+            Plot::Series pts{{}, cData, false, true, QStringLiteral("Measured"), {}, {}};
+            pts.size = 5;
+            for (int k = 0; k < d.r.size(); ++k) pts.pts << QPointF(d.layers[k], d.r[k]);
+            rl.series << Plot::Series{{QPointF(0, 0)}, cData, false, false, QString(), {}, {}};   // R axis from 0
+            if (std::isfinite(d.slope)) {
+                rl.series << Plot::Series{{QPointF(0, d.intercept), QPointF(maxL, d.intercept + d.slope * maxL)}, cFit, true, false,
+                                          QStringLiteral("Line: slope = one layer"), {}, {}};
+                Plot::Series c{{QPointF(0, d.intercept)}, cFit, false, true, QString(), {}, {}};
+                c.ring = true;
+                c.size = 6;
+                c.yErr = {d.interceptErr};
+                c.text = {QStringLiteral("contacts %1 Ω").arg(d.intercept, 0, 'g', 3)};
+                rl.series << c;
+            }
+            rl.series << pts;   // over the line
         }
-        return {ny, rl};
+        for (int k = 0; k < d.r.size(); ++k) {
+            const double line = d.lineR.value(k, kNaN);
+            tab.tableRows << QStringList{QString::number(d.layers[k]), displayName(data_[k].data.meta.path),
+                                         QString::number(d.r[k], 'g', 4),
+                                         std::isfinite(line) ? QString::number(line, 'g', 4) : QStringLiteral("—"),
+                                         std::isfinite(line) && line != 0 ? QStringLiteral("%1 %").arg(std::round((d.r[k] - line) / line * 1000) / 10 + 0.0, 0, 'f', 1)
+                                                                          : QStringLiteral("—")};
+        }
+        return {rl, ny, tab};
     }
+    QString firstFile() const override { return data_.isEmpty() ? QString() : data_.first().data.meta.path; }
 
 protected:
     void compute() override {
+        detail_ = MacMullinDetail{};
         if (data_.isEmpty()) return;
         MacMullinInput in;
         for (int r = 0; r < data_.size(); ++r) {
@@ -755,7 +839,10 @@ protected:
         in.sigma0 = sigma_->value() * 1e-3;
         in.sigma0TempC = sigmaT_->value();
         in.measuredTempC = measT_->value();
-        result_ = macMullin(in);
+        in.thicknessErrCm = thickErr_->value() * 1e-4;
+        in.sigma0ErrRel = sigmaErr_->value() / 100;
+        in.porosity = poro_->value() > 0 ? poro_->value() / 100 : kNaN;
+        result_ = macMullin(in, &detail_);
         for (const QString &e : errors_) result_.findings.prepend(stopFinding(e));
     }
 
@@ -786,8 +873,9 @@ private:
     }
     QTableWidget *table_;
     QPushButton *add_, *remove_;
-    QDoubleSpinBox *thick_, *area_, *sigma_, *sigmaT_, *measT_;
+    QDoubleSpinBox *thick_, *thickErr_, *area_, *sigma_, *sigmaErr_, *sigmaT_, *measT_, *poro_;
     QVector<Layered> data_;
+    MacMullinDetail detail_;
     QStringList errors_;
 };
 
@@ -795,6 +883,7 @@ private:
 class TransferencePage : public Page {
 public:
     explicit TransferencePage(QWidget *p) : Page(p) {
+        sampleStep();
         cell_ = new QCheckBox(QStringLiteral("Li | electrolyte | Li  or  Na | electrolyte | Na"), this);
         step(QStringLiteral("Cell"), cell_);
         before_ = new FileSlot(FileSlot::Impedance, this);
@@ -922,6 +1011,7 @@ private:
 class WindowPage : public Page {
 public:
     explicit WindowPage(QWidget *p) : Page(p) {
+        sampleStep();
         slot_ = new FileSlot(FileSlot::Curve, this);
         step(QStringLiteral("Linear sweep"), slot_);
         area_ = number("esw/area", 0, 0, 1000, 4, QStringLiteral(" cm²"), QStringLiteral("From the file"));
@@ -996,6 +1086,7 @@ private:
 // ---- Calibration: cell constant
 class CellConstantPage : public Page {
 public:
+        bool analysis() const override { return false; }
     explicit CellConstantPage(QWidget *p) : Page(p) {
         std_ = new QComboBox(this);
         std_->addItem(QStringLiteral("KCl 0.01 M (1.413 mS/cm)"), 1.413);
@@ -1090,6 +1181,7 @@ private:
 // ---- Calibration: instrument check on a resistor
 class InstrumentPage : public Page {
 public:
+        bool analysis() const override { return false; }
     explicit InstrumentPage(QWidget *p) : Page(p) {
         r_ = number("chk/r", 0, 0, 1e9, 3, QStringLiteral(" Ω"), QStringLiteral("—"));
         step(QStringLiteral("Resistor (as measured with a multimeter)"), r_);
