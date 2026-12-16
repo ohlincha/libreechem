@@ -40,7 +40,9 @@ if(LIBREECHEM_GUI)
   set_target_properties(dta-converter PROPERTIES OUTPUT_NAME DTAConverter)
   file(GLOB APP_SOURCES CONFIGURE_DEPENDS src/app/*.cpp src/app/*.h)
   qt_add_executable(libreechem WIN32 MACOSX_BUNDLE ${APP_SOURCES})
-  qt_add_resources(libreechem appicon PREFIX "/" BASE resources FILES resources/icon.png)
+  qt_add_resources(libreechem appicon PREFIX "/" BASE resources FILES resources/icon.png resources/theme.qss
+                   resources/fonts/Inter-Regular.ttf resources/fonts/Inter-Medium.ttf resources/fonts/Inter-SemiBold.ttf
+                   resources/fonts/Inter-Bold.ttf resources/fonts/JetBrainsMono-Regular.ttf resources/fonts/JetBrainsMono-SemiBold.ttf)
   file(GLOB HELP_PAGES CONFIGURE_DEPENDS src/app/help/*.html)
   qt_add_resources(libreechem help PREFIX "/help" BASE src/app/help FILES ${HELP_PAGES})
   target_link_libraries(libreechem PRIVATE echem_core Qt6::Widgets)

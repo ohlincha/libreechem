@@ -1,0 +1,95 @@
+#pragma once
+// Set up (a method as a sequence of steps, the cell, the selected step's settings, Start) and Measure (the run: live
+// plot, log, the steps with their progress, Finish step now / Stop).
+#include "app/runner.h"
+#include "core/sequence.h"
+
+#include <QWidget>
+
+class Plot;
+class QComboBox;
+class QDoubleSpinBox;
+class QFormLayout;
+class QLabel;
+class QLineEdit;
+class QListWidget;
+class QPlainTextEdit;
+class QProgressBar;
+class QPushButton;
+class QSpinBox;
+class QVBoxLayout;
+
+// the method list's entries: the analyses' sequences, then the single techniques
+struct MethodEntry {
+    QString title;
+    int page = -1;              // analysis page; -1: a single technique
+    echem::Technique technique = echem::Technique::Eis;
+};
+QVector<MethodEntry> methodEntries();
+
+class SetupView : public QWidget {
+    Q_OBJECT
+public:
+    explicit SetupView(QWidget *parent = nullptr);
+    echem::Sequence sequence() const { return seq_; }
+    CellRecord cell() const;
+    void selectMethod(int entry);
+    int method() const { return entry_; }
+    void setCanStart(bool can, const QString &why);   // why: shown under Start when it can't
+signals:
+    void startRequested();
+
+private:
+    void rebuildSteps();
+    void rebuildSettings();
+    void updateChecks();
+    int current() const;
+    QListWidget *methods_, *steps_;
+    QLabel *seqTitle_, *seqInfo_, *checks_, *stepTitle_, *startWhy_;
+    QWidget *settings_;
+    QFormLayout *form_ = nullptr;
+    QLineEdit *cellName_, *electrolyte_, *separator_;
+    QComboBox *electrodes_;
+    QDoubleSpinBox *area_;
+    QPushButton *start_, *remove_, *up_, *down_;
+    echem::Sequence seq_;
+    int entry_ = -1;
+};
+
+class MeasureView : public QWidget {
+    Q_OBJECT
+public:
+    explicit MeasureView(QWidget *parent = nullptr);
+    void begin(const echem::Sequence &seq, const CellRecord &cell, const QString &instrument, double speed);
+    void attach(Runner *r);
+    void end(bool completed, const QString &error);
+    QString readings() const { return readings_; }   // "E 10.00 mV · I 30.81 µA" for the status bar
+signals:
+    void stopRequested();
+    void finishStepRequested();
+    void showResults();
+    void readingsChanged();
+
+private:
+    void onStep(int k, const QString &title);
+    void onPoint(int k, const echem::Point &p);
+    void log(const QString &t);
+    void redraw();
+    void markSteps();
+    echem::Sequence seq_;
+    QLabel *runTitle_, *runStep_, *plotTitle_, *plotInfo_, *cellTitle_, *cellInfo_, *instrument_;
+    QProgressBar *runBar_;
+    QListWidget *stepList_;
+    Plot *plot_;
+    QPlainTextEdit *log_;
+    QPushButton *finish_, *stop_, *results_;
+    int step_ = -1;
+    QString stepTitle_;
+    QVector<echem::Point> pts_, holdPts_;
+    echem::Technique kind_ = echem::Technique::Ocp;
+    double expected_ = 0, speed_ = 1, simT_ = 0, prevT_ = 0;
+    qint64 startedMs_ = 0;
+    double ocp_ = 0;
+    QString readings_;
+    qint64 lastDraw_ = 0;
+};
