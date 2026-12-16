@@ -1,0 +1,54 @@
+<h2>Impedance fit</h2>
+<p>Fits an equivalent circuit to an impedance spectrum and reports its elements with their uncertainties.</p>
+<h3>Measuring</h3>
+<ul>
+<li>Let the cell rest until the open-circuit voltage is steady (drift well below 1 mV/min) before the spectrum: a
+drifting cell gives a spectrum that fails the Kramers–Kronig check at low frequencies.</li>
+<li>Use an AC amplitude small enough to keep the response linear (typically 5–10 mV rms), but large enough that the AC
+current is well above 1 nA.</li>
+<li>Take at least 7–10 points per decade.</li>
+<li>Very high impedances (above about 100 MΩ at 1 kHz) are dominated by the cables: shield the cell and keep the
+leads short.</li>
+</ul>
+<h3>Circuits</h3>
+<p>Elements: <b>R</b> resistor, <b>C</b> capacitor, <b>L</b> inductor, <b>Q</b> constant-phase element
+(Z = 1/(Q(jω)<sup>n</sup>); n = 1 is a capacitor), <b>W</b> semi-infinite Warburg (diffusion), <b>Ws</b> and
+<b>Wo</b> finite-length Warburg (transmissive and reflective boundary). <code>-</code> joins elements in series,
+<code>p(a,b)</code> puts them in parallel. Example: <code>R0-p(R1,Q1)-W1</code> is an electrolyte resistance, one
+arc and a diffusion tail.</p>
+<p>When a spectrum is opened, LibreEchem fits eight common circuits and picks the simplest one that describes the
+data, using the Bayesian information criterion [5], which penalises every extra parameter. A circuit is a
+hypothesis about the cell: choose another if the system calls for it, and check that each element means something
+physical.</p>
+<h3>Reading the result</h3>
+<ul>
+<li><b>Mean deviation of the fit</b> below 1–2 % is good; above 3 % the circuit misses part of the spectrum (a
+warning); above 10 % the fit is not reportable.</li>
+<li>A parameter whose uncertainty is as large as its value is not determined by the data: remove that element or fix
+its value.</li>
+<li>A CPE exponent n below about 0.8 means a strongly distributed process; Q is then not a capacitance. Convert with
+the Brug formula [6] if a capacitance is needed, and say so.</li>
+</ul>
+<h3>What is checked</h3>
+<ul>
+<li>Kramers–Kronig consistency (Lin-KK [2,3]): residuals above 2 % mark points from a drifting, non-linear or
+disturbed measurement. Failing low-frequency points usually mean drift.</li>
+<li>Points per decade, AC current and amplitude, the cable limit (|Z| against the stray capacitance of the leads),
+inductive high-frequency points, overloads recorded by the instrument, and the open-circuit drift before the
+spectrum.</li>
+<li>The fit: mean deviation, undetermined parameters, CPE exponents.</li>
+</ul>
+<p>The fit uses complex non-linear least squares (Levenberg–Marquardt [7]) with modulus weighting; standard errors
+come from the covariance matrix. Books: [1, 4].</p>
+<h3>References</h3>
+<p>[1] M. E. Orazem, B. Tribollet, <i>Electrochemical Impedance Spectroscopy</i>, 2nd ed., Wiley, 2017.<br>
+[2] B. A. Boukamp, A linear Kronig–Kramers transform test for immittance data validation, <i>J. Electrochem.
+Soc.</i> 142 (1995) 1885.<br>
+[3] M. Schönleitner, A. Weiß, E. Ivers-Tiffée, Generalized method for automated Lin-KK test, <i>Electrochim.
+Acta</i> 227 (2017) 127.<br>
+[4] A. Lasia, <i>Electrochemical Impedance Spectroscopy and its Applications</i>, Springer, 2014.<br>
+[5] G. Schwarz, Estimating the dimension of a model, <i>Ann. Stat.</i> 6 (1978) 461.<br>
+[6] G. J. Brug, A. L. G. van den Eeden, M. Sluyters-Rehbach, J. H. Sluyters, The analysis of electrode impedances
+complicated by the presence of a constant phase element, <i>J. Electroanal. Chem.</i> 176 (1984) 275.<br>
+[7] D. W. Marquardt, An algorithm for least-squares estimation of nonlinear parameters, <i>J. Soc. Ind. Appl.
+Math.</i> 11 (1963) 431.</p>

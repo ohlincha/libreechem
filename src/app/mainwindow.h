@@ -34,8 +34,6 @@ private:
     void addToComparison();
     void samplesDialog();
     void copyResult();
-    void instructions();
-    void methods();
     void about();
 
     QListWidget *list_;

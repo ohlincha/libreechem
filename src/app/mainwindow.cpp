@@ -1,5 +1,6 @@
 #include "app/mainwindow.h"
 
+#include "app/helpwindow.h"
 #include "app/pages.h"
 #include "app/plot.h"
 #include "app/samples.h"
@@ -78,6 +79,7 @@ MainWindow::MainWindow() {
         connect(p, &Page::updated, this, [this, p] {
             if (p == page()) refresh();
         });
+        connect(p, &Page::helpRequested, this, [this](const QString &t) { HelpWindow::show(t, this); });
     }
     auto *scroll = new QScrollArea(left);
     scroll->setWidget(stack_);
@@ -151,8 +153,10 @@ MainWindow::MainWindow() {
     file->addSeparator();
     file->addAction(QStringLiteral("Quit"), QKeySequence::Quit, qApp, &QApplication::quit);
     auto *help = menuBar()->addMenu(QStringLiteral("&Help"));
-    help->addAction(QStringLiteral("Instructions"), this, &MainWindow::instructions);
-    help->addAction(QStringLiteral("Methods and references"), this, &MainWindow::methods);
+    QAction *h = help->addAction(QStringLiteral("Help for this method"), this, [this] { HelpWindow::show(page()->helpTopic(), this); });
+    h->setShortcut(QKeySequence::HelpContents);
+    help->addAction(QStringLiteral("Getting started"), this, [this] { HelpWindow::show(QStringLiteral("index"), this); });
+    help->addAction(QStringLiteral("All references"), this, [this] { HelpWindow::show(QStringLiteral("references"), this); });
     help->addSeparator();
     help->addAction(QStringLiteral("About LibreEchem"), this, &MainWindow::about);
 
@@ -556,61 +560,6 @@ void MainWindow::copyResult() {
     for (const Quantity &q : r.values) l << QStringLiteral("%1 = %2").arg(q.name, formatQuantity(q));
     QApplication::clipboard()->setText(l.join(QLatin1Char('\n')));
     statusBar()->showMessage(QStringLiteral("Result copied"), 3000);
-}
-
-void MainWindow::instructions() {
-    QMessageBox::information(
-        this, QStringLiteral("Instructions"),
-        QStringLiteral(
-            "<p>1. Pick a method on the left.<br>2. Follow its numbered steps: open the files (Gamry .DTA or CSV; a file "
-            "can also be dropped on its button) and enter the numbers.<br>3. The result and its checks update at once.</p>"
-            "<p><b>Not reportable</b> means a check failed: the reasons and what to do are listed. Warnings do not block the "
-            "result but belong in the lab book. Points ringed in red in the plots fail a check.</p>"
-            "<p>± is the standard uncertainty: the scatter of the data together with the uncertainties you enter (thickness, "
-            "conductivity); the findings say which part dominates.</p>"
-            "<p><b>Add to comparison</b> keeps the result under the sample's name; the Samples tab plots all samples of that "
-            "method side by side, and File → Samples… lists, removes and exports them (CSV).</p>"
-            "<p>Save report… writes a PDF with the result, the plots, the findings and the inputs (or a text file).</p>"));
-}
-
-void MainWindow::methods() {
-    auto *b = new QTextBrowser;
-    b->setAttribute(Qt::WA_DeleteOnClose);
-    b->setWindowTitle(QStringLiteral("Methods and references"));
-    b->resize(760, 640);
-    b->setOpenExternalLinks(true);
-    b->setHtml(QStringLiteral(
-        "<h3>Impedance fit</h3><p>Complex non-linear least squares (Levenberg–Marquardt) on Z' and Z'' with modulus "
-        "weighting; positive parameters fitted on a log scale; standard errors from the covariance matrix. Elements: R, C, "
-        "L, Q (constant-phase element, Z = 1/(Q (jω)<sup>n</sup>)), W (semi-infinite Warburg), Ws and Wo (finite-length "
-        "Warburg, transmissive and reflective). See M. E. Orazem, B. Tribollet, <i>Electrochemical Impedance "
-        "Spectroscopy</i>, 2nd ed., Wiley, 2017.</p>"
-        "<h3>Kramers–Kronig check</h3><p>Lin-KK: the spectrum is fitted with a series R, L, C and M RC elements spread over "
-        "the measured frequencies; M grows until over-fitting begins (μ ≤ 0.85). Points with residuals above 2 % are "
-        "flagged. M. Schönleitner, A. Weiß, E. Ivers-Tiffée, <i>Electrochim. Acta</i> 227 (2017) 127.</p>"
-        "<h3>Cable limits</h3><p>Points where |Z| exceeds a tenth of 1/(2πf·20 pF) are flagged: there the cables' and cell "
-        "holder's capacitance carries a large share of the current.</p>"
-        "<h3>Conductivity and cell constant</h3><p>The bulk resistance is read where −Z'' crosses zero at high "
-        "frequency (or at the point nearest the axis). σ = L/(R·A), or σ = K/R with the cell constant K = σ<sub>std</sub>·R "
-        "from a KCl standard. KCl values from ASTM D1125 (G. Jones, B. C. Bradshaw, <i>J. Am. Chem. Soc.</i> 55 (1933) "
-        "1780), interpolated in temperature between 0, 18 and 25 °C.</p>"
-        "<h3>MacMullin number</h3><p>N<sub>M</sub> = σ<sub>electrolyte</sub>/σ<sub>separator</sub>. With stacks of several "
-        "layers the slope of R against the number of layers gives the resistance of one layer without the contacts. R. B. "
-        "MacMullin, G. A. Muccini, <i>AIChE J.</i> 2 (1956) 393; F. Lagadec, R. Zahn, V. Wood, <i>Nat. Energy</i> 4 "
-        "(2019) 16.</p>"
-        "<h3>Transference number (Bruce–Vincent)</h3><p>t<sub>+</sub> = I<sub>ss</sub>(ΔV − I<sub>0</sub>R<sub>0</sub>) / "
-        "(I<sub>0</sub>(ΔV − I<sub>ss</sub>R<sub>ss</sub>)), with R<sub>0</sub>, R<sub>ss</sub> the interfacial resistances "
-        "before and after polarisation (from fits of the first arc) and I<sub>0</sub> = ΔV/(R<sub>b</sub>+R<sub>0</sub>) by "
-        "default. The steady state is judged by fitting I = a + b·e<sup>−t/τ</sup> to the second half of the run. J. Evans, "
-        "C. A. Vincent, P. G. Bruce, <i>Polymer</i> 28 (1987) 2324. The value assumes an ideal electrolyte and is "
-        "dominated by the interface when R<sub>i</sub> ≫ R<sub>b</sub>: H. K. Bergstrom, K. D. Fong, B. D. McCloskey, "
-        "<i>J. Electrochem. Soc.</i> 168 (2021) 060543.</p>"
-        "<h3>Stability window</h3><p>The limit is the potential where the current density first exceeds the threshold "
-        "(0.01 mA/cm² by default) for three points in a row. Faster scans move it to higher voltages; state the scan rate "
-        "and the threshold with the value.</p>"
-        "<h3>Instrument check</h3><p>On a resistor measured with a multimeter: the resistance per current range from V/I "
-        "(DC), and the frequency up to which |Z| and the phase stay within tolerance (AC).</p>"));
-    b->show();
 }
 
 void MainWindow::about() {

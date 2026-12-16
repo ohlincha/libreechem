@@ -1,0 +1,35 @@
+<h2>Getting started</h2>
+<p>LibreEchem works out results from electrochemical measurements (Gamry .DTA files or CSV) and checks, step by
+step, whether the result can be reported.</p>
+<ol>
+<li>Pick a method on the left.</li>
+<li>Follow its numbered steps: give the sample a name, open the files (or drop them on the buttons) and enter the
+numbers.</li>
+<li>The result, the plots and the findings update at once.</li>
+</ol>
+<h3>Findings</h3>
+<table cellpadding="4">
+<tr><td><b style="color:#be1e1e">Not reportable</b></td><td>A check failed: the number would be wrong or meaningless.
+The result is hidden and cannot be copied. The finding says what to do.</td></tr>
+<tr><td><b style="color:#b46e00">Warning</b></td><td>The result stands but is weaker than it looks. Write the warning
+in the lab book and mention it when you report the number.</td></tr>
+<tr><td><b>Note</b></td><td>For information: a check that passed, or how the result was obtained.</td></tr>
+</table>
+<p>Points ringed in red in the plots fail a check. Faint points were left out of a fit.</p>
+<h3>Uncertainty</h3>
+<p>± is the standard uncertainty (k = 1, as in the GUM [1]). It combines the scatter of the data with the
+uncertainties you enter (for example the thickness from repeated micrometer readings). A finding says which part
+dominates: improve that part first. Report a value with its uncertainty, e.g. N<sub>M</sub> = 6.0 ± 0.3.</p>
+<h3>Comparing samples</h3>
+<p><b>Add to comparison</b> keeps the main result under the sample's name. The <b>Samples</b> tab plots all samples of
+that method with their uncertainties; File → Samples… lists them, removes them and exports a CSV file.</p>
+<h3>Reports</h3>
+<p><b>Save report…</b> writes a PDF with the result, every plot and table, all findings and the inputs (file names,
+numbers). Keep it with the raw data.</p>
+<h3>Files</h3>
+<p>Gamry .DTA files are read directly. CSV files need a header row; columns are recognised by name (frequency,
+Z', Z'' or −Z'', time, potential, current) and units in the header (Hz, kHz; Ω, kΩ; A, mA, µA; s, min, h; V, mV).
+Decimal commas are accepted.</p>
+<h3>References</h3>
+<p>[1] JCGM 100:2008, <i>Evaluation of measurement data — Guide to the expression of uncertainty in measurement</i>
+(GUM), BIPM, 2008.</p>

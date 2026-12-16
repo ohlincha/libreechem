@@ -1,0 +1,40 @@
+<h2>Transference number (Bruce–Vincent)</h2>
+<p>The fraction of the current carried by the cation, from a small constant voltage across a symmetric
+lithium (or sodium) cell [1, 2].</p>
+<h3>Measuring</h3>
+<ol>
+<li>Build a symmetric cell: Li | electrolyte (in the separator) | Li. Steel or other blocking electrodes cannot be
+used.</li>
+<li>Let it rest until the interface is stable: impedance spectra taken some hours apart should agree.</li>
+<li>Record an impedance spectrum (before).</li>
+<li>Apply a small constant voltage ΔV (typically 10 mV) and record the current until it no longer changes (often
+several hours; the program checks this).</li>
+<li>Record a second spectrum straight away (after).</li>
+</ol>
+<h3>Calculation</h3>
+<p>t<sub>+</sub> = I<sub>ss</sub>(ΔV − I<sub>0</sub>R<sub>0</sub>) / (I<sub>0</sub>(ΔV − I<sub>ss</sub>R<sub>ss</sub>)),
+where R<sub>0</sub> and R<sub>ss</sub> are the interface resistances before and after (from the fitted circuit) and
+I<sub>ss</sub> the steady current. The initial current I<sub>0</sub> is taken by default as ΔV/(R<sub>b</sub> +
+R<sub>0</sub>) from the first spectrum, because the measured first point depends on the instrument's speed.</p>
+<h3>Limits of the method</h3>
+<p>The formula assumes an ideal (dilute) electrolyte. For concentrated liquid electrolytes (around 1 M) the value is
+a "current fraction", comparable only with values measured the same way [4, 3]. When the interface resistance is
+much larger than the electrolyte's, the result depends mostly on the interface and is uncertain [4].</p>
+<h3>What is checked</h3>
+<ul>
+<li>The cell type (you confirm it), both spectra and their fits.</li>
+<li>That the current has reached a steady state: an exponential fitted to the second half of the run must have
+levelled out.</li>
+<li>How much the interface changed during polarisation; ΔV against the ohmic drop; whether the measured and
+calculated I<sub>0</sub> agree; a t<sub>+</sub> outside 0–1.</li>
+</ul>
+<h3>References</h3>
+<p>[1] J. Evans, C. A. Vincent, P. G. Bruce, Electrochemical measurement of transference numbers in polymer
+electrolytes, <i>Polymer</i> 28 (1987) 2324.<br>
+[2] P. G. Bruce, C. A. Vincent, Steady state current flow in solid binary electrolyte cells, <i>J. Electroanal.
+Chem.</i> 225 (1987) 1.<br>
+[3] S. Zugmann, M. Fleischmann, M. Amereller, R. M. Gschwind, H. D. Wiemhöfer, H. J. Gores, Measurement of
+transference numbers for lithium ion electrolytes via four different methods, a comparative study, <i>Electrochim.
+Acta</i> 56 (2011) 3926.<br>
+[4] H. K. Bergstrom, K. D. Fong, B. D. McCloskey, Interfacial effects on transport coefficient measurements in Li-ion
+battery electrolytes, <i>J. Electrochem. Soc.</i> 168 (2021) 060543.</p>
