@@ -317,7 +317,10 @@ namespace {
 QComboBox *circuitCombo(QWidget *parent, const QString &key, const QString &def) {
     auto *c = new QComboBox(parent);
     c->setEditable(true);
-    for (const Preset &p : presets()) c->addItem(QStringLiteral("%1   %2").arg(p.circuit, p.name), p.circuit);
+    for (const Preset &p : presets()) {
+        c->addItem(circuitDisplay(p.circuit), p.circuit);
+        c->setItemData(c->count() - 1, QStringLiteral("%1\nType your own as e.g. R0-p(R1,Q1)").arg(p.use), Qt::ToolTipRole);
+    }
     const QString saved = QSettings().value(key, def).toString();
     const int i = c->findData(saved);
     if (i >= 0) c->setCurrentIndex(i);
@@ -326,7 +329,7 @@ QComboBox *circuitCombo(QWidget *parent, const QString &key, const QString &def)
 }
 QString circuitText(const QComboBox *c) {
     const int i = c->findText(c->currentText());
-    return i >= 0 ? c->itemData(i).toString() : c->currentText().section(' ', 0, 0).trimmed();
+    return i >= 0 ? c->itemData(i).toString() : c->currentText().trimmed().remove(' ');
 }
 
 bool tryLoad(const QString &path, EisData *e, QString *err) {
@@ -475,7 +478,7 @@ public:
     }
     QVector<FileSlot *> slots_() const override { return {slot_}; }
     QStringList inputs() const override {
-        return {QStringLiteral("Spectrum: %1").arg(slot_->path()), QStringLiteral("Circuit: %1").arg(circuitText(circuit_)),
+        return {QStringLiteral("Spectrum: %1").arg(slot_->path()), QStringLiteral("Circuit: %1").arg(circuitDisplay(circuitText(circuit_))),
                 QStringLiteral("Fit range: %1 – %2 Hz").arg(fmin_, 0, 'g', 4).arg(fmax_, 0, 'g', 4)};
     }
     QVector<View> views() const override {
@@ -492,7 +495,7 @@ protected:
         use_->clear();
         fit_ = FitResult{};
         for (const Preset &p : presets())
-            if (p.circuit == circuitText(circuit_)) use_->setText(p.use);
+            if (p.circuit == circuitText(circuit_)) use_->setText(subscriptNames(p.use));
         circuitOk_ = false;
         if (!loaded_) {
             fillTable();
@@ -577,9 +580,9 @@ private:
             table_->setRowCount(int(ps.size()));
             for (int k = 0; k < ps.size(); ++k) {
                 const Parameter &p = ps[k];
-                auto *n = new QTableWidgetItem(p.unit.isEmpty() ? p.name : QStringLiteral("%1 (%2)").arg(p.name, p.unit));
+                auto *n = new QTableWidgetItem(subscriptNames(p.unit.isEmpty() ? p.name : QStringLiteral("%1 (%2)").arg(p.name, p.unit)));
                 n->setData(Qt::UserRole, p.name);
-                n->setText(p.name);
+                n->setText(subscriptNames(p.name));
                 n->setToolTip(p.unit);
                 n->setFlags(Qt::ItemIsEnabled);
                 auto *v = new QTableWidgetItem(fit_.ok ? QString::number(p.value, 'g', 5) : QString());
@@ -1020,7 +1023,7 @@ public:
     QStringList inputs() const override {
         return {QStringLiteral("Cell confirmed symmetric %1|electrolyte|%1: %2").arg(metal_->currentData().toString(), cell_->isChecked() ? "yes" : "no"),
                 QStringLiteral("Spectrum before: %1").arg(before_->path()), QStringLiteral("Polarisation: %1").arg(curve_->path()),
-                QStringLiteral("Spectrum after: %1").arg(after_->path()), QStringLiteral("Circuit: %1").arg(circuitText(circuit_)),
+                QStringLiteral("Spectrum after: %1").arg(after_->path()), QStringLiteral("Circuit: %1").arg(circuitDisplay(circuitText(circuit_))),
                 QStringLiteral("Initial current: %1").arg(i0_->currentText()),
                 QStringLiteral("Fit ranges: before %1–%2 Hz, after %3–%4 Hz").arg(d_.fminBefore, 0, 'g', 3).arg(d_.fmaxBefore, 0, 'g', 3)
                     .arg(d_.fminAfter, 0, 'g', 3).arg(d_.fmaxAfter, 0, 'g', 3)};
