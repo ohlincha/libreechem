@@ -1,8 +1,10 @@
 // echemcheck: the checks LibreEchem runs, on files from the command line.
 //   echemcheck FILE...            findings per file (spectra and curves)
 //   echemcheck --summary FILE...  one line per file: counts of notes, warnings and stops
+//   echemcheck --bv BEFORE CURVE AFTER   Bruce-Vincent (symmetric metal cell assumed)
 #include "core/checks.h"
 #include "core/measure.h"
+#include "core/methods.h"
 
 #include <QCoreApplication>
 #include <QFileInfo>
@@ -15,6 +17,32 @@ int main(int argc, char **argv) {
     QStringList args = app.arguments().mid(1);
     const bool summary = args.removeAll(QStringLiteral("--summary")) > 0;
     QTextStream out(stdout);
+    auto print = [&out](const Findings &f) {
+        for (const Finding &x : f) {
+            out << "  " << levelName(x.level) << ": " << x.text << "\n";
+            if (!x.advice.isEmpty()) out << "      → " << x.advice << "\n";
+        }
+    };
+    if (args.size() == 4 && args[0] == QLatin1String("--bv")) {
+        try {
+            BruceVincentInput in;
+            in.before = loadImpedance(args[1]);
+            in.polarisation = loadCurve(args[2]);
+            in.after = loadImpedance(args[3]);
+            in.symmetricMetalCell = true;
+            BruceVincentDetail d;
+            const Result r = bruceVincent(in, &d);
+            out << (r.reportable() ? "REPORTABLE" : "NOT REPORTABLE") << "\n";
+            for (const Quantity &q : r.values) out << "  " << q.name << " = " << q.value << " ± " << q.error << " " << q.unit << "\n";
+            out << "  fit before " << d.fminBefore << "-" << d.fmaxBefore << " Hz, after " << d.fminAfter << "-" << d.fmaxAfter
+                << " Hz, I0 measured " << d.i0measured << "\n";
+            print(r.findings);
+        } catch (const LoadError &e) {
+            out << e.message() << "\n";
+            return 1;
+        }
+        return 0;
+    }
     if (args.isEmpty()) {
         out << "usage: echemcheck [--summary] FILE...\n";
         return 2;
