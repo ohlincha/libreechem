@@ -771,7 +771,7 @@ Result bruceVincent(const BruceVincentInput &in, BruceVincentDetail *detail) {
                                                 "growing. The value holds for the end of the run.")
                                      .arg(std::abs(d.driftPerHour) * 100, 0, 'f', 1);
             const QString advice = QStringLiteral("Take the 'after' spectrum straight away, and spectra during the "
-                                                  "polarisation to show t+ stays the same.");
+                                                  "polarisation to show t₊ stays the same.");
             r.findings << make(overHalf > 0.25 ? Finding::Stop : Finding::Warning,
                                overHalf > 0.25 ? text + QStringLiteral(" The drift is too large (%1 % over the second half of "
                                                                        "the run) for one number.").arg(overHalf * 100, 0, 'f', 0)
@@ -812,20 +812,34 @@ Result bruceVincent(const BruceVincentInput &in, BruceVincentDetail *detail) {
         r.findings << make(Finding::Stop, QStringLiteral("The steady current is not smaller than the initial current."),
                            QStringLiteral("Check that the right files are combined."));
     // interface stability and the share of the interface
-    if (d.ri0 > 0 && d.riss > 0 && std::abs(d.riss / d.ri0 - 1) > 0.3)
+    // the interface: Bruce–Vincent corrects for a change, but not for one this large (the value then depends on when
+    // the run is stopped); spectra during the run can show it does not
+    const double riChange = d.ri0 > 0 && d.riss > 0 ? d.riss / d.ri0 - 1 : 0;
+    if (std::abs(riChange) > 0.5 && in.during.isEmpty())
+        r.findings << make(Finding::Stop,
+                           QStringLiteral("The interface resistance changed by %1 % during the polarisation: the cell is not "
+                                          "the same at the end, so the value depends on when the run was stopped.")
+                               .arg(riChange * 100, 0, 'f', 0),
+                           QStringLiteral("Condition the cell first (rest, or a few small plating/stripping cycles) until its "
+                                          "spectrum stops changing, then polarise with spectra taken during the run."));
+    else if (std::abs(riChange) > 0.3)
         r.findings << make(Finding::Warning,
-                           QStringLiteral("The interfacial resistance changed by %1 % during the polarisation (a growing "
-                                          "surface film).").arg((d.riss / d.ri0 - 1) * 100, 0, 'f', 0),
-                           QStringLiteral("Let the cell rest until its spectrum is stable before polarising."));
+                           QStringLiteral("The interface resistance changed by %1 % during the polarisation (a growing film).")
+                               .arg(riChange * 100, 0, 'f', 0),
+                           QStringLiteral("Rest the cell until its spectrum is stable before polarising."));
     if (d.rb0 > 0 && d.rbss > 0 && std::abs(d.rbss / d.rb0 - 1) > 0.1)
         r.findings << make(Finding::Warning,
                            QStringLiteral("The electrolyte resistance changed by %1 % between the two spectra.")
                                .arg((d.rbss / d.rb0 - 1) * 100, 0, 'f', 0),
                            QStringLiteral("Temperature change or loss of electrolyte; check the cell."));
     if (d.rb0 > 0 && d.ri0 > 10 * d.rb0)
-        r.findings << make(Finding::Warning,
-                           QStringLiteral("The interface resistance is %1 times the electrolyte's: the result depends mostly "
-                                          "on the interface and is uncertain (Bergstrom et al.).").arg(d.ri0 / d.rb0, 0, 'f', 0),
+        r.findings << make(d.ri0 > 25 * d.rb0 ? Finding::Stop : Finding::Warning,
+                           d.ri0 > 25 * d.rb0
+                               ? QStringLiteral("The interface resistance is %1 times the electrolyte's: a few per cent error in "
+                                                "it moves t₊ more than the value itself can tell (Bergstrom et al.).")
+                                     .arg(d.ri0 / d.rb0, 0, 'f', 0)
+                               : QStringLiteral("The interface resistance is %1 times the electrolyte's: the result depends mostly "
+                                                "on the interface and is uncertain (Bergstrom et al.).").arg(d.ri0 / d.rb0, 0, 'f', 0),
                            metal == QLatin1String("Na")
                                ? QStringLiteral("Report it as indicative. Sodium's interface film grows quickly: cut or roll the "
                                                 "sodium just before assembly, let the cell rest until its impedance is steady, "
@@ -851,19 +865,74 @@ Result bruceVincent(const BruceVincentInput &in, BruceVincentDetail *detail) {
                            QStringLiteral("ΔV is smaller than the voltage across the interface (I·Ri): the inputs are inconsistent."),
                            QStringLiteral("Check ΔV and that the spectra belong to this cell."));
     else if (std::isfinite(t) && (t <= 0 || t >= 1))
-        r.findings << make(Finding::Stop, QStringLiteral("t+ = %1 lies outside 0–1.").arg(t, 0, 'f', 2),
+        r.findings << make(Finding::Stop, QStringLiteral("t₊ = %1 lies outside 0–1.").arg(t, 0, 'f', 2),
                            QStringLiteral("Check the inputs; this cannot be reported."));
+    // t+ along the polarisation: each spectrum during it gives the interface then, the current just before it the
+    // steady current then. A value that keeps moving means no steady state to report.
+    if (!in.during.isEmpty() && std::isfinite(t) && std::isfinite(d.i0) && d.ri0 > 0) {
+        const Curve &cc = in.polarisation;
+        for (const EisData &e : in.during) {
+            const double when = e.meta.setting(QStringLiteral("TPOL"));
+            if (!std::isfinite(when) || cc.t.isEmpty()) continue;
+            double fmin = 0, fmax = 0, rb = kNaN, rbE = 0, ri = kNaN, riE = 0;
+            const FitResult f = fitArcs(c, e, &fmin, &fmax);
+            if (!f.ok || !splitResistances(in.circuit, f, &rb, &rbE, &ri, &riE) || !(ri > 0)) continue;
+            // the current over the last minute (or 3 points) before the spectrum
+            double sum = 0;
+            int used = 0;
+            for (int k = int(cc.t.size()) - 1; k >= 0; --k) {
+                if (cc.t[k] > when) continue;
+                if (cc.t[k] < when - 60 && used >= 3) break;
+                if (std::isfinite(cc.i[k]) && !cc.overloadedAt(k)) sum += std::abs(cc.i[k]), ++used;
+            }
+            if (!used) continue;
+            const double iss = sum / used;
+            d.duringT << when;
+            d.duringRi << ri;
+            d.duringIss << iss;
+            d.duringTplus << tPlus(d.dV, d.i0, iss, d.ri0, ri);
+        }
+        if (!d.duringTplus.isEmpty()) {
+            d.duringT << (cc.t.isEmpty() ? kNaN : cc.t.last());
+            d.duringRi << d.riss;
+            d.duringIss << d.iss;
+            d.duringTplus << t;
+            // the later half of the values: they should agree
+            QStringList shown;
+            for (double x : d.duringTplus) shown << QString::number(x, 'f', 2);
+            const int from = int(d.duringTplus.size()) / 2;
+            double lo = 1e300, hi = -1e300;
+            for (int k = from; k < d.duringTplus.size(); ++k) lo = std::min(lo, d.duringTplus[k]), hi = std::max(hi, d.duringTplus[k]);
+            const double spread = hi - lo;
+            if (spread > std::max(0.05, 3 * tErr))
+                r.findings << make(Finding::Warning,
+                                   QStringLiteral("t₊ is not steady during the polarisation (%1): it changed by %2 in the "
+                                                  "second half.").arg(shown.join(QStringLiteral(", "))).arg(spread, 0, 'f', 2),
+                                   QStringLiteral("Polarise longer, or report the range rather than one value."));
+            else {
+                r.findings << make(Finding::Note,
+                                   QStringLiteral("t₊ during the polarisation: %1. Steady.").arg(shown.join(QStringLiteral(", "))));
+                // the spectra during the run answer the drift warning: t+ does not depend on when the run stops
+                for (Finding &f : r.findings)
+                    if (f.level == Finding::Warning && f.text.startsWith(QLatin1String("The current still drifts"))) {
+                        f.level = Finding::Note;
+                        f.text += QStringLiteral(" The spectra during the run show t₊ does not depend on it.");
+                        f.advice.clear();
+                    }
+            }
+        }
+    }
     r.findings << make(Finding::Note,
                        QStringLiteral("The Bruce–Vincent value assumes an ideal (dilute) electrolyte. For liquid electrolytes "
                                       "near 1 M it is a 'current fraction', comparable only with values measured the same way."));
-    r.values << Quantity{QStringLiteral("Transference number t+"), QString(), t, tErr};
+    r.values << Quantity{QStringLiteral("Transference number t₊"), QString(), t, tErr};
     r.values << Quantity{QStringLiteral("ΔV"), QStringLiteral("mV"), d.dV * 1e3, 0};
-    r.values << Quantity{QStringLiteral("I0"), QStringLiteral("µA"), d.i0 * 1e6, 0};
-    r.values << Quantity{QStringLiteral("Iss"), QStringLiteral("µA"), d.iss * 1e6, 0};
-    r.values << Quantity{QStringLiteral("R interface before"), QStringLiteral("Ω"), d.ri0, ri0Err};
-    r.values << Quantity{QStringLiteral("R interface after"), QStringLiteral("Ω"), d.riss, rissErr};
-    r.values << Quantity{QStringLiteral("R electrolyte before"), QStringLiteral("Ω"), d.rb0, rb0Err};
-    r.values << Quantity{QStringLiteral("R electrolyte after"), QStringLiteral("Ω"), d.rbss, rbssErr};
+    r.values << Quantity{QStringLiteral("Initial current I₀"), QStringLiteral("µA"), d.i0 * 1e6, 0};
+    r.values << Quantity{QStringLiteral("Steady current Iₛₛ"), QStringLiteral("µA"), d.iss * 1e6, 0};
+    r.values << Quantity{QStringLiteral("Interface resistance Rᵢ, before"), QStringLiteral("Ω"), d.ri0, ri0Err};
+    r.values << Quantity{QStringLiteral("Interface resistance Rᵢ, after"), QStringLiteral("Ω"), d.riss, rissErr};
+    r.values << Quantity{QStringLiteral("Electrolyte resistance, before"), QStringLiteral("Ω"), d.rb0, rb0Err};
+    r.values << Quantity{QStringLiteral("Electrolyte resistance, after"), QStringLiteral("Ω"), d.rbss, rbssErr};
     if (detail) *detail = d;
     return r;
 }

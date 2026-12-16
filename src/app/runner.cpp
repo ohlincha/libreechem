@@ -148,13 +148,15 @@ void Runner::work() {
                         break;
                     }
                 e.vdc = q.step.value;
+                e.t0 = t0 + q.eisEveryS;   // how long the cell had been polarised (written to the file)
                 e.vsOcp = q.step.vsOcp;
                 ++n;
                 e.name = QStringLiteral("%1 spectrum %2").arg(q.step.name).arg(n);
                 QVector<Point> spts;
                 const QString title = QStringLiteral("Spectrum during (%1)").arg(duration(t0 + q.eisEveryS));
-                if (!runStep(k, e, QStringLiteral("%1 %2 spectrum %3.DTA").arg(k + 1, 2, 10, QChar('0')).arg(q.step.name).arg(n), title, &spts))
-                    break;
+                const QString sfile = QStringLiteral("%1 %2 spectrum %3.DTA").arg(k + 1, 2, 10, QChar('0')).arg(q.step.name).arg(n);
+                if (!runStep(k, e, sfile, title, &spts)) break;
+                during_ << QDir(folder_).filePath(sfile);
                 emit stepStarted(k, q.step.name);
             }
         } else {
@@ -163,6 +165,7 @@ void Runner::work() {
         if (q.step.kind == Technique::Ocp && !pts.isEmpty()) ocp_ = pts.last().v;   // the settled open circuit
         if (q.analysed) analysed_ << QDir(folder_).filePath(file);
     }
+    analysed_ << during_;   // after the analysed steps' files: the spectra taken during a polarisation
     const bool completed = !stopAll_;
     writeRecord(completed ? QStringLiteral("finished") : QStringLiteral("stopped"));
     emit finished(completed, error);

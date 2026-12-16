@@ -78,6 +78,7 @@ struct BruceVincentInput {
     bool symmetricMetalCell = false;  // the user confirms metal|electrolyte|metal
     QString metal = QStringLiteral("Na");   // "Na" or "Li"
     bool useMeasuredI0 = false;       // default: I0 = dV / (Rb + Ri) from the first spectrum
+    QVector<EisData> during;          // spectra taken during the polarisation, at the same voltage (TPOL: when)
 };
 struct BruceVincentDetail {
     FitResult fitBefore, fitAfter;
@@ -85,6 +86,8 @@ struct BruceVincentDetail {
     double rb0 = kNaN, ri0 = kNaN, rbss = kNaN, riss = kNaN, i0 = kNaN, i0measured = kNaN, iss = kNaN, dV = kNaN;
     double relaxTau = kNaN;      // s, the current's relaxation time
     double driftPerHour = 0;     // fraction of the current per hour, after the relaxation (0: none found)
+    // t+ from each spectrum during the polarisation (with the current just before it), and from the 'after' one
+    QVector<double> duringT, duringRi, duringIss, duringTplus;
 };
 Result bruceVincent(const BruceVincentInput &in, BruceVincentDetail *detail = nullptr);
 
