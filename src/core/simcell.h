@@ -37,6 +37,9 @@ private:
     double m_speed;
     double m_age = 0;                        // s
     double m_tPlus = 0.45;
+    double m_film = 0;                       // interface growth so far (fraction of kRi0)
+    double m_charge = 0;                     // C plated/stripped so far
+    double m_current = 0;                    // A flowing while the clock runs (conditioning)
     std::mt19937 m_rng{12345};
 };
 

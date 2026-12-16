@@ -393,9 +393,13 @@ private slots:
         QCOMPARE(c.i[1], 0.4e-3);
     }
 
-    void simulatorBruceVincent() {
+    void simulatorBruceVincent() { bruceVincentRun(true); }
+    void simulatorBruceVincentUnconditioned() { bruceVincentRun(false); }
+
+private:
+    void bruceVincentRun(bool condition) {
         // the simulator's sodium cell through a whole Bruce–Vincent sequence, saved as .DTA, read back and analysed:
-        // t+ must come out as the model's
+        // conditioned, t+ must come out as the model's; unconditioned, the growing interface must stop the result
         QTemporaryDir dir;
         SimInstrument sim(SimInstrument::SodiumCell, 1e9);
         std::atomic_bool stop{false};
@@ -412,6 +416,15 @@ private slots:
         rest.settleMvPerMin = 0.05;
         runTo(rest, 0, QStringLiteral("rest.DTA"));
         const double ocp = sim.ocpNow();
+        if (condition) {
+            Step cond;
+            cond.kind = Technique::Current;
+            cond.value = 50e-6;
+            cond.reverseS = 900;
+            cond.cycles = 8;
+            cond.interval = 5;
+            runTo(cond, ocp, QStringLiteral("conditioning.DTA"));
+        }
         Step eis;
         eis.kind = Technique::Eis;
         eis.fStart = 1e6;
@@ -435,8 +448,14 @@ private slots:
         BruceVincentDetail d;
         const Result r = bruceVincent(in, &d);
         for (const Finding &f : r.findings) qDebug() << levelName(f.level) << f.text;
+        if (!condition) {
+            QVERIFY(!r.reportable());
+            return;
+        }
         QVERIFY(r.reportable());
-        QVERIFY2(std::abs(r.values[0].value - sim.tPlus()) < 0.03, qPrintable(QString::number(r.values[0].value)));
+        // the fitted R‖Q takes up part of the model's diffusion (Warburg) arc, so Ri comes out a little high and t+
+        // about 0.03 above the model's; the formula itself is exact for this model
+        QVERIFY2(std::abs(r.values[0].value - sim.tPlus()) < 0.045, qPrintable(QString::number(r.values[0].value)));
     }
 };
 

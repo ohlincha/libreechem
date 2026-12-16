@@ -33,7 +33,7 @@ QString techniqueTag(const Step &s) {
     case Technique::Ocp: return QStringLiteral("OCP");
     case Technique::Eis: return QStringLiteral("EIS");
     case Technique::Hold: return QStringLiteral("CA");
-    case Technique::Current: return QStringLiteral("CP");
+    case Technique::Current: return s.reverseS > 0 ? QStringLiteral("±I") : QStringLiteral("CP");
     case Technique::Sweep: return s.lsv ? QStringLiteral("LSV") : QStringLiteral("CV");
     }
     return {};
@@ -57,11 +57,21 @@ QString stepSummary(const SequenceStep &q) {
                QStringLiteral("%1 points/decade").arg(s.perDecade) + dot + QStringLiteral("%1 mV rms").arg(s.vacMv) + dot +
                (s.vdc == 0 && s.vsOcp ? QStringLiteral("at OCP") : QStringLiteral("at ") + mv(s.vdc) + vs(s));
     case Technique::Hold: {
-        QString t = mv(s.value) + vs(s) + dot + duration(s.duration) + dot + QStringLiteral("a point every ") + duration(s.interval);
-        if (q.eisEveryS > 0) t += dot + QStringLiteral("a spectrum every ") + duration(q.eisEveryS);
+        QString t = mv(s.value) + vs(s) + dot +
+                    (q.untilSteady && q.eisEveryS > 0 ? QStringLiteral("until t₊ is steady (≤ %1)").arg(duration(s.duration))
+                                                     : duration(s.duration)) +
+                    dot + QStringLiteral("point every ") + duration(s.interval);
+        if (q.eisEveryS > 0) t += dot + QStringLiteral("spectrum every ") + duration(q.eisEveryS);
         return t;
     }
     case Technique::Current:
+        if (s.reverseS > 0) {
+            QString t = QStringLiteral("±") + engineering(std::abs(s.value), QStringLiteral("A")) + dot +
+                        QStringLiteral("reverse every ") + duration(s.reverseS) + dot + QStringLiteral("%1 cycles").arg(s.cycles);
+            if (q.stableIfPct > 0)
+                t += dot + QStringLiteral("until R steady to %1 % (≤ %2 rounds)").arg(q.stableIfPct).arg(q.maxRounds);
+            return t;
+        }
         return engineering(s.value, QStringLiteral("A")) + dot + duration(s.duration) + dot + QStringLiteral("a point every ") +
                duration(s.interval);
     case Technique::Sweep:
@@ -77,8 +87,8 @@ static double stepSeconds(const SequenceStep &q) {
     const Step &s = q.step;
     switch (s.kind) {
     case Technique::Ocp:
-    case Technique::Hold:
-    case Technique::Current: return s.duration;
+    case Technique::Hold: return s.duration;
+    case Technique::Current: return s.reverseS > 0 ? 2 * s.reverseS * s.cycles : s.duration;
     case Technique::Eis: {
         const int n = std::max(2, int(std::round(std::abs(std::log10(s.fStart / s.fEnd)) * s.perDecade)) + 1);
         double t = 0;
@@ -97,7 +107,14 @@ static double stepSeconds(const SequenceStep &q) {
 double Sequence::expectedSeconds() const {
     double t = 0;
     for (const SequenceStep &q : steps) {
-        t += stepSeconds(q);
+        t += stepSeconds(q) * (q.stableIfPct > 0 ? std::max(1, q.maxRounds) : 1);
+        if (q.step.kind == Technique::Current && q.stableIfPct > 0) {
+            SequenceStep e;
+            e.step.kind = Technique::Eis;
+            for (const SequenceStep &o : steps)
+                if (o.step.kind == Technique::Eis) e = o;
+            t += std::max(1, q.maxRounds) * stepSeconds(e);
+        }
         if (q.step.kind == Technique::Hold && q.eisEveryS > 0) {
             SequenceStep e;
             e.step.kind = Technique::Eis;
@@ -180,9 +197,22 @@ Sequence defaultSequence(int page) {
         hold.step.interval = 10;
         hold.analysed = true;
         hold.eisEveryS = 3600;
+        hold.untilSteady = true;
+        hold.step.duration = 8 * 3600;   // at most: the run ends once t₊ is steady
         SequenceStep after = spectrum(QStringLiteral("Spectrum after"));
         after.step.vdc = 0.010;
-        s.steps << rest(4 * 3600) << spectrum(QStringLiteral("Spectrum before")) << hold << after;
+        // conditioning: small plating/stripping cycles until the interface stops changing (a fresh sodium or lithium
+        // surface keeps growing its film otherwise, and the polarisation then measures a moving target)
+        SequenceStep cond;
+        cond.step.kind = Technique::Current;
+        cond.step.name = QStringLiteral("Conditioning");
+        cond.step.value = 50e-6;
+        cond.step.reverseS = 900;
+        cond.step.cycles = 2;
+        cond.step.interval = 5;
+        cond.stableIfPct = 5;
+        cond.maxRounds = 5;
+        s.steps << rest(4 * 3600) << cond << spectrum(QStringLiteral("Spectrum before")) << hold << after;
         break;
     }
     case 4: {   // stability window

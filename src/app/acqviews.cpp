@@ -3,7 +3,9 @@
 #include "app/plot.h"
 #include "app/theme.h"
 
+#include <QCheckBox>
 #include <QComboBox>
+#include <QTimer>
 #include <QDateTime>
 #include <QDoubleSpinBox>
 #include <QFormLayout>
@@ -125,6 +127,13 @@ SetupView::SetupView(QWidget *parent) : QWidget(parent) {
             rebuildSteps();
             steps_->setCurrentRow(std::clamp(at, 0, int(seq_.steps.size()) - 1));
         });
+    menu->addAction(QStringLiteral("Conditioning (plating/stripping)"), this, [this] {
+        SequenceStep q = defaultSequence(3).steps.value(1);   // the transference sequence's conditioning step
+        const int at = current() + 1;
+        seq_.steps.insert(std::clamp(at, 0, int(seq_.steps.size())), q);
+        rebuildSteps();
+        steps_->setCurrentRow(std::clamp(at, 0, int(seq_.steps.size()) - 1));
+    });
     add->setMenu(menu);
     remove_ = new QPushButton(QStringLiteral("Remove"), seqCard);
     up_ = new QPushButton(QStringLiteral("Move up"), seqCard);
@@ -268,6 +277,8 @@ void SetupView::setCanStart(bool can, const QString &why) {
     startWhy_->setVisible(!can && !why.isEmpty());
 }
 
+QString timeWord(const Sequence &s);
+
 void SetupView::rebuildSteps() {
     const int keep = current();
     steps_->blockSignals(true);
@@ -307,7 +318,7 @@ void SetupView::rebuildSteps() {
     if (keep >= 0 && keep < seq_.steps.size()) steps_->setCurrentRow(keep);
     const int files = int(seq_.steps.size());
     seqTitle_->setText(QStringLiteral("%1 · sequence").arg(seq_.name));
-    seqInfo_->setText(QStringLiteral("about %1 · %2 steps").arg(duration(seq_.expectedSeconds())).arg(files));
+    seqInfo_->setText(QStringLiteral("%1 %2 · %3 steps").arg(timeWord(seq_), duration(seq_.expectedSeconds())).arg(files));
     remove_->setEnabled(seq_.steps.size() > 1);
     updateChecks();
 }
@@ -337,7 +348,7 @@ void SetupView::rebuildSettings() {
                     if (l->textFormat() == Qt::RichText)
                         l->setText(QStringLiteral("%1<br><span style='color:%3;font-size:12px'>%2</span>")
                                        .arg(q.step.name.toHtmlEscaped(), stepSummary(q).toHtmlEscaped(), Theme::current().muted.name()));
-        seqInfo_->setText(QStringLiteral("about %1 · %2 steps").arg(duration(seq_.expectedSeconds())).arg(seq_.steps.size()));
+        seqInfo_->setText(QStringLiteral("%1 %2 · %3 steps").arg(timeWord(seq_), duration(seq_.expectedSeconds())).arg(seq_.steps.size()));
         updateChecks();
     };
     auto num = [&](const QString &label, double v, double lo, double hi, int dec, const QString &suffix, std::function<void(double)> set) {
@@ -386,10 +397,35 @@ void SetupView::rebuildSettings() {
         num(QStringLiteral("Point every"), s->interval, 0.01, 3600, 2, QStringLiteral(" s"), [s](double x) { s->interval = x; });
         num(QStringLiteral("Spectra during"), q.eisEveryS / 60, 0, 10000, 0, QStringLiteral(" min"), [&q](double x) { q.eisEveryS = x * 60; })
             ->setSpecialValueText(QStringLiteral("none"));
+        {
+            auto *c = new QCheckBox(QStringLiteral("Stop when t₊ is steady"), settings_);
+            c->setChecked(q.untilSteady);
+            c->setToolTip(QStringLiteral("t₊ is estimated from each spectrum during the polarisation; the run ends when two in a row "
+                                         "agree within 0.01 (after at least 2 h). Duration is then the longest it may take."));
+            connect(c, &QCheckBox::toggled, this, [&q, changed](bool on) {
+                q.untilSteady = on;
+                changed();
+            });
+            form_->addRow(QString(), c);
+        }
         break;
     case Technique::Current:
         num(QStringLiteral("Current"), s->value * 1e6, -1e6, 1e6, 3, QStringLiteral(" µA"), [s](double x) { s->value = x / 1e6; });
-        num(QStringLiteral("Duration"), s->duration / 3600, 0.01, 1000, 2, QStringLiteral(" h"), [s](double x) { s->duration = x * 3600; });
+        {
+            const bool was = s->reverseS > 0;
+            num(QStringLiteral("Reverse every"), s->reverseS / 60, 0, 10000, 1, QStringLiteral(" min"), [this, s, was](double x) {
+                s->reverseS = x * 60;
+                if ((s->reverseS > 0) != was) QTimer::singleShot(0, this, [this] { rebuildSettings(); });   // other fields apply
+            })->setSpecialValueText(QStringLiteral("never"));
+        }
+        if (s->reverseS > 0) {
+            num(QStringLiteral("Cycles"), s->cycles, 1, 1000, 0, QString(), [s](double x) { s->cycles = int(x); });
+            num(QStringLiteral("Repeat until R"), q.stableIfPct, 0, 100, 1, QStringLiteral(" % steady"), [&q](double x) { q.stableIfPct = x; })
+                ->setSpecialValueText(QStringLiteral("once"));
+            num(QStringLiteral("At most"), q.maxRounds, 1, 100, 0, QStringLiteral(" rounds"), [&q](double x) { q.maxRounds = int(x); });
+        } else {
+            num(QStringLiteral("Duration"), s->duration / 3600, 0.01, 1000, 2, QStringLiteral(" h"), [s](double x) { s->duration = x * 3600; });
+        }
         num(QStringLiteral("Point every"), s->interval, 0.01, 3600, 2, QStringLiteral(" s"), [s](double x) { s->interval = x; });
         break;
     case Technique::Sweep:
@@ -430,6 +466,11 @@ void SetupView::updateChecks() {
         }
         if (eis && eis->step.fEnd > 1) warn << QStringLiteral("Spectra ending above 1 Hz may miss the interface arc.");
         if (!ocp) warn << QStringLiteral("Without a rest first, the cell may still drift.");
+        bool conditioned = false;
+        for (const SequenceStep &q : seq_.steps)
+            if (q.step.kind == Technique::Current && q.step.reverseS > 0) conditioned = true;
+        if (conditioned) ok << QStringLiteral("The cell is conditioned (plating/stripping) before the spectrum.");
+        else warn << QStringLiteral("Metal electrodes: condition first (Add step → plating/stripping) until the spectrum is steady.");
     }
     if (seq_.page == 1 || seq_.page == 2 || seq_.page == 5) {
         if (eis && eis->step.fStart < 1e5) warn << QStringLiteral("Start at 100 kHz or higher to see the electrolyte's resistance.");
@@ -443,6 +484,13 @@ void SetupView::updateChecks() {
         html += QStringLiteral("<div style='margin-bottom:3px'><b style='color:%1'>Warning</b> %2</div>").arg(t.warn.name(), s.toHtmlEscaped());
     checks_->setText(html);
     checks_->setVisible(!html.isEmpty());
+}
+
+// "up to" when a step ends by itself (a rest until stable, conditioning or a polarisation until t₊ is steady)
+QString timeWord(const Sequence &s) {
+    for (const SequenceStep &q : s.steps)
+        if (q.untilSteady || q.stableIfPct > 0 || q.step.settleMvPerMin > 0) return QStringLiteral("up to");
+    return QStringLiteral("about");
 }
 
 // ------------------------------------------------------------------------------------------------------- Measure

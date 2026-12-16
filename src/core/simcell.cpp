@@ -13,7 +13,10 @@ using cd = std::complex<double>;
 // sodium cell
 constexpr double kRb = 12.0;          // electrolyte in the separator, ohm
 constexpr double kRi0 = 40.0;         // interface at assembly, ohm
-constexpr double kFilm = 0.018;       // interface growth, per hour
+constexpr double kFilm = 0.018;       // interface growth of a conditioned cell, per hour
+constexpr double kFresh = 0.4;        // extra growth of a fresh surface, per hour, fading with age and with charge passed
+constexpr double kFreshAge = 6 * 3600;   // s
+constexpr double kFreshCharge = 0.15;    // C: plating/stripping this much settles the surface
 constexpr double kQi = 5e-6, kNi = 0.9;
 constexpr double kSigmaW = 30;        // Warburg, ohm s^-1/2
 constexpr double kTau = 900;          // concentration relaxation, s
@@ -40,7 +43,7 @@ int SimInstrument::rangeFor(double i) {
     return std::clamp(int(std::ceil(std::log10(a / 0.9) + 12)), 3, 11);   // full scale 10^(n-12) A
 }
 
-double SimInstrument::interfaceR() const { return kRi0 * (1 + kFilm * m_age / 3600); }
+double SimInstrument::interfaceR() const { return kRi0 * (1 + m_film); }
 
 double SimInstrument::ocpNow() const {
     switch (m_cell) {
@@ -71,6 +74,9 @@ double SimInstrument::noise(double scale) {
 }
 
 void SimInstrument::wait(double simSeconds, const std::atomic_bool &stop) {
+    if (m_cell == SodiumCell)
+        m_film += (kFilm + kFresh * std::exp(-m_age / kFreshAge) * std::exp(-m_charge / kFreshCharge)) * simSeconds / 3600;
+    m_charge += std::abs(m_current) * simSeconds;
     m_age += simSeconds;
     double ms = simSeconds * 1000 / std::max(1.0, m_speed);
     while (ms > 0 && !stop) {
@@ -163,22 +169,29 @@ bool SimInstrument::run(const Step &s, double ocp, const std::function<void(cons
     }
     case Technique::Current: {
         double t = 0;
-        while (t <= s.duration && !stop) {
+        const double total = s.reverseS > 0 ? 2 * s.reverseS * s.cycles : s.duration;
+        while (t <= total && !stop) {
+            // plating/stripping: the current reverses every reverseS; each half starts its own polarisation
+            const int half = s.reverseS > 0 ? int(t / s.reverseS) : 0;
+            const double i = (half % 2 ? -1 : 1) * s.value, tl = s.reverseS > 0 ? t - half * s.reverseS : t;
             double v = ocpNow();
             switch (m_cell) {
-            case TestCell: v += s.value * (kR0 + kR1 * (1 - std::exp(-t / (kR1 * kC1)))); break;
-            case BlockingCell: v += s.value * kRbBlock + s.value * t / 1e-5; break;   // charging the double layer
-            case SodiumCell: v += s.value * (kRb + interfaceR()) + s.value * kRb * (1 / m_tPlus - 1) * (1 - std::exp(-t / kTau)); break;
+            case TestCell: v += i * (kR0 + kR1 * (1 - std::exp(-tl / (kR1 * kC1)))); break;
+            case BlockingCell: v += i * kRbBlock + i * tl / 1e-5; break;   // charging the double layer
+            case SodiumCell: v += i * (kRb + interfaceR()) + i * kRb * (1 / m_tPlus - 1) * (1 - std::exp(-tl / kTau)); break;
             }
             Point p;
             p.t = t;
             p.v = v + noise(5e-6);
-            p.i = s.value;
-            p.range = rangeFor(s.value);
+            p.i = i;
+            p.range = rangeFor(i);
+            p.cycle = s.reverseS > 0 ? half / 2 + 1 : 1;
             onPoint(p);
+            m_current = i;
             wait(s.interval, stop);
             t += s.interval;
         }
+        m_current = 0;
         return !stop;
     }
     case Technique::Sweep: {

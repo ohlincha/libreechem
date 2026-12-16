@@ -93,6 +93,10 @@ bool writeDta(const QString &path, const Step &s, const QVector<Point> &pts, con
         break;
     case Technique::Current:
         o << "ISTEP1\tQUANT\t" << num(s.value) << "\tStep 1 Current (A)\r\n";
+        if (s.reverseS > 0) {
+            o << "TREV\tQUANT\t" << num(s.reverseS) << "\tReverse every (s)\r\n";
+            o << "CYCLES\tIQUANT\t" << s.cycles << "\tC&ycles (#)\r\n";
+        }
         o << "TSTEP1\tQUANT\t" << num(s.duration) << "\tStep 1 Time (s)\r\n";
         o << "SAMPLETIME\tQUANT\t" << num(s.interval) << "\tSample &Period (s)\r\n";
         break;
