@@ -1,0 +1,99 @@
+name: Build installers
+
+# Every push/PR runs the tests and builds; a tag like v0.1.0 also publishes a
+# GitHub release with the Windows .exe, macOS .dmg and Linux .deb.
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: pip install openpyxl
+      - run: python -m unittest discover -s tests -v
+
+  linux:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: packaging/linux/build_deb.sh
+      - uses: actions/upload-artifact@v4
+        with: { name: linux-deb, path: dist/*.deb }
+
+  windows:
+    needs: test
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: pip install pyinstaller
+      - run: pyinstaller --noconfirm --onefile --windowed --name LibreEchem --icon packaging/icon.ico --add-data "libreechem/gui/icon.png:libreechem/gui" libreechem_app.py
+      - uses: actions/upload-artifact@v4
+        with: { name: windows-exe, path: dist/LibreEchem.exe }
+
+  macos:
+    needs: test
+    strategy:
+      matrix:
+        include:
+          - { runner: macos-latest, arch: AppleSilicon }
+          - { runner: macos-15-intel, arch: Intel }
+    runs-on: ${{ matrix.runner }}
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: pip install pyinstaller
+      - run: |
+          pyinstaller --noconfirm --windowed --name LibreEchem \
+            --osx-bundle-identifier io.github.ohlincha.libreechem \
+            --icon packaging/icon.icns --add-data "libreechem/gui/icon.png:libreechem/gui" \
+            libreechem_app.py
+          mkdir -p dmg && cp -R dist/LibreEchem.app dmg/ && ln -s /Applications dmg/Applications
+          hdiutil create -volname LibreEchem -srcfolder dmg -ov -format UDZO dist/LibreEchem-macOS-${{ matrix.arch }}.dmg
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-dmg-${{ matrix.arch }}
+          path: dist/LibreEchem-macOS-${{ matrix.arch }}.dmg
+
+  release:
+    # Publish whatever built, even if one platform failed (e.g. no macOS runner available).
+    if: ${{ !cancelled() && startsWith(github.ref, 'refs/tags/v') && needs.linux.result == 'success' }}
+    needs: [linux, windows, macos]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { path: out, merge-multiple: true }
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: out/*
+          generate_release_notes: true
+          # v0.x = not yet verified on real hardware
+          prerelease: false
+
+  apt:
+    # rebuild the APT repository (ohlincha/apt) now, rather than at its next timer run
+    if: ${{ !cancelled() && startsWith(github.ref, 'refs/tags/v') && needs.release.result == 'success' }}
+    needs: release
+    runs-on: ubuntu-latest
+    steps:
+      - name: Start the APT rebuild
+        env:
+          GH_TOKEN: ${{ secrets.APT_DISPATCH_TOKEN }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then echo "No APT_DISPATCH_TOKEN secret: skipped"; exit 0; fi
+          gh workflow run publish.yml -R ohlincha/apt --ref main

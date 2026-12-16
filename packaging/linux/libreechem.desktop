@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=LibreEchem
+Comment=Convert Gamry electrochemistry data files to Excel and CSV
+Exec=libreechem %F
+Icon=libreechem
+Terminal=false
+Categories=Science;Education;
+MimeType=application/x-gamry-dta;
