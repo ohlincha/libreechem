@@ -1,0 +1,19 @@
+<h2>Instrument check</h2>
+<p>Checks the potentiostat on a known resistor (or the dummy cell supplied with it) before suspecting a sample.</p>
+<h3>Measuring</h3>
+<ol>
+<li>Measure the resistor with a multimeter and enter that value.</li>
+<li>Connect it like a cell: working and working-sense leads on one side, counter and reference on the other.</li>
+<li><b>DC:</b> run a CV or linear sweep that drives currents through several current ranges (automatic ranging on).</li>
+<li><b>AC:</b> record an impedance spectrum over the full frequency range.</li>
+</ol>
+<h3>What is checked</h3>
+<ul>
+<li>DC: the resistance V/I in each current range, against the tolerance. A single range that fails points to that
+range (for example a faulty range resistor); all ranges failing points to the leads or the resistor.</li>
+<li>AC: the frequency up to which |Z| and the phase stay within tolerance; above it, cables and the instrument's
+bandwidth take over.</li>
+<li>Overloads recorded by the instrument.</li>
+</ul>
+<p>If the resistor passes and a sample still overloads, the settings (current range, amplitude) or the cell are the
+cause, not the instrument.</p>

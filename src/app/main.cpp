@@ -2,6 +2,8 @@
 //   LibreEchem [--method N] [FILE...]       files into the method's inputs (in its order)
 //   LIBREECHEM_SHOT=out.png,SECONDS[,TAB]   save a screenshot (of plot tab TAB) and quit
 //   LIBREECHEM_REPORT=out.pdf               also write the report (pdf or txt) before quitting
+//   LIBREECHEM_HELP=topic                   open that help page; the screenshot is of the help
+#include "app/helpwindow.h"
 #include "app/mainwindow.h"
 
 #include <QApplication>
@@ -25,6 +27,7 @@ int main(int argc, char **argv) {
         args.remove(m, 2);
     }
     if (!args.isEmpty()) w.openFiles(method, args);
+    if (qEnvironmentVariableIsSet("LIBREECHEM_HELP")) HelpWindow::show(qEnvironmentVariable("LIBREECHEM_HELP"), &w);
     const QString shot = qEnvironmentVariable("LIBREECHEM_SHOT");
     if (!shot.isEmpty()) {
         const QString path = shot.section(',', 0, 0);
@@ -34,7 +37,10 @@ int main(int argc, char **argv) {
         QTimer::singleShot(int(secs * 1000), &w, [&w, path] {
             const QString rep = qEnvironmentVariable("LIBREECHEM_REPORT");
             if (!rep.isEmpty()) w.saveReportTo(rep);
-            w.grab().save(path);
+            QWidget *shotOf = &w;
+            for (QWidget *t : QApplication::topLevelWidgets())
+                if (t->isVisible() && t->windowTitle() == QLatin1String("LibreEchem help")) shotOf = t;
+            shotOf->grab().save(path);
             QApplication::quit();
         });
     }

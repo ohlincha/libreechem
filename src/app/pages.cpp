@@ -131,6 +131,10 @@ Page::Page(QWidget *parent) : QWidget(parent) {
     form_->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
     form_->setRowWrapPolicy(QFormLayout::WrapLongRows);
     v->addLayout(form_);
+    auto *help = new QLabel(QStringLiteral("<a href=\"help\">How to measure, what is checked, references</a>"), this);
+    help->setContentsMargins(0, 8, 0, 0);
+    connect(help, &QLabel::linkActivated, this, [this] { emit helpRequested(helpTopic()); });
+    v->addWidget(help);
     v->addStretch(1);
 }
 
@@ -342,6 +346,7 @@ Finding stopFinding(const QString &t, const QString &a = {}) { return Finding{Fi
 // ---- Impedance fit
 class ImpedancePage : public Page {
 public:
+    QString helpTopic() const override { return QStringLiteral("impedance"); }
     bool comparable() const override { return false; }   // a fit, not one number per sample
 public:
     explicit ImpedancePage(QWidget *p) : Page(p) {
@@ -608,6 +613,7 @@ struct CellConstant {
 // ---- Conductivity
 class ConductivityPage : public Page {
 public:
+    QString helpTopic() const override { return QStringLiteral("conductivity"); }
     explicit ConductivityPage(QWidget *p) : Page(p) {
         sampleStep();
         slot_ = new FileSlot(FileSlot::Impedance, this);
@@ -682,6 +688,7 @@ private:
 // ---- MacMullin
 class MacMullinPage : public Page {
 public:
+    QString helpTopic() const override { return QStringLiteral("macmullin"); }
     explicit MacMullinPage(QWidget *p) : Page(p) {
         sampleStep();
         table_ = new QTableWidget(0, 2, this);
@@ -882,6 +889,7 @@ private:
 // ---- Transference number
 class TransferencePage : public Page {
 public:
+    QString helpTopic() const override { return QStringLiteral("transference"); }
     explicit TransferencePage(QWidget *p) : Page(p) {
         sampleStep();
         cell_ = new QCheckBox(QStringLiteral("Li | electrolyte | Li  or  Na | electrolyte | Na"), this);
@@ -1010,6 +1018,7 @@ private:
 // ---- Stability window
 class WindowPage : public Page {
 public:
+    QString helpTopic() const override { return QStringLiteral("window"); }
     explicit WindowPage(QWidget *p) : Page(p) {
         sampleStep();
         slot_ = new FileSlot(FileSlot::Curve, this);
@@ -1086,6 +1095,7 @@ private:
 // ---- Calibration: cell constant
 class CellConstantPage : public Page {
 public:
+    QString helpTopic() const override { return QStringLiteral("cellconstant"); }
         bool analysis() const override { return false; }
     explicit CellConstantPage(QWidget *p) : Page(p) {
         std_ = new QComboBox(this);
@@ -1181,6 +1191,7 @@ private:
 // ---- Calibration: instrument check on a resistor
 class InstrumentPage : public Page {
 public:
+    QString helpTopic() const override { return QStringLiteral("instrument"); }
         bool analysis() const override { return false; }
     explicit InstrumentPage(QWidget *p) : Page(p) {
         r_ = number("chk/r", 0, 0, 1e9, 3, QStringLiteral(" Ω"), QStringLiteral("—"));

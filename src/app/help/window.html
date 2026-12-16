@@ -1,0 +1,24 @@
+<h2>Stability window</h2>
+<p>The potential at which an electrolyte starts to oxidise (or reduce), from a linear sweep.</p>
+<h3>Measuring</h3>
+<ul>
+<li>Working electrode: an inert material (stainless steel, platinum; aluminium if the cathode current collector
+matters). Counter and reference: lithium (or sodium) metal.</li>
+<li>Sweep slowly from the open-circuit voltage (0.1–1 mV/s): fast sweeps push the apparent limit to higher
+voltages.</li>
+<li>Know the electrode area: the limit is defined by current density.</li>
+</ul>
+<h3>Calculation</h3>
+<p>The limit is the potential where the current density first exceeds the threshold (0.01 mA/cm² by default) for
+three points in a row. The value depends on threshold, scan rate and electrode material: report all three with
+it [1].</p>
+<h3>What is checked</h3>
+<ul>
+<li>Electrode area given; scan rate (a warning at 10 mV/s and above).</li>
+<li>Overloads and clipped currents recorded in the file.</li>
+<li>A current above the threshold from the start (short circuit, wrong start potential); if the threshold is never
+reached, the electrolyte is reported stable to at least the end of the sweep.</li>
+</ul>
+<h3>References</h3>
+<p>[1] K. Xu, Nonaqueous liquid electrolytes for lithium-based rechargeable batteries, <i>Chem. Rev.</i> 104 (2004)
+4303.</p>

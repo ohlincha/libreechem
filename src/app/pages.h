@@ -65,11 +65,13 @@ public:
     QString sample() const;              // the sample's name (typed, else the first file's name)
     virtual bool analysis() const { return true; }   // false: a calibration (no sample)
     virtual bool comparable() const { return analysis(); }   // its main result can be compared across samples
+    virtual QString helpTopic() const = 0;                    // the help page for this method
     QString loadError() const { return error_; }
 public slots:
     void recompute();
 signals:
     void updated();
+    void helpRequested(const QString &topic);
 
 protected:
     virtual void compute() = 0;   // sets result_
