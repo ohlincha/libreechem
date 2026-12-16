@@ -5,7 +5,11 @@ battery cycler possibly later). C++17/Qt6 (like LibreDrop); installers by GitHub
 (Inno Setup .exe, universal .dmg, .deb for Debian 13 / Ubuntu 24.04). Version in CMakeLists.txt `project()`.
 
 - The repo holds two programs: **DTA Converter** (released; 0.1.0 was the same converter in Python/Tk under the name
-  LibreEchem) and, later, **LibreEchem** itself (control of the potentiostat, bigger). Don't call the converter
+  LibreEchem) and **LibreEchem** (`src/app`; analysis first: impedance fit, conductivity/cell constant, MacMullin,
+  Bruce–Vincent, stability window, instrument check; control of the potentiostat later).
+- LibreEchem analysis: `src/core/eis.*`, `measure.*`, `checks.*` (Findings: Note/Warning/Stop; a Stop blocks the
+  result), `methods.*`; CLI `echemcheck`; tests `test_eis`. Screenshots: `LIBREECHEM_SHOT=out.png,SECONDS`,
+  `--method N FILE...`. Users include weak students: every result must pass its checks before it can be copied. Don't call the converter
   LibreEchem.
 - `src/core`: `dta.*` (.DTA parser: settings, NOTES, TABLE blocks; CURVE1..n joined with a Cycle column by
   `tableGroups`; numbers print as Python's repr did), `export.*` (xlsx written by hand: inline strings, frozen header;
@@ -16,6 +20,8 @@ battery cycler possibly later). C++17/Qt6 (like LibreDrop); installers by GitHub
   `~/work/instruments/gamry/gamrydata`, 268 .DTA, one empty) are private: `LIBREECHEM_DTA_DIR=... test_dta labFiles`
   runs them; never copy them into the repo. 0.2.0's output was byte-identical to 0.1.0 (Python) on all of them.
 - The Gamry software install on beryllium (`~/work/instruments/gamry/Gamry Instruments`, incl. the Electrochemistry
-  Toolkit) is vendor software: never publish it or excerpts. Control of the potentiostat next: Gamry's own Python
-  API (Echem ToolkitPy / GamryCOM, Windows), used at run time from the user's install.
+  Toolkit) is vendor software: never publish it or excerpts. Control of the potentiostat: our own driver
+  for the 1010E (USB 0BD8:0030), no Gamry software at run time; worked out privately on beryllium
+  (`~/work/instruments/gamry/re`: Ghidra output, VM with a stand-in USB DLL, Tick recordings). LibreEchem never
+  sends a command the vendor software wasn't seen to send, and never uploads vendor firmware.
 - Follow `../knowledge/design/gui-guidelines.md`; About names C. André Ohlin, Umeå University.
