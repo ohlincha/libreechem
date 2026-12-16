@@ -149,8 +149,8 @@ void splitHeader(const QString &h, QString *name, QString *unit) {
     n.replace(QChar(0x2212), QLatin1Char('-'));   // Unicode minus
     static const QRegularExpression bracket(QStringLiteral("^(.*?)\\s*[\\(\\[]([^\\)\\]]*)[\\)\\]]\\s*$"));
     const auto m = bracket.match(n);
-    if (m.hasMatch() && !m.captured(1).endsWith(QStringLiteral("im")) && !m.captured(1).endsWith(QStringLiteral("re"))
-        && !m.captured(1).endsWith(QStringLiteral("Im")) && !m.captured(1).endsWith(QStringLiteral("Re"))) {
+    // "Im(Z)", "Re(Z)": the bracket is the quantity, not a unit; "Z_re (kOhm)" has a unit
+    if (m.hasMatch() && m.captured(2).trimmed().compare(QStringLiteral("Z"), Qt::CaseInsensitive) != 0) {
         n = m.captured(1);
         u = m.captured(2);
     } else if (n.contains('/')) {

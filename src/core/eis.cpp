@@ -634,8 +634,11 @@ FitResult fit(const Circuit &c, const Spectrum &s, const QVector<Parameter> &sta
         QVector<double> up = best.u, um = best.u;
         up[k] += h;
         um[k] -= h;
-        P.residuals(up, &rp);
-        P.residuals(um, &rm);
+        // a step that leaves the circuit's valid range gives no derivative: that parameter is undetermined
+        if (!P.residuals(up, &rp) || !P.residuals(um, &rm) || rp.size() != m || rm.size() != m) {
+            for (int i = 0; i < m; ++i) J[i * n + k] = std::numeric_limits<double>::quiet_NaN();
+            continue;
+        }
         for (int i = 0; i < m; ++i) J[i * n + k] = (rp[i] - rm[i]) / (2 * h);
     }
     for (int i = 0; i < m; ++i)
@@ -650,9 +653,15 @@ FitResult fit(const Circuit &c, const Spectrum &s, const QVector<Parameter> &sta
         if (std::isfinite(d[k])) dmax = std::max(dmax, d[k]);
     }
     QVector<int> act;
+    bool undetermined = false;
     for (int k = 0; k < n; ++k) {
         if (std::isfinite(d[k]) && d[k] > 1e-7 * dmax) act << k;
-        else out.params[P.free[k]].atLimit = true;
+        else {
+            out.params[P.free[k]].atLimit = true;
+            // an exponent at 1 is a legitimate bound (an ideal capacitor); any other parameter run off to its limit
+            // means the circuit does not fit the data: no uncertainties
+            if (out.params[P.free[k]].kind != Parameter::Exponent) undetermined = true;
+        }
     }
     const int na = int(act.size());
     bool good = na > 0;
@@ -677,14 +686,16 @@ FitResult fit(const Circuit &c, const Spectrum &s, const QVector<Parameter> &sta
     if (good) good = invert(S, na, &cs);
     for (int a = 0; a < na; ++a) {
         const int k = act[a], idx = P.free[k];
-        const double var = good ? cs[a * na + a] / (d[k] * d[k]) * out.chi2nu : std::numeric_limits<double>::quiet_NaN();
-        out.params[idx].error = var > 0 && std::isfinite(var) ? std::sqrt(var) * std::abs(dVdU(start[idx], v[idx]))
-                                                               : std::numeric_limits<double>::quiet_NaN();
-        if (!(var > 0) || !std::isfinite(var)) good = false;
+        // the parameter's own (unscaled) variance; a perfect fit (chi2 = 0) gives zero, which is a valid answer
+        const bool posDef = good && cs[a * na + a] > 0;
+        const double var = posDef ? cs[a * na + a] / (d[k] * d[k]) * out.chi2nu : std::numeric_limits<double>::quiet_NaN();
+        out.params[idx].error = var >= 0 && std::isfinite(var) ? std::sqrt(var) * std::abs(dVdU(start[idx], v[idx]))
+                                                                : std::numeric_limits<double>::quiet_NaN();
+        if (!posDef || !(var >= 0) || !std::isfinite(var)) good = false;
     }
     for (int k = 0; k < n; ++k)
         if (out.params[P.free[k]].atLimit) out.params[P.free[k]].error = std::numeric_limits<double>::quiet_NaN();
-    out.determined = good;
+    out.determined = good && !undetermined;
     if (!good) out.message = QStringLiteral("some parameters cannot be told apart (no uncertainties): fix one or use a simpler circuit");
     out.ok = true;
     return out;

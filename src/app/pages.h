@@ -63,6 +63,7 @@ public:
     virtual void openFiles(const QStringList &files);   // into the inputs, in order
     echem::Result result() const { return result_; }
     QString sample() const;              // the sample's name (typed, else the first file's name)
+    void setSample(const QString &name);
     virtual bool analysis() const { return true; }   // false: a calibration (no sample)
     virtual bool comparable() const { return analysis(); }   // its main result can be compared across samples
     virtual QString helpTopic() const = 0;                    // the help page for this method

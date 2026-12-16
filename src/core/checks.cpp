@@ -255,7 +255,7 @@ Findings checkFit(const Circuit &c, const FitResult &r) {
                                 .arg(p.name).arg(p.value, 0, 'f', 3),
                             QStringLiteral("Replace the Q element with a C."));
             else
-                out << make(Finding::Warning,
+                out << make(Finding::Stop,
                             QStringLiteral("%1 ran to the edge of its range (%2): the element is probably not needed.")
                                 .arg(p.name).arg(p.value, 0, 'g', 3),
                             QStringLiteral("Remove it from the circuit."));

@@ -4,6 +4,7 @@
 #include <QHash>
 #include <QMap>
 #include <algorithm>
+#include <QRegularExpression>
 #include <cmath>
 
 namespace echem {
@@ -502,11 +503,24 @@ bool splitResistances(const QString &circuit, const FitResult &f, double *rb, do
     }
     top << cur.trimmed();
     *rb = 0, *ri = 0;
+    // the interface's resistance is the sum of the resistors inside the parallel elements only when each holds one
+    // (R‖Q, R‖C); p(R1,R2,...) or nested elements need the circuit's own DC limit: not supported, said so by the caller
+    static const QRegularExpression rName(QStringLiteral("\\bR\\d+\\b"));
+    for (const QString &t : top)
+        if (t.contains(QLatin1Char('(')) && t.count(rName) > 1) {
+            *rb = *ri = kNaN;
+            *rbErr = *riErr = 0;
+            return false;
+        }
     double vb = 0, vi = 0;
     int nb = 0, ni = 0;
     for (const Parameter &p : f.params) {
         if (p.unit != QStringLiteral("Ω") || p.name.contains('_') || !p.name.startsWith(QLatin1Char('R'))) continue;
-        const double e2 = std::isfinite(p.error) ? p.error * p.error : 0;
+        if (p.atLimit || !std::isfinite(p.error)) {   // an undetermined resistance makes the split undetermined
+            *rb = *ri = kNaN;
+            return false;
+        }
+        const double e2 = p.error * p.error;
         if (top.contains(p.name)) *rb += p.value, vb += e2, ++nb;
         else *ri += p.value, vi += e2, ++ni;
     }
@@ -602,8 +616,9 @@ Result bruceVincent(const BruceVincentInput &in, BruceVincentDetail *detail) {
     const bool split1 = splitResistances(in.circuit, d.fitAfter, &d.rbss, &rbssErr, &d.riss, &rissErr);
     if (!split0 || !split1 || !(d.ri0 > 0) || !(d.riss > 0) || !(d.rb0 > 0))
         r.findings << make(Finding::Stop,
-                           QStringLiteral("The circuit needs a series resistance for the electrolyte and at least one "
-                                          "resistance in a parallel group for the interface."),
+                           QStringLiteral("The electrolyte and interface resistances could not be read from the fits: the "
+                                          "circuit needs a series resistance and one resistance per parallel group, each "
+                                          "determined by the fit."),
                            QStringLiteral("Use R0-p(R1,Q1), or R0-p(R1,Q1)-p(R2,Q2) when the interface shows two arcs."));
 
     // polarisation
@@ -648,6 +663,7 @@ Result bruceVincent(const BruceVincentInput &in, BruceVincentDetail *detail) {
         r.findings << make(Finding::Warning,
                            QStringLiteral("ΔV = %1 mV: larger than the usual 10 mV.").arg(d.dV * 1e3, 0, 'f', 0),
                            QStringLiteral("10 mV keeps the polarisation small."));
+    double issErr = 0;
     if (n < 10) {
         r.findings << make(Finding::Stop, QStringLiteral("The polarisation curve has too few points."));
     } else {
@@ -661,8 +677,9 @@ Result bruceVincent(const BruceVincentInput &in, BruceVincentDetail *detail) {
         QVector<double> tt, ii;
         bool timeOk = true;
         for (int k = 0; k < n; ++k) {
-            if (!std::isfinite(ca.t[k]) || (k > 0 && !(ca.t[k] > ca.t[k - 1]))) timeOk = false;
-            if (ca.t[k] >= from && std::isfinite(ca.i[k])) tt << ca.t[k], ii << std::abs(ca.i[k]);
+            if (!std::isfinite(ca.t[k]) || (k > 0 && ca.t[k] < ca.t[k - 1])) timeOk = false;
+            // points the instrument flagged as overloaded say nothing about the current
+            if (ca.t[k] >= from && std::isfinite(ca.i[k]) && !ca.overloadedAt(k)) tt << ca.t[k], ii << std::abs(ca.i[k]);
         }
         const double run = t1 - t0;
         const int m = int(tt.size());
@@ -670,7 +687,8 @@ Result bruceVincent(const BruceVincentInput &in, BruceVincentDetail *detail) {
             double sse = 1e300, a = kNaN, remaining = 0, remainingErr = 0, c = 0, cErr = 0, tau = kNaN;
         } A, B;
         for (int g = 0; g <= 80 && m >= 8; ++g) {
-            const double tau = run / 100 * std::pow(200.0, g / 80.0);
+            // tau up to the run's length: a longer "relaxation" is indistinguishable from a drift (model B)
+            const double tau = run / 100 * std::pow(100.0, g / 80.0);
             QVector<double> e;
             for (double x : tt) e << std::exp(-(x - from) / tau);
             const Line l = fitLine(e, ii);   // I = intercept + slope * e
@@ -712,22 +730,33 @@ Result bruceVincent(const BruceVincentInput &in, BruceVincentDetail *detail) {
         const Model &use = driftModel ? B : A;
         d.iss = std::isfinite(use.a) && use.a > 0 ? std::abs(ii.isEmpty() ? use.a : ii.last()) : kNaN;
         {   // the steady current: the last 5 % averaged (with a drift, the current at the end, when the "after" spectrum
-            // is taken)
+            // is taken); overloaded and missing points left out
             const int tail = std::max(3, n / 20);
-            double sum = 0;
-            for (int k = n - tail; k < n; ++k) sum += std::abs(ca.i[k]);
-            d.iss = sum / tail;
+            double sum = 0, sum2 = 0;
+            int used = 0;
+            for (int k = n - tail; k < n; ++k)
+                if (std::isfinite(ca.i[k]) && !ca.overloadedAt(k)) sum += std::abs(ca.i[k]), sum2 += ca.i[k] * ca.i[k], ++used;
+            d.iss = used ? sum / used : kNaN;
+            issErr = used > 1 ? std::sqrt(std::max(0.0, sum2 / used - d.iss * d.iss) / (used - 1)) : 0;
         }
         // a remaining decay within twice its own uncertainty is noise, not drift
         const double relax = !(use.a > 0) ? 1 : std::abs(use.remaining) <= 2 * use.remainingErr ? 0 : std::abs(use.remaining) / use.a;
         d.relaxTau = use.tau;
+        // the decline actually seen over the second half (a fit's extrapolation alone does not block)
+        double observedDrop = 1;
+        if (m >= 8) {
+            const int w = std::max(2, m / 10);
+            double a0 = 0, a1 = 0;
+            for (int k = 0; k < w; ++k) a0 += ii[k], a1 += ii[m - 1 - k];
+            observedDrop = a0 > 0 ? (a0 - a1) / a0 : 1;
+        }
         d.driftPerHour = driftModel ? B.c * 3600 / B.a : 0;
         if (!timeOk || !(run > 0) || m < 8)
             r.findings << make(Finding::Stop,
                                QStringLiteral("The polarisation file's times are not increasing, or the second half of the run "
                                               "has fewer than 8 points: the steady state cannot be judged."),
                                QStringLiteral("Record the current at least every few minutes over the whole run."));
-        else if (relax > 0.02)
+        else if (relax > 0.02 && observedDrop > 0.01)
             r.findings << make(Finding::Stop,
                                QStringLiteral("The current has not reached a steady state: it is still about %1 % away "
                                               "from where it is heading.").arg(std::min(relax, 9.99) * 100, 0, 'f', 0),
@@ -738,14 +767,11 @@ Result bruceVincent(const BruceVincentInput &in, BruceVincentDetail *detail) {
                                QStringLiteral("A longer polarisation would make the steady current more certain."));
         if (driftModel && relax <= 0.02) {
             const double overHalf = std::abs(B.c) * (t1 - from) / B.a;
-            const QString text = QStringLiteral("The ions have settled (relaxation time %1 min), but the current still drifts "
-                                                "by %2 % per hour: the interface keeps changing (a growing film). The result "
-                                                "is for the cell at the end of the polarisation, with the spectrum taken "
-                                                "right after it.")
-                                     .arg(B.tau / 60, 0, 'f', 0).arg(std::abs(d.driftPerHour) * 100, 0, 'f', 1);
-            const QString advice = QStringLiteral("Check that the 'after' spectrum was taken straight away. To show that "
-                                                  "the value does not depend on when the polarisation is stopped, take "
-                                                  "spectra during the polarisation (see the help).");
+            const QString text = QStringLiteral("The current still drifts %1 %/h after settling: the interface film is "
+                                                "growing. The value holds for the end of the run.")
+                                     .arg(std::abs(d.driftPerHour) * 100, 0, 'f', 1);
+            const QString advice = QStringLiteral("Take the 'after' spectrum straight away, and spectra during the "
+                                                  "polarisation to show t+ stays the same.");
             r.findings << make(overHalf > 0.25 ? Finding::Stop : Finding::Warning,
                                overHalf > 0.25 ? text + QStringLiteral(" The drift is too large (%1 % over the second half of "
                                                                        "the run) for one number.").arg(overHalf * 100, 0, 'f', 0)
@@ -758,8 +784,12 @@ Result bruceVincent(const BruceVincentInput &in, BruceVincentDetail *detail) {
         if (signFlip)
             r.findings << make(Finding::Warning, QStringLiteral("The current changes sign during the polarisation."),
                                QStringLiteral("Check the connections; a steady current at a constant voltage keeps its sign."));
-        // the measured initial current: the first point after the step
-        d.i0measured = std::abs(ca.i[0]);
+        // the measured initial current: the first usable point after the step
+        for (int k = 0; k < n; ++k)
+            if (std::isfinite(ca.i[k]) && !ca.overloadedAt(k)) {
+                d.i0measured = std::abs(ca.i[k]);
+                break;
+            }
     }
     const double i0calc = d.dV / (d.rb0 + d.ri0);
     d.i0 = in.useMeasuredI0 ? d.i0measured : i0calc;
@@ -812,7 +842,9 @@ Result bruceVincent(const BruceVincentInput &in, BruceVincentDetail *detail) {
         double dRb0 = 0, dRi0 = 0;
         if (in.useMeasuredI0) dRi0 = -d.iss / den;
         else dRb0 = t / d.rb0;
-        tErr = std::sqrt(std::pow(dRss * rissErr, 2) + std::pow(dRb0 * rb0Err, 2) + std::pow(dRi0 * ri0Err, 2));
+        const double dIss = t / d.iss + t * d.riss / den;   // the steady current's own scatter
+        tErr = std::sqrt(std::pow(dRss * rissErr, 2) + std::pow(dRb0 * rb0Err, 2) + std::pow(dRi0 * ri0Err, 2) +
+                         std::pow(dIss * issErr, 2));
     }
     if (std::isfinite(d.dV) && (d.dV - d.i0 * d.ri0 <= 0 || d.dV - d.iss * d.riss <= 0))
         r.findings << make(Finding::Stop,
