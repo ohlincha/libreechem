@@ -617,7 +617,16 @@ Result bruceVincent(const BruceVincentInput &in, BruceVincentDetail *detail) {
         for (double v : ca.v)
             if (std::isfinite(v)) s += v, s2 += v * v, ++m;
         if (m) {
-            d.dV = std::abs(s / m);
+            // a step set "vs open circuit" (Gamry's T flag) is stored against the reference: take the open circuit off
+            double eoc = 0;
+            for (const char *k : {"VSTEP1", "VSTEP2", "VPRESTEP"}) {
+                const QString st = ca.meta.settings.value(QString::fromLatin1(k));
+                if (st.split(' ').value(1) == QLatin1String("T") && std::isfinite(ca.meta.setting(QStringLiteral("EOC")))) {
+                    eoc = ca.meta.setting(QStringLiteral("EOC"));
+                    break;
+                }
+            }
+            d.dV = std::abs(s / m - eoc);
             const double sd = std::sqrt(std::max(0.0, s2 / m - (s / m) * (s / m)));
             if (d.dV > 0 && sd > 0.05 * d.dV)
                 r.findings << make(Finding::Stop,

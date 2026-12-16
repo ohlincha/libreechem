@@ -1,0 +1,72 @@
+// Acquisition: the techniques a method runs, the instrument they run on (the 1010E, or the simulator), and the files
+// they are saved in (Gamry's .DTA text format, so that every program that reads the lab's files reads ours).
+#pragma once
+
+#include "core/measure.h"
+
+#include <QHash>
+#include <QString>
+#include <QVector>
+#include <atomic>
+#include <complex>
+#include <functional>
+
+namespace echem {
+
+enum class Technique {
+    Ocp,       // open circuit: potential against time (optionally until it settles)
+    Eis,       // potentiostatic impedance spectrum
+    Hold,      // constant potential: current against time (chronoamperometry)
+    Current,   // constant current: potential against time (chronopotentiometry)
+    Sweep      // linear sweep or cyclic voltammetry
+};
+QString techniqueName(Technique t);
+
+struct Step {
+    Technique kind = Technique::Ocp;
+    QString name;                  // e.g. "Spectrum before"
+    // Ocp, Hold, Current
+    double duration = 60;          // s
+    double interval = 1;           // s between points
+    double settleMvPerMin = 0;     // Ocp: stop early once the drift is below this (0: run the full duration)
+    double value = 0;              // Hold: V; Current: A
+    bool vsOcp = true;             // potentials against the open circuit measured at the start of the run
+    // Eis
+    double fStart = 1e5, fEnd = 0.1, perDecade = 10, vacMv = 10, vdc = 0;
+    // Sweep
+    double vInit = 0, v1 = 1, v2 = 0, vFinal = 0;   // vInit -> v1 -> v2 (-> v1 ...) ; LSV: vInit -> v1
+    double rate = 0.01, vStep = 0.002;               // V/s, V
+    int cycles = 1;
+    bool lsv = false;
+    double areaCm2 = 1;
+};
+
+struct Point {
+    double t = kNaN, v = kNaN, i = kNaN;   // s, V, A
+    double f = kNaN;                       // Hz (impedance)
+    std::complex<double> z;                // ohm (impedance)
+    int range = -1;                        // current range (as Gamry numbers it)
+    int cycle = 1;
+    bool overload = false;
+};
+
+class Instrument {
+public:
+    virtual ~Instrument() = default;
+    virtual QString name() const = 0;          // shown in the window, e.g. "Simulator: sodium symmetric cell"
+    virtual bool simulated() const = 0;
+    // runs one step; potentials with vsOcp are against ocp (V). Calls onPoint for every point; returns false with
+    // *error set on a fault, or when stopped (then *error is empty).
+    virtual bool run(const Step &s, double ocp, const std::function<void(const Point &)> &onPoint, const std::atomic_bool &stop,
+                     QString *error) = 0;
+};
+
+// the measured points as the analyses take them
+EisData toSpectrum(const QVector<Point> &pts, const Meta &meta);
+Curve toCurve(const Step &s, const QVector<Point> &pts, const Meta &meta);
+
+// a .DTA file: Gamry's text layout (header, settings, the table), readable by its software and by ours
+bool writeDta(const QString &path, const Step &s, const QVector<Point> &pts, const QString &title, double ocp,
+              const QString &notes, const QString &instrument, QString *error);
+
+}  // namespace echem
