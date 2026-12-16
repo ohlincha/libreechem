@@ -39,6 +39,8 @@ struct Step {
     int cycles = 1;
     bool lsv = false;
     double areaCm2 = 1;
+    double t0 = 0;                 // Hold: the cell has been held at this potential for t0 s already (continuing after a
+                                   // spectrum taken at the same potential); times run on from t0
 };
 
 struct Point {

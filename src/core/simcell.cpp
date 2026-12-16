@@ -131,8 +131,8 @@ bool SimInstrument::run(const Step &s, double ocp, const std::function<void(cons
     case Technique::Hold: {
         // against the open circuit measured at the start of the sequence (the cell's emf is taken as constant within it)
         const double dv = s.vsOcp ? s.value : s.value - ocpNow();
-        double t = 0;
-        while (t <= s.duration && !stop) {
+        double t = s.t0;
+        while (t <= s.t0 + s.duration && !stop) {
             double i = 0;
             switch (m_cell) {
             case TestCell: {
@@ -153,7 +153,7 @@ bool SimInstrument::run(const Step &s, double ocp, const std::function<void(cons
             Point p;
             p.t = t;
             p.v = abs(s.value) + noise(2e-6);
-            p.i = i * (1 + noise(0.002));
+            p.i = i * (1 + noise(0.0005));
             p.range = rangeFor(i);
             onPoint(p);
             wait(s.interval, stop);

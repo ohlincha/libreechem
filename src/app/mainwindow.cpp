@@ -1,12 +1,19 @@
 #include "app/mainwindow.h"
 
+#include "app/acqviews.h"
 #include "app/helpwindow.h"
+#include "app/runner.h"
+#include "app/theme.h"
+#include "core/simcell.h"
 #include "app/pages.h"
 #include "app/plot.h"
 #include "app/samples.h"
 
 #include <QApplication>
 #include <QClipboard>
+#include <QComboBox>
+#include <QDir>
+#include <QStandardPaths>
 #include <QDateTime>
 #include <QFileDialog>
 #include <QDialog>
@@ -32,6 +39,8 @@
 #include <QTabWidget>
 #include <QTableWidget>
 #include <QTextBrowser>
+#include <QTimer>
+#include <QStyle>
 #include <QVBoxLayout>
 
 using namespace echem;
@@ -54,6 +63,7 @@ MainWindow::MainWindow() {
     auto *left = new QWidget(this);
     auto *lv = new QVBoxLayout(left);
     list_ = new QListWidget(left);
+    list_->setObjectName(QStringLiteral("methodList"));
     pages_ = makePages(this);
     auto header = [this](const QString &t) {
         auto *it = new QListWidgetItem(t, list_);
@@ -99,10 +109,12 @@ MainWindow::MainWindow() {
     auto *top = new QHBoxLayout;
     headline_ = new QLabel(res);
     QFont hf = headline_->font();
-    hf.setPointSizeF(hf.pointSizeF() * 1.5);
+    hf.setPixelSize(22);
     hf.setBold(true);
     headline_->setFont(hf);
     headline_->setTextFormat(Qt::RichText);
+    headline_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    headline_->setMinimumWidth(120);
     headline_->setTextInteractionFlags(Qt::TextSelectableByMouse);
     top->addWidget(headline_, 1);
     compare_ = new QPushButton(QStringLiteral("Add to comparison"), res);
@@ -136,7 +148,97 @@ MainWindow::MainWindow() {
     split->addWidget(centre);
     split->setStretchFactor(1, 1);
     split->setChildrenCollapsible(false);
-    setCentralWidget(split);
+    left->setMinimumWidth(340);
+    left->setObjectName(QStringLiteral("sidePanel"));
+
+    // the header: the program, the instrument, the three views
+    auto *root = new QWidget(this);
+    root->setObjectName(QStringLiteral("root"));
+    auto *rootL = new QVBoxLayout(root);
+    rootL->setContentsMargins(0, 0, 0, 0);
+    rootL->setSpacing(0);
+    auto *bar = new QFrame(root);
+    bar->setObjectName(QStringLiteral("header"));
+    auto *hl = new QHBoxLayout(bar);
+    hl->setContentsMargins(16, 8, 16, 8);
+    hl->setSpacing(10);
+    auto *logo = new QLabel(bar);
+    logo->setPixmap(QPixmap(QStringLiteral(":/icon.png")).scaled(28, 28, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+    auto *brand = new QLabel(QStringLiteral("LibreEchem"), bar);
+    brand->setProperty("role", "brand");
+    instrumentBox_ = new QComboBox(bar);
+    instrumentBox_->addItem(QStringLiteral("Simulator"));
+    instrumentBox_->addItem(QStringLiteral("Interface 1010E (USB)"));
+    instrumentBox_->setMinimumWidth(170);
+    connect_ = new QPushButton(QStringLiteral("Connect"), bar);
+    connect_->setObjectName(QStringLiteral("connectBtn"));
+    pill_ = new QLabel(bar);
+    pill_->setObjectName(QStringLiteral("statePill"));
+    pill_->setTextFormat(Qt::RichText);
+    sim_ = new QLabel(QStringLiteral("SIMULATOR"), bar);
+    sim_->setObjectName(QStringLiteral("simBanner"));
+    hl->addWidget(logo);
+    hl->addWidget(brand);
+    hl->addSpacing(10);
+    hl->addWidget(instrumentBox_);
+    hl->addWidget(connect_);
+    hl->addWidget(pill_);
+    hl->addWidget(sim_);
+    hl->addStretch(1);
+    auto *segment = new QFrame(bar);
+    segment->setObjectName(QStringLiteral("segment"));
+    auto *sl = new QHBoxLayout(segment);
+    sl->setContentsMargins(4, 4, 4, 4);
+    sl->setSpacing(2);
+    for (const QString &t : {QStringLiteral("Set up"), QStringLiteral("Measure"), QStringLiteral("Results")}) {
+        auto *b = new QPushButton(t, segment);
+        b->setProperty("seg", true);
+        b->setCheckable(true);
+        b->setMinimumWidth(92);
+        const int v = int(seg_.size());
+        connect(b, &QPushButton::clicked, this, [this, v] { showView(v); });
+        sl->addWidget(b);
+        seg_ << b;
+    }
+    hl->addWidget(segment);
+    rootL->addWidget(bar);
+
+    views_ = new QStackedWidget(root);
+    setup_ = new SetupView(views_);
+    measure_ = new MeasureView(views_);
+    auto *results = new QWidget(views_);
+    auto *resL = new QVBoxLayout(results);
+    resL->setContentsMargins(8, 8, 8, 0);
+    resL->addWidget(split);
+    views_->addWidget(setup_);
+    views_->addWidget(measure_);
+    views_->addWidget(results);
+    rootL->addWidget(views_, 1);
+    setCentralWidget(root);
+
+    commLeft_ = new QLabel(this);
+    commRight_ = new QLabel(this);
+    statusBar()->addWidget(commLeft_, 1);
+    statusBar()->addPermanentWidget(commRight_);
+    statusBar()->setSizeGripEnabled(false);
+
+    connect(connect_, &QPushButton::clicked, this, [this] {
+        if (runner_ && runner_->running()) return;
+        if (inst_) inst_.reset();
+        else connectSimulator();
+        updateHeader();
+    });
+    connect(instrumentBox_, &QComboBox::currentIndexChanged, this, [this] { updateHeader(); });
+    connect(setup_, &SetupView::startRequested, this, &MainWindow::startRun);
+    connect(measure_, &MeasureView::stopRequested, this, [this] {
+        if (runner_) runner_->stop();
+    });
+    connect(measure_, &MeasureView::finishStepRequested, this, [this] {
+        if (runner_) runner_->finishStep();
+    });
+    connect(measure_, &MeasureView::showResults, this, [this] { showView(2); });
+    connect(measure_, &MeasureView::readingsChanged, this, [this] { updateHeader(); });
+    speed_ = qEnvironmentVariableIsSet("LIBREECHEM_SIM_SPEED") ? qEnvironmentVariable("LIBREECHEM_SIM_SPEED").toDouble() : 100;
 
     connect(compare_, &QPushButton::clicked, this, &MainWindow::addToComparison);
     connect(copy_, &QPushButton::clicked, this, &MainWindow::copyResult);
@@ -164,7 +266,93 @@ MainWindow::MainWindow() {
     const int start = QSettings().value("method", 0).toInt();
     for (int r = 0; r < rowToPage_.size(); ++r)
         if (rowToPage_[r] == std::clamp(start, 0, int(pages_.size()) - 1)) list_->setCurrentRow(r);
-    resize(1500, 860);
+    showView(2);
+    updateHeader();
+    resize(1229, 691);
+}
+
+QString MainWindow::dataRoot() const {
+    const QString env = qEnvironmentVariable("LIBREECHEM_DATA");
+    if (!env.isEmpty()) return env;
+    return QSettings().value("data/root", QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation) + QStringLiteral("/LibreEchem")).toString();
+}
+
+void MainWindow::showView(int v) {
+    views_->setCurrentIndex(v);
+    for (int k = 0; k < seg_.size(); ++k) seg_[k]->setChecked(k == v);
+    updateHeader();
+}
+
+void MainWindow::connectSimulator() {
+    instrumentBox_->setCurrentIndex(0);
+    // the cell follows the method (set when the run starts)
+    inst_ = std::make_shared<echem::SimInstrument>(echem::SimInstrument::TestCell, speed_);
+    updateHeader();
+}
+
+void MainWindow::updateHeader() {
+    const bool running = runner_ && runner_->running();
+    const bool sim = instrumentBox_->currentIndex() == 0;
+    const Theme &t = Theme::current();
+    auto pill = [&](const QColor &dot, const QString &bold, const QString &rest) {
+        pill_->setText(QStringLiteral("<span style='color:%1'>●</span>&nbsp; <b>%2</b>&nbsp; <span style='color:%3'>%4</span>")
+                           .arg(dot.name(), bold.toHtmlEscaped(), t.muted.name(), rest.toHtmlEscaped()));
+    };
+    if (running) pill(t.accent, inst_->simulated() ? inst_->name().section(QStringLiteral(": "), 1) : inst_->name(), QStringLiteral("measuring"));
+    else if (inst_) pill(t.green, inst_->name().section(':', 0, 0), QStringLiteral("ready"));
+    else pill(t.faint, QStringLiteral("Files only"), QStringLiteral("no instrument"));
+    sim_->setVisible(inst_ && inst_->simulated());
+    connect_->setText(inst_ ? QStringLiteral("Disconnect") : QStringLiteral("Connect"));
+    connect_->setProperty("connected", bool(inst_));
+    connect_->style()->unpolish(connect_);
+    connect_->style()->polish(connect_);
+    connect_->setEnabled(!running && (sim || inst_));
+    instrumentBox_->setEnabled(!inst_);
+    // the 1010E: our own driver is not released until every command it sends has been seen in a recording
+    if (!sim && !inst_) setup_->setCanStart(false, QStringLiteral("The Interface 1010E cannot be controlled yet: measure on the simulator, or open files in Results."));
+    else if (!inst_) setup_->setCanStart(false, QStringLiteral("Connect an instrument or the simulator to measure."));
+    else setup_->setCanStart(!running, running ? QStringLiteral("A run is in progress.") : QString());
+    QStringList left;
+    if (inst_) {
+        left << inst_->name();
+        if (running && !measure_->readings().isEmpty()) left << measure_->readings();
+        if (inst_->simulated()) left << QStringLiteral("%1× speed").arg(speed_);
+    } else {
+        left << QStringLiteral("No instrument · files only");
+    }
+    commLeft_->setText(left.join(QStringLiteral(" · ")));
+    commRight_->setText(runner_ ? QStringLiteral("Data saved as it is measured · %1").arg(QDir::toNativeSeparators(runner_->folder()))
+                                : QStringLiteral("Saving to %1").arg(QDir::toNativeSeparators(dataRoot())));
+}
+
+void MainWindow::startRun() {
+    if (!inst_ || (runner_ && runner_->running())) return;
+    const echem::Sequence seq = setup_->sequence();
+    const CellRecord cell = setup_->cell();
+    if (inst_->simulated()) inst_ = std::make_shared<echem::SimInstrument>(seq.simCell, speed_);
+    QString cellDir = cell.name;
+    cellDir.replace(QRegularExpression(QStringLiteral("[/\\\\:*?\"<>|]")), QStringLiteral("-"));
+    const QString folder = QDir(dataRoot()).filePath(QStringLiteral("cells/%1/%2 %3")
+                                                         .arg(cellDir, QDateTime::currentDateTime().toString(QStringLiteral("yyyy-MM-dd HHmm")), seq.name));
+    delete runner_;
+    runner_ = new Runner(inst_, seq, cell, folder, this);
+    measure_->begin(seq, cell, inst_->name(), inst_->simulated() ? speed_ : 1);
+    measure_->attach(runner_);
+    connect(runner_, &Runner::finished, this, &MainWindow::runFinished);
+    runner_->start();
+    showView(1);
+    updateHeader();
+}
+
+void MainWindow::runFinished(bool completed, const QString &error) {
+    measure_->end(completed, error);
+    const echem::Sequence seq = setup_->sequence();
+    if (seq.page >= 0 && seq.page < pages_.size() && !runner_->analysedFiles().isEmpty()) {
+        openFiles(seq.page, runner_->analysedFiles());
+        if (Page *p = pages_[seq.page]; p && !runner_->analysedFiles().isEmpty()) Q_UNUSED(p);
+    }
+    if (resultsWhenDone_) showView(2);
+    QTimer::singleShot(0, this, [this] { updateHeader(); });
 }
 
 Page *MainWindow::page() const { return pages_.value(stack_->currentIndex()); }
@@ -272,7 +460,6 @@ void MainWindow::refresh() {
     compare_->setEnabled(has && r.reportable());
     save_->setEnabled(has);
     clear_->setEnabled(has);
-    statusBar()->showMessage(has ? p->title() : QStringLiteral("%1: no data").arg(p->title()));
 }
 
 QString MainWindow::report() const {

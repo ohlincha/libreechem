@@ -14,6 +14,7 @@
 #include <QLineEdit>
 #include <QMimeData>
 #include <QPushButton>
+#include <QFontInfo>
 #include <QSettings>
 #include <QSpinBox>
 #include <QTableWidget>
@@ -166,7 +167,7 @@ void Page::note(const QString &text) {
     auto *l = new QLabel(text, this);
     l->setWordWrap(true);
     QFont f = l->font();
-    f.setPointSizeF(f.pointSizeF() * 0.9);
+    f.setPixelSize(std::max(9, int(QFontInfo(f).pixelSize() * 0.9)));
     l->setFont(f);
     l->setForegroundRole(QPalette::PlaceholderText);
     form_->addRow(l);

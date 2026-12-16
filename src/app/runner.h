@@ -1,0 +1,57 @@
+#pragma once
+// Runs a sequence on an instrument in a worker thread: each step's points come to the window as they are measured,
+// and are saved as .DTA in the run's folder while the step runs (every few seconds) and when it ends, so that a crash
+// loses at most a few seconds. The run's record (cell.json in the run folder) is written at the start and the end.
+#include "core/sequence.h"
+
+#include <QElapsedTimer>
+#include <QJsonObject>
+#include <QObject>
+#include <QStringList>
+#include <QThread>
+#include <atomic>
+#include <memory>
+
+struct CellRecord {
+    QString name, electrodes, electrolyte, separator;
+    double areaCm2 = 1;
+    QJsonObject toJson() const;
+    QString notes() const;   // for the files' NOTES
+};
+
+class Runner : public QObject {
+    Q_OBJECT
+public:
+    // folder: where the files go (made if needed)
+    Runner(std::shared_ptr<echem::Instrument> inst, const echem::Sequence &seq, const CellRecord &cell, const QString &folder,
+           QObject *parent = nullptr);
+    ~Runner() override;
+    void start();
+    void stop();         // ends the run (the files so far stay)
+    void finishStep();   // ends the current step and goes on with the next
+    bool running() const { return thread_ && thread_->isRunning(); }
+    QString folder() const { return folder_; }
+    QStringList analysedFiles() const { return analysed_; }   // in the order of the analysed steps
+    double ocp() const { return ocp_; }
+
+signals:
+    void stepStarted(int step, const QString &title);      // title: "Spectrum during (1 h)" for an interleaved one
+    void point(int step, const echem::Point &p);
+    void stepDone(int step, const QString &file);
+    void logLine(const QString &text);
+    void finished(bool completed, const QString &error);   // completed: every step ran to its end (or was finished early)
+
+private:
+    void work();
+    bool runStep(int k, echem::Step s, const QString &file, const QString &title, QVector<echem::Point> *pts);
+    void writeRecord(const QString &status) const;
+    std::shared_ptr<echem::Instrument> inst_;
+    echem::Sequence seq_;
+    CellRecord cell_;
+    QString folder_;
+    QThread *thread_ = nullptr;
+    std::atomic_bool halt_{false}, stopAll_{false};
+    double ocp_ = 0;
+    QStringList analysed_, files_;
+    QString started_;
+};

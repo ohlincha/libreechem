@@ -5,6 +5,7 @@
 //   LIBREECHEM_HELP=topic                   open that help page; the screenshot is of the help
 #include "app/helpwindow.h"
 #include "app/mainwindow.h"
+#include "app/theme.h"
 
 #include <QApplication>
 #include <QCheckBox>
@@ -18,6 +19,7 @@ int main(int argc, char **argv) {
     QApplication::setApplicationVersion(QStringLiteral(LIBREECHEM_VERSION));
     QGuiApplication::setDesktopFileName(QStringLiteral("io.github.ohlincha.libreechem"));
     QApplication::setWindowIcon(QIcon(QStringLiteral(":/icon.png")));
+    Theme::apply(&app, qEnvironmentVariable("LIBREECHEM_THEME", QStringLiteral("dark")));
     MainWindow w;
     w.show();
     QStringList args = app.arguments().mid(1);
@@ -28,6 +30,14 @@ int main(int argc, char **argv) {
         args.remove(m, 2);
     }
     if (!args.isEmpty()) w.openFiles(method, args);
+    // screenshots of acquisition: LIBREECHEM_VIEW=setup|measure|results, LIBREECHEM_RUN=1 connects the simulator and
+    // starts the Set up view's method
+    const QString view = qEnvironmentVariable("LIBREECHEM_VIEW");
+    if (view == QLatin1String("setup")) w.showView(0);
+    if (view == QLatin1String("measure")) w.showView(1);
+    if (qEnvironmentVariableIsSet("LIBREECHEM_CONNECT") || qEnvironmentVariableIsSet("LIBREECHEM_RUN")) w.connectSimulator();
+    if (qEnvironmentVariableIsSet("LIBREECHEM_RUN")) w.startRun();
+    if (view == QLatin1String("results-after")) w.showResultsWhenDone();
     // pictures for the README: tick named check boxes (LIBREECHEM_CHECK=symmetricCell,...)
     for (const QString &name : qEnvironmentVariable("LIBREECHEM_CHECK").split(',', Qt::SkipEmptyParts))
         for (QCheckBox *b : w.findChildren<QCheckBox *>(name)) b->setChecked(true);

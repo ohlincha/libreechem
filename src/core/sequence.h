@@ -1,0 +1,39 @@
+// A method as a sequence of steps: what Set up edits, Measure runs, and Results analyses. Each built-in method knows
+// which of its steps' files go into the analysis, and which simulated cell shows it.
+#pragma once
+
+#include "core/acquire.h"
+#include "core/simcell.h"
+
+namespace echem {
+
+struct SequenceStep {
+    Step step;
+    bool analysed = false;    // its file goes into the analysis (in the order of the analysed steps)
+    double eisEveryS = 0;     // Hold: a spectrum at the same potential every this many s (0: none)
+};
+
+struct Sequence {
+    int page = -1;            // the analysis page that takes the files (-1: none)
+    QString name;
+    QVector<SequenceStep> steps;
+    SimInstrument::Cell simCell = SimInstrument::TestCell;
+    double expectedSeconds() const;   // the time the steps take (the longest a rest may last)
+};
+
+// the built-in sequence for an analysis page (pages in the window's order), or for a single technique (page -1)
+Sequence defaultSequence(int page);
+Sequence singleTechnique(Technique t);
+// one line describing a step's settings, e.g. "1 MHz → 0.1 Hz · 10 points/decade · 10 mV rms · at OCP"
+QString stepSummary(const SequenceStep &s);
+// a short label of the technique: OCP, EIS, CA, CP, CV, LSV
+QString techniqueTag(const Step &s);
+// "4 h", "42 min", "30 s"
+QString duration(double s);
+// "1 MHz", "0.1 Hz", "10 mV", "10 µA"
+QString engineering(double v, const QString &unit, int digits = 3);
+
+// a file name for step k of a sequence ("02 Spectrum before.DTA")
+QString stepFileName(int k, const SequenceStep &s);
+
+}  // namespace echem

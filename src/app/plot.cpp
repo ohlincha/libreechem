@@ -2,6 +2,7 @@
 
 #include <QFontDatabase>
 #include <QMouseEvent>
+#include <QFontInfo>
 #include <QPainter>
 #include <QPainterPath>
 #include <algorithm>
@@ -141,7 +142,7 @@ void Plot::paintEvent(QPaintEvent *) {
     bounds();
     const QRectF r = area();
     QFont small = font();
-    small.setPointSizeF(font().pointSizeF() * 0.9);
+    small.setPixelSize(std::max(9, int(QFontInfo(font()).pixelSize() * 0.9)));
     p.setFont(small);
     // axes: ticks and grid
     auto axis = [&](bool horizontal) {
