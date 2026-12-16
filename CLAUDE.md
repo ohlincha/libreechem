@@ -9,8 +9,8 @@ battery cycler possibly later). C++17/Qt6 (like LibreDrop); installers by GitHub
   Bruce–Vincent, stability window, instrument check; control of the potentiostat later).
 - LibreEchem analysis: `src/core/eis.*`, `measure.*`, `checks.*` (Findings: Note/Warning/Stop; a Stop blocks the
   result), `methods.*`; CLI `echemcheck`; tests `test_eis`. Screenshots: `LIBREECHEM_SHOT=out.png,SECONDS`,
-  `--method N FILE...`. Users include weak students: every result must pass its checks before it can be copied. Don't call the converter
-  LibreEchem.
+  `--method N FILE...`. Users include weak students: every result must pass its checks before it can be copied.
+- Don't call the converter LibreEchem.
 - `src/core`: `dta.*` (.DTA parser: settings, NOTES, TABLE blocks; CURVE1..n joined with a Cycle column by
   `tableGroups`; numbers print as Python's repr did), `export.*` (xlsx written by hand: inline strings, frozen header;
   CSV UTF-8 BOM, comma/decimal point by default), `zipwriter.*` (deflate via qCompress, no Zip64), `convert.*`
