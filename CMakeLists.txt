@@ -29,6 +29,8 @@ add_executable(dtaconvert src/cli/main.cpp)
 target_link_libraries(dtaconvert PRIVATE echem_core)
 add_executable(echemcheck src/cli/check.cpp)
 target_link_libraries(echemcheck PRIVATE echem_core)
+add_executable(g1010probe src/cli/g1010probe.cpp)
+target_link_libraries(g1010probe PRIVATE echem_core)
 
 option(LIBREECHEM_GUI "Build the graphical program" ON)
 if(LIBREECHEM_GUI)

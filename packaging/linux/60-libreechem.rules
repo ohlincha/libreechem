@@ -1,0 +1,3 @@
+# LibreEchem: access for the logged-in user to the Gamry Interface 1010E (USB 0bd8:0030)
+# Install: sudo cp 60-libreechem.rules /etc/udev/rules.d/ && sudo udevadm control --reload && replug the instrument
+SUBSYSTEM=="usb", ATTRS{idVendor}=="0bd8", ATTRS{idProduct}=="0030", MODE="0660", TAG+="uaccess"
