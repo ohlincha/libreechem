@@ -4,6 +4,7 @@
 #include <QHash>
 #include <QMap>
 #include <algorithm>
+#include <QDateTime>
 #include <QRegularExpression>
 #include <cmath>
 
@@ -570,6 +571,13 @@ FitResult fitArcs(const Circuit &c, const EisData &e, double *fmin, double *fmax
 }
 
 double tPlus(double dV, double i0, double iss, double r0, double rss) { return bruceVincent(dV, i0, iss, r0, rss); }
+
+// when a file's measurement started (DATE "2026-11-12" or "2026-1-5", TIME "8:25:55"); invalid if unknown
+QDateTime startOf(const Meta &m) {
+    const QDate d = QDate::fromString(m.date.trimmed(), QStringLiteral("yyyy-M-d"));
+    const QTime t = QTime::fromString(m.time.trimmed(), QStringLiteral("H:mm:ss"));
+    return d.isValid() && t.isValid() ? QDateTime(d, t) : QDateTime();
+}
 }  // namespace
 
 Result bruceVincent(const BruceVincentInput &in, BruceVincentDetail *detail) {
@@ -652,6 +660,55 @@ Result bruceVincent(const BruceVincentInput &in, BruceVincentDetail *detail) {
         }
     }
     d.dV = std::abs(d.dV);
+    // a step set against the reference (not vs open circuit): in a symmetric cell the reference is the other electrode,
+    // so the cell sees the set voltage minus its own open circuit, measured with the spectrum before
+    {
+        bool vsRef = false;
+        for (const char *k : {"VSTEP1", "VPRESTEP"})
+            if (ca.meta.settings.value(QString::fromLatin1(k)).split(' ').value(1) == QLatin1String("F")) vsRef = true;
+        const double eoc = in.before.meta.setting(QStringLiteral("EOC"));
+        if (vsRef && std::isfinite(eoc) && std::abs(eoc) > 0.002 && !std::isfinite(in.dV) && d.dV > 0) {
+            const double seen = std::abs(d.dV - eoc);
+            r.findings << make(std::abs(seen - d.dV) > 0.2 * d.dV ? Finding::Stop : Finding::Warning,
+                               QStringLiteral("The polarisation was set to %1 mV against the reference, but the cell's open "
+                                              "circuit was %2 mV: the cell saw about %3 mV, not %1 mV.")
+                                   .arg(d.dV * 1e3, 0, 'f', 0).arg(eoc * 1e3, 0, 'f', 0).arg(seen * 1e3, 0, 'f', 0),
+                               QStringLiteral("Set the step 'vs open circuit'. A symmetric sodium cell should rest near "
+                                              "0 mV; %1 mV means the two electrodes differ: rebuild or rest the cell.")
+                                   .arg(eoc * 1e3, 0, 'f', 0));
+        }
+    }
+    // the order and timing of the three files: the spectra must be taken right before and right after the polarisation
+    {
+        const QDateTime b = startOf(in.before.meta), c = startOf(ca.meta), a = startOf(in.after.meta);
+        // a simulated run is written faster than its own time: its clock times say nothing about the gaps
+        const bool clockKnown = !ca.meta.settings.value(QStringLiteral("PSTAT")).contains(QLatin1String("Simulator"));
+        if (clockKnown && b.isValid() && c.isValid() && a.isValid() && !ca.t.isEmpty()) {
+            const double runS = ca.t.last() - ca.t.first();
+            const double gapBefore = b.secsTo(c) / 60.0, gapAfter = (c.secsTo(a) - runS) / 60.0;
+            if (gapBefore < -1 || gapAfter < -5)
+                r.findings << make(Finding::Stop,
+                                   QStringLiteral("The files are not in the order spectrum, polarisation, spectrum (by their "
+                                                  "start times)."),
+                                   QStringLiteral("Check that the right three files are combined."));
+            else {
+                if (gapAfter > 10)
+                    r.findings << make(Finding::Stop,
+                                       QStringLiteral("The spectrum after was taken %1 after the polarisation ended: the "
+                                                      "steady state had relaxed and the interface had changed.")
+                                           .arg(gapAfter > 90 ? QStringLiteral("%1 h").arg(gapAfter / 60, 0, 'f', 1)
+                                                              : QStringLiteral("%1 min").arg(gapAfter, 0, 'f', 0)),
+                                       QStringLiteral("Take it straight after the polarisation (a sequence does this)."));
+                if (gapBefore > 30)
+                    r.findings << make(Finding::Warning,
+                                       QStringLiteral("The polarisation started %1 after the spectrum before: the interface "
+                                                      "may have changed in between.")
+                                           .arg(gapBefore > 90 ? QStringLiteral("%1 h").arg(gapBefore / 60, 0, 'f', 1)
+                                                               : QStringLiteral("%1 min").arg(gapBefore, 0, 'f', 0)),
+                                       QStringLiteral("Start the polarisation right after the spectrum."));
+            }
+        }
+    }
     if (!(d.dV > 0))
         r.findings << make(Finding::Stop, QStringLiteral("The applied voltage is unknown."), QStringLiteral("Enter ΔV."));
     else if (d.dV > 0.05)
