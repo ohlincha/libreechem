@@ -61,6 +61,9 @@ struct EtDetail {
 Result electronTransfer(const EtInput &in, EtDetail *detail = nullptr);
 // Laviron's peak separation (V) of a surface-bound couple for m = ks·RT/(nFv) and α (numerical, Butler–Volmer)
 double lavironSeparation(double m, double alpha);
+// Nicholson's ψ for a peak separation n·ΔEp (mV) at 25 °C, from his Table I (Anal. Chem. 37, 1351, 1965; α = 0.5,
+// switching 141/n mV past E½): ln ψ interpolated linearly in n·ΔEp between the table's rows; NaN outside 61–212 mV
+double nicholsonPsi(double nDeltaEpMv);
 
 // ---- differential pulse and square-wave voltammetry
 struct PulseData {

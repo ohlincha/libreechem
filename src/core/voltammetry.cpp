@@ -203,6 +203,17 @@ Result doubleLayerCapacitance(const CdlInput &in, CdlDetail *detail) {
 
 // ================================================================== electron transfer
 
+double nicholsonPsi(double x) {
+    // Nicholson (1965) Table I: ψ and n·ΔEp (mV), 25 °C
+    static const double psi[] = {20, 7, 6, 5, 4, 3, 2, 1, 0.75, 0.5, 0.35, 0.25, 0.1};
+    static const double dep[] = {61, 63, 64, 65, 66, 68, 72, 84, 92, 105, 121, 141, 212};
+    if (!(x >= dep[0] && x <= dep[12])) return kNaN;
+    int k = 0;
+    while (k < 11 && x > dep[k + 1]) ++k;
+    const double w = (x - dep[k]) / (dep[k + 1] - dep[k]);
+    return std::exp(std::log(psi[k]) * (1 - w) + std::log(psi[k + 1]) * w);
+}
+
 double lavironSeparation(double m, double alpha) {
     // dθ/dξ = m [(1 − θ) e^{(1−α)ξ} − θ e^{−αξ}], ξ = nF(E − E°')/RT swept up then down; backward Euler
     const double reach = 18 + 2.5 * std::max(0.0, -std::log(m)) / std::min(alpha, 1 - alpha);
@@ -313,16 +324,17 @@ Result electronTransfer(const EtInput &in, EtDetail *detail) {
                                QStringLiteral("Enter D, or n, the concentration and the area (D from Randles–Ševčík)."));
             return done();
         }
-        // Lavagnini et al. (2004): ψ = (−0.6288 + 0.0021 X)/(1 − 0.017 X), X = n·ΔEp in mV, within 63 … 200 mV
+        // Nicholson's Table I: ψ from n·ΔEp (scaled to 25 °C: ΔEp is proportional to T), within 63 … 212 mV (ψ 7 … 0.1;
+        // below 63 mV ψ rises steeply and the separation can no longer be told from the reversible 59 mV)
         QVector<double> ks;
         int reversible = 0, wide = 0;
         for (int k = 0; k < m; ++k) {
-            const double x = n * d.dEp[k] * 1e3;
+            const double x = n * d.dEp[k] * 1e3 * 298.15 / T;
             double psi = kNaN, k0 = kNaN;
             if (x < 63) ++reversible;
-            else if (x > 200) ++wide;
+            else if (x > 212) ++wide;
             else {
-                psi = (-0.6288 + 0.0021 * x) / (1 - 0.017 * x);
+                psi = nicholsonPsi(x);
                 k0 = psi * std::sqrt(kPi * d.dUsed * f * d.rate[k]);
                 ks << k0;
             }
@@ -346,7 +358,7 @@ Result electronTransfer(const EtInput &in, EtDetail *detail) {
                                        QStringLiteral("Enter the cell resistance, or use only the slower rates."));
             } else {
                 r.findings << make(Finding::Note, QStringLiteral("Only one scan rate lies in Nicholson's range: k₀ has no uncertainty estimate."),
-                                   QStringLiteral("Add faster rates (ΔEp between 63/n and 200/n mV)."));
+                                   QStringLiteral("Add faster rates (ΔEp between 63/n and 212/n mV)."));
             }
             r.values << Quantity{QStringLiteral("Standard rate constant k₀ (Nicholson)"), QStringLiteral("cm/s"), d.k0Mean, d.k0Err};
         } else if (reversible == m) {
@@ -357,12 +369,12 @@ Result electronTransfer(const EtInput &in, EtDetail *detail) {
                                QStringLiteral("Faster scan rates (or a microelectrode) are needed to measure k₀."));
         } else {
             r.findings << make(Finding::Warning,
-                               QStringLiteral("The peak separation exceeds 200/n mV at %1 rate(s) and is reversible at the rest: "
+                               QStringLiteral("The peak separation exceeds 212/n mV at %1 rate(s) and is reversible at the rest: "
                                               "Nicholson's range is not reached.").arg(wide),
                                QStringLiteral("Use rates between these, and enter the cell resistance."));
         }
         if (wide > 0 && !ks.isEmpty())
-            r.findings << make(Finding::Note, QStringLiteral("%1 rate(s) with ΔEp above 200/n mV are outside Nicholson's range and left out.").arg(wide));
+            r.findings << make(Finding::Note, QStringLiteral("%1 rate(s) with ΔEp above 212/n mV are outside Nicholson's range and left out.").arg(wide));
         r.values << Quantity{QStringLiteral("Peak separation at the fastest rate"), QStringLiteral("mV"), d.dEp.last() * 1e3, 0};
         r.values << Quantity{QStringLiteral("Diffusion coefficient used"), QStringLiteral("cm²/s"), d.dUsed, 0};
     } else {
