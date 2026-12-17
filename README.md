@@ -22,15 +22,21 @@ it can be copied or reported, and the findings say what to do when it doesn't.
   window (threshold and tangent onset), cyclic voltammetry (peaks, b-value, capacitive share, Randles–Ševčík D),
   chronoamperometry (charge, steady state, decay time, Cottrell D), galvanostatic cycling of symmetric Na/Li cells
   (overpotential per cycle, short circuits, Sand's transition time; V/I of a resistor), charge–discharge of
-  capacitors and batteries (capacitance, ESR, efficiencies, retention, self-discharge), cell constant and instrument
-  check.
+  capacitors and batteries (capacitance, ESR, efficiencies, retention, self-discharge), corrosion (Tafel slopes and
+  icorr with a Butler–Volmer fit and Tafel lines, polarisation resistance, corrosion rate by ASTM G102, cyclic
+  polarisation: breakdown and repassivation potentials, corrosion potential and its drift), rotating disc (Levich D or
+  n, Koutecký–Levich kinetic current), Mott–Schottky (flat-band potential, carrier density, frequency dispersion),
+  exchange current from the charge-transfer resistance, cell constant and instrument check.
+- Every analysis can also be measured: Set up holds a sequence for each (with its checks before Start), and the
+  simulator has cells for them (corroding steel, a stainless steel that pits, a rotating disc, a semiconductor).
 - Reads Gamry .DTA files and CSV. A CV run steps through several scan rates in one file; Gamry's one file per rate
   works too. An overloaded rate stops, is kept apart, and the faster rates are skipped.
 - Uncertainties (k = 1) on every result, a comparison across samples, PDF reports with all plots, inputs and findings.
 
 ![LibreEchem: cyclic voltammetry over five scan rates (simulated redox couple)](docs/libreechem.png)
 
-Command line checker: `echemcheck --summary FILE…`, `echemcheck --cv FILE…`, `--window`, `--ca`, `--cp`, `--gcd`.
+Command line checker: `echemcheck --summary FILE…`, `echemcheck --cv FILE…`, `--window`, `--ca`, `--cp`, `--gcd`,
+`--corrosion`, `--rde`, `--mott-schottky`, `--kinetics`; `--simulate KEY DIR` writes a simulator run's files.
 
 ## LibreCycler
 

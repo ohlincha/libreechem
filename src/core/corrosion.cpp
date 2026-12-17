@@ -555,7 +555,7 @@ Result tafel(const TafelInput &in, TafelDetail *detail) {
     const double b = sternGeary(ba, bc);
     d.rate = corrosionRate(icorr, in.ew, in.density);
     d.rateErr = std::isfinite(d.rate) ? d.rate * icorrErr / icorr : 0;
-    r.values << scaled(QStringLiteral("Corrosion current density icorr"), icorr, icorrErr, QStringLiteral("A/cm²"));
+    r.values << scaled(QStringLiteral("Corrosion current icorr"), icorr, icorrErr, QStringLiteral("A/cm²"));
     r.values << Quantity{QStringLiteral("Corrosion potential Ecorr"), QStringLiteral("V"), useBv ? d.ecorr : d.ecorrT, useBv ? d.ecorrErr : 0};
     r.values << Quantity{QStringLiteral("Anodic Tafel slope βa"), QStringLiteral("mV/decade"), ba * 1e3, (useBv ? d.baErr : d.anodic.slopeErr) * 1e3};
     if (std::isfinite(bc))
@@ -566,7 +566,7 @@ Result tafel(const TafelInput &in, TafelDetail *detail) {
                            QStringLiteral("Choose the metal to convert icorr into mm/year (ASTM G102)."));
     if (std::isfinite(b)) {
         r.values << Quantity{QStringLiteral("Stern–Geary B"), QStringLiteral("mV"), b * 1e3, 0};
-        r.values << Quantity{QStringLiteral("Polarisation resistance B/icorr"), QStringLiteral("Ω·cm²"), b / icorr, b / icorr * icorrErr / icorr};
+        r.values << Quantity{QStringLiteral("Rp = B/icorr"), QStringLiteral("Ω·cm²"), b / icorr, b / icorr * icorrErr / icorr};
     }
     if (useBv && std::isfinite(d.icorrT)) r.values << scaled(QStringLiteral("icorr from the Tafel lines"), d.icorrT, 0, QStringLiteral("A/cm²"));
     return done();
@@ -661,7 +661,7 @@ Result polarisationResistance(const LprInput &in, LprDetail *detail) {
     if (std::isfinite(d.b)) {
         d.icorr = d.b / d.rp;
         d.icorrErr = d.icorr * d.rpErr / d.rp;
-        r.values << scaled(QStringLiteral("Corrosion current density icorr = B/Rp"), d.icorr, d.icorrErr, QStringLiteral("A/cm²"));
+        r.values << scaled(QStringLiteral("Corrosion current icorr"), d.icorr, d.icorrErr, QStringLiteral("A/cm²"));
         r.values << Quantity{QStringLiteral("Stern–Geary B"), QStringLiteral("mV"), d.b * 1e3, 0};
         d.rate = corrosionRate(d.icorr, in.ew, in.density);
         d.rateErr = std::isfinite(d.rate) ? d.rate * d.rpErr / d.rp : 0;
@@ -1158,9 +1158,10 @@ Result rotatingDisc(const RdeInput &in, RdeDetail *detail) {
         r.values << Quantity{QStringLiteral("Levich slope"), QStringLiteral("µA·s^½"), d.levSlope * 1e6, d.levSlopeErr * 1e6};
         r.findings << make(Finding::Note, QStringLiteral("Enter n and the concentration for D, or D and the concentration for n."));
     }
-    if (std::isfinite(d.ik)) r.values << scaled(QStringLiteral("Kinetic current ik at %1").arg(volts(eKl)), d.ik, d.ikErr, QStringLiteral("A"));
+    if (std::isfinite(d.ik)) r.values << scaled(QStringLiteral("Kinetic current ik"), d.ik, d.ikErr, QStringLiteral("A"));
     if (std::isfinite(d.nKl)) r.values << Quantity{QStringLiteral("Electrons n (Koutecký–Levich)"), QString(), d.nKl, d.nKlErr};
     r.values << Quantity{QStringLiteral("Limiting current read at"), QStringLiteral("V"), eLim, 0};
+    if (std::isfinite(d.ik)) r.values << Quantity{QStringLiteral("ik read at"), QStringLiteral("V"), eKl, 0};
     if (std::isfinite(d.nLev) && std::isfinite(d.d)) r.values << Quantity{QStringLiteral("Electrons n (Levich)"), QString(), d.nLev, d.nLevErr};
     return done();
 }
@@ -1391,10 +1392,10 @@ Result chargeTransfer(const KineticsInput &in, KineticsDetail *detail) {
                            QStringLiteral("Use 5–10 mV rms."));
     const double tK = in.tempC + 273.15, rel = d.rctErr / d.rct;
     if (in.corroding) {
-        r.values << Quantity{QStringLiteral("Polarisation resistance Rp = R1·A"), QStringLiteral("Ω·cm²"), d.rct * d.area, d.rctErr * d.area};
+        r.values << Quantity{QStringLiteral("Polarisation resistance Rp"), QStringLiteral("Ω·cm²"), d.rct * d.area, d.rctErr * d.area};
         if (in.bV > 0) {
             const double ic = in.bV / (d.rct * d.area);
-            r.values.insert(0, scaled(QStringLiteral("Corrosion current density icorr = B/Rp"), ic, ic * rel, QStringLiteral("A/cm²")));
+            r.values.insert(0, scaled(QStringLiteral("Corrosion current icorr"), ic, ic * rel, QStringLiteral("A/cm²")));
             const double cr = corrosionRate(ic, in.ew, in.density);
             if (std::isfinite(cr)) r.values << Quantity{QStringLiteral("Corrosion rate"), QStringLiteral("mm/year"), cr, cr * rel};
             r.values << Quantity{QStringLiteral("Stern–Geary B"), QStringLiteral("mV"), in.bV * 1e3, 0};
@@ -1407,7 +1408,7 @@ Result chargeTransfer(const KineticsInput &in, KineticsDetail *detail) {
     } else {
         const double i0 = kRgas * tK / (in.electrons * kFaradayC * d.rct);
         r.values << scaled(QStringLiteral("Exchange current density j₀"), i0 / d.area, i0 / d.area * rel, QStringLiteral("A/cm²"));
-        r.values << Quantity{QStringLiteral("Charge-transfer resistance Rct·A"), QStringLiteral("Ω·cm²"), d.rct * d.area, d.rctErr * d.area};
+        r.values << Quantity{QStringLiteral("Charge-transfer resistance"), QStringLiteral("Ω·cm²"), d.rct * d.area, d.rctErr * d.area};
         if (in.concMolL > 0) {
             const double c = in.concMolL * 1e-3;   // mol/cm³
             const double k0 = kRgas * tK / (std::pow(in.electrons * kFaradayC, 2) * d.area * d.rct * c);
@@ -1419,7 +1420,7 @@ Result chargeTransfer(const KineticsInput &in, KineticsDetail *detail) {
                            QStringLiteral("j₀ = RT/(nF·Rct) holds at the equilibrium potential of one redox couple; on a corroding metal use "
                                           "the corroding mode."));
     }
-    if (std::isfinite(d.ru)) r.values << Quantity{QStringLiteral("Series (cell) resistance R0"), QStringLiteral("Ω"), d.ru, d.fit.params[k0].error};
+    if (std::isfinite(d.ru)) r.values << Quantity{QStringLiteral("Cell resistance R0"), QStringLiteral("Ω"), d.ru, d.fit.params[k0].error};
     return done();
 }
 

@@ -124,8 +124,8 @@ public:
         table->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
         if (!numberHeader.isEmpty()) table->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
         table->setSelectionBehavior(QAbstractItemView::SelectRows);
-        table->setMinimumHeight(120);
-        table->setMaximumHeight(170);
+        table->setMinimumHeight(90);
+        table->setMaximumHeight(140);
         v->addWidget(table);
         auto *b = new QHBoxLayout;
         auto *add = new QPushButton(addText, this);
@@ -225,19 +225,20 @@ public:
         mode_ = new QComboBox(this);
         for (PolKind k : {PolKind::Tafel, PolKind::Lpr, PolKind::Cyclic, PolKind::Ocp}) mode_->addItem(polKindName(k), int(k));
         step(QStringLiteral("Measurement"), mode_);
-        area_ = number("corr/area", 0, 0, 1000, 4, QStringLiteral(" cm²"), QStringLiteral("From the file"));
-        step(QStringLiteral("Exposed area"), area_);
-        ru_ = number("corr/ru", 0, 0, 1e6, 2, QStringLiteral(" Ω"), QStringLiteral("— (no correction)"));
-        ru_->setToolTip(QStringLiteral("High-frequency intercept of an impedance spectrum of the same cell"));
-        step(QStringLiteral("Cell resistance"), ru_);
+        area_ = number("corr/area", 0, 0, 1000, 4, QStringLiteral(" cm²"), QStringLiteral("Area from file"));
+        ru_ = number("corr/ru", 0, 0, 1e6, 2, QStringLiteral(" Ω"), QStringLiteral("Ru — (none)"));
+        ru_->setToolTip(QStringLiteral("Cell resistance: the high-frequency intercept of an impedance spectrum of the same cell"));
+        areaRow_ = pairOf(area_, ru_);
+        step(QStringLiteral("Area, cell resistance"), areaRow_);
         ba_ = number("corr/ba", 0, 0, 1000, 0, QStringLiteral(" mV/dec"), QStringLiteral("βa —"));
         bc_ = number("corr/bc", 0, 0, 10000, 0, QStringLiteral(" mV/dec"), QStringLiteral("βc ∞"));
         ba_->setToolTip(QStringLiteral("Anodic Tafel slope (from a Tafel scan of a twin sample)"));
         bc_->setToolTip(QStringLiteral("Cathodic Tafel slope; leave at ∞ for a diffusion-limited cathode"));
+        b_ = number("corr/b", 0, 0, 500, 1, QStringLiteral(" mV"), QStringLiteral("B —"));
+        b_->setToolTip(QStringLiteral("Stern–Geary B, used when the Tafel slopes are not given"));
         slopes_ = pairOf(ba_, bc_);
-        step(QStringLiteral("Tafel slopes βa, βc"), slopes_);
-        b_ = number("corr/b", 0, 0, 500, 1, QStringLiteral(" mV"), QStringLiteral("— (from the slopes)"));
-        step(QStringLiteral("or Stern–Geary B"), b_);
+        slopes_->layout()->addWidget(b_);
+        step(QStringLiteral("βa, βc or B"), slopes_);
         metal_ = new MetalChoice(this, QStringLiteral("corr/metal"));
         step(QStringLiteral("Metal"), metal_->combo);
         form_->addRow(QString(), metal_->other);
@@ -359,10 +360,9 @@ private:
     void showRows() {
         const PolKind k = kind();
         const bool tl = k == PolKind::Tafel || k == PolKind::Lpr;
-        form_->setRowVisible(area_, k != PolKind::Ocp);
-        form_->setRowVisible(ru_, tl);
+        form_->setRowVisible(areaRow_, k != PolKind::Ocp);
+        ru_->setVisible(tl);
         form_->setRowVisible(slopes_, k == PolKind::Lpr);
-        form_->setRowVisible(b_, k == PolKind::Lpr);
         form_->setRowVisible(metal_->combo, tl);
         form_->setRowVisible(metal_->other, tl && metal_->isOther());
         form_->setRowVisible(thr_, k == PolKind::Cyclic);
@@ -397,8 +397,11 @@ private:
         tv.yLabel = QStringLiteral("Potential%1 (V)").arg(d.maxIrDrop > 0 ? QStringLiteral(", iR-corrected") : QString());
         Plot::Series m = series(cData, false, true, QStringLiteral("Measured")), ml = series(cData, true, false, QString());
         m.size = 2;
+        // the log axis: from a twentieth of icorr (the points at Ecorr itself go to zero)
+        const double ic0 = d.bvOk ? d.icorr : std::isfinite(d.icorrT) ? d.icorrT : jmax * 1e-5;
+        const double cut = std::max(ic0 / 20, jmax * 1e-7);
         for (int k = 0; k < d.e.size(); ++k) {
-            if (d.j[k] != 0) m.pts << QPointF(std::abs(d.j[k]) * js.f, d.e[k]);
+            if (std::abs(d.j[k]) >= cut) m.pts << QPointF(std::abs(d.j[k]) * js.f, d.e[k]);
             ml.pts << QPointF(d.e[k], d.j[k] * js.f);
         }
         tv.series << m;
@@ -409,7 +412,7 @@ private:
             for (int k = 0; k <= 300; ++k) {
                 const double e = d.ecorr - d.window + 2 * d.window * k / 300.0, eta = e - d.ecorr;
                 const double j = lim ? d.icorr * (std::pow(10, eta / d.ba) - 1) : d.icorr * (std::pow(10, eta / d.ba) - std::pow(10, -eta / d.bc));
-                if (j != 0) f.pts << QPointF(std::abs(j) * js.f, e);
+                if (std::abs(j) >= cut) f.pts << QPointF(std::abs(j) * js.f, e);
                 fl.pts << QPointF(e, j * js.f);
             }
             tv.series << f;
@@ -476,14 +479,14 @@ private:
         for (int k = 0; k < d.e.size(); ++k) {
             Plot::Series &s = k <= d.apex ? fw : rv;
             Plot::Series &sl = k <= d.apex ? fl : rl;
-            if (d.j[k] != 0) s.pts << QPointF(std::abs(d.j[k]) * js.f, d.e[k]);
+            if (std::abs(d.j[k]) >= jmax * 1e-6) s.pts << QPointF(std::abs(d.j[k]) * js.f, d.e[k]);
             sl.pts << QPointF(d.e[k], d.j[k] * js.f);
         }
         pv.series << fw << rv;
         lin.series << fl << rl;
         double jlo = INFINITY;
         for (double j : d.j)
-            if (std::abs(j) > 0) jlo = std::min(jlo, std::abs(j));
+            if (std::abs(j) >= jmax * 1e-6) jlo = std::min(jlo, std::abs(j));
         auto hline = [&](double e, const QColor &c, const QString &label) {
             Plot::Series s = series(c, true, false, label);
             s.pts << QPointF(jlo * js.f, e) << QPointF(jmax * js.f, e);
@@ -523,7 +526,7 @@ private:
     FileSlot *slot_;
     QComboBox *mode_;
     QDoubleSpinBox *area_, *ru_, *ba_, *bc_, *b_, *thr_;
-    QWidget *slopes_;
+    QWidget *slopes_, *areaRow_;
     MetalChoice *metal_;
     QLabel *note_;
     Curve c_;
@@ -808,9 +811,9 @@ public:
         step(QStringLiteral("Concentration of each form"), conc_);
         b_ = number("kin/b", 0, 0, 500, 1, QStringLiteral(" mV"), QStringLiteral("— (no icorr)"));
         b_->setToolTip(QStringLiteral("Stern–Geary B = βa·βc / (2.303(βa+βc)), from a Tafel scan"));
-        step(QStringLiteral("Stern–Geary B"), b_);
         metal_ = new MetalChoice(this, QStringLiteral("kin/metal"));
-        step(QStringLiteral("Metal"), metal_->combo);
+        bRow_ = pairOf(b_, metal_->combo);
+        step(QStringLiteral("Stern–Geary B, metal"), bRow_);
         form_->addRow(QString(), metal_->other);
         connect(slot_, &FileSlot::changed, this, [this](const QString &path) {
             error_.clear();
@@ -896,8 +899,7 @@ private:
     void showRows() {
         const bool corr = mode_->currentIndex() == 1;
         form_->setRowVisible(conc_, !corr);
-        form_->setRowVisible(b_, corr);
-        form_->setRowVisible(metal_->combo, corr);
+        form_->setRowVisible(bRow_, corr);
         form_->setRowVisible(metal_->other, corr && metal_->isOther());
         int n = 0;
         for (int r = 0; r < form_->rowCount(); ++r) {
@@ -912,6 +914,7 @@ private:
     QDoubleSpinBox *area_, *temp_, *conc_, *b_;
     QSpinBox *n_;
     MetalChoice *metal_;
+    QWidget *bRow_;
     EisData e_;
     bool loaded_ = false;
     KineticsDetail d_;
