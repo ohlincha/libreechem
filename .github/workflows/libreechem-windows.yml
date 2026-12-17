@@ -90,14 +90,24 @@ jobs:
         env: { QT_QPA_PLATFORM: offscreen }
         run: |
           $app = "C:\LibreEchem-test"
-          $p = Start-Process "dist\LibreEchem-$env:LE_VERSION-${{ matrix.suffix }}-x64-Setup.exe" -Wait -PassThru -ArgumentList `
+          $p = Start-Process "dist\LibreEchem-$env:LE_VERSION-${{ matrix.suffix }}-x64-Setup.exe" -PassThru -ArgumentList `
                  "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CURRENTUSER", "/DIR=$app", "/LOG=setup.log"
+          # a step that hangs fails within minutes, with what it got to (not at the job's time limit)
+          if (-not $p.WaitForExit(300000)) { $p.Kill(); Get-Content setup.log -ErrorAction SilentlyContinue; throw "setup did not finish in 5 min" }
           if ($p.ExitCode -ne 0) { Get-Content setup.log; throw "setup failed ($($p.ExitCode))" }
+          Get-ChildItem $app | ForEach-Object { $_.Name }
           $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot;$env:SystemRoot\System32\WindowsPowerShell\v1.0"
           $env:LIBREECHEM_SHOT = "$PWD\shot2.png,4"
-          $g = Start-Process "$app\LibreEchem.exe" -Wait -PassThru -NoNewWindow
+          $env:LIBREECHEM_DATA = "$PWD\le-data2"
+          $g = Start-Process "$app\LibreEchem.exe" -PassThru -NoNewWindow
+          if (-not $g.WaitForExit(120000)) { $g.Kill(); throw "installed LibreEchem did not quit in 2 min" }
           if (-not (Test-Path shot2.png)) { throw "installed GUI did not run ($($g.ExitCode))" }
+          $env:LIBRECYCLER_SHOT = "$PWD\shot4.png,4"
+          $c = Start-Process "$app\LibreCycler.exe" -PassThru -NoNewWindow
+          if (-not $c.WaitForExit(120000)) { $c.Kill(); throw "installed LibreCycler did not quit in 2 min" }
+          if (-not (Test-Path shot4.png)) { throw "installed LibreCycler did not run ($($c.ExitCode))" }
       - uses: actions/upload-artifact@v4
         with: { name: "libreechem-${{ matrix.suffix }}", path: "dist/LibreEchem-*-Setup.exe", if-no-files-found: error }
       - uses: actions/upload-artifact@v4
+        if: always()
         with: { name: "shots-${{ matrix.suffix }}", path: "shot*.png", retention-days: 7 }
