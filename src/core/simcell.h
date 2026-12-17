@@ -37,6 +37,7 @@ class SimInstrument : public Instrument {
 public:
     enum Cell { TestCell, BlockingCell, SodiumCell, RedoxCell, CapacitorCell, ResistorCell, CorrodingCell, PassiveCell, RdeCell,
                 SemiconductorCell, IntercalationCell };
+    static bool validSampleCount(const Step &step);
     explicit SimInstrument(Cell cell, double speed = 100);   // speed: simulated seconds per real second
     QString name() const override;
     bool simulated() const override { return true; }

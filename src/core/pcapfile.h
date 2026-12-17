@@ -26,7 +26,7 @@ struct TcpSegment {
     double time = 0;
     quint32 srcIp = 0, dstIp = 0;   // host order (192.168.1.37 = 0xC0A80125)
     quint16 srcPort = 0, dstPort = 0;
-    quint32 seq = 0;
+    quint32 seq = 0, ack = 0;
     quint8 flags = 0;               // FIN 0x01, SYN 0x02, RST 0x04, PSH 0x08, ACK 0x10
     QByteArray payload;
 };
@@ -64,7 +64,7 @@ private:
 // writes a pcapng file: one section, one interface; packets as given
 class PcapngWriter {
 public:
-    bool open(const QString &path, int linkType, QString *error);
+    bool open(const QString &path, int linkType, QString *error, bool newOnly = false);
     void openMemory(int linkType);                 // into a byte array (see bytes())
     bool write(const CapturedPacket &p);
     void close();

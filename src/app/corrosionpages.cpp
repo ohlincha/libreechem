@@ -221,6 +221,8 @@ public:
     explicit CorrosionPage(QWidget *p) : Page(p) {
         sampleStep();
         slot_ = new FileSlot(FileSlot::Curve, this);
+        slot_->setFamilies({QStringLiteral("corrosion"), QStringLiteral("lsv"), QStringLiteral("ocp")},
+                           QStringLiteral("a polarisation or potential record"));
         step(QStringLiteral("Polarisation or potential file"), slot_);
         mode_ = new QComboBox(this);
         for (PolKind k : {PolKind::Tafel, PolKind::Lpr, PolKind::Cyclic, PolKind::Ocp}) mode_->addItem(polKindName(k), int(k));
@@ -281,7 +283,7 @@ public:
     QVector<FileSlot *> slots_() const override { return {slot_}; }
     QStringList inputs() const override {
         QStringList l{QStringLiteral("%1: %2").arg(mode_->currentText(), slot_->path())};
-        if (kind() != PolKind::Ocp) l << QStringLiteral("Area: %1 cm²").arg(tafelD_.area > 0 ? tafelD_.area : area_->value());
+        if (kind() != PolKind::Ocp) l << QStringLiteral("Area: %1 cm²").arg(kind() == PolKind::Tafel ? tafelD_.area : kind() == PolKind::Lpr ? lprD_.area : cycD_.area);
         if (kind() == PolKind::Tafel || kind() == PolKind::Lpr)
             l << QStringLiteral("Cell resistance: %1 Ω; metal: %2").arg(ru_->value()).arg(metal_->text());
         if (kind() == PolKind::Lpr)
@@ -448,18 +450,18 @@ private:
         Plot::Series m = series(cData, false, true, QStringLiteral("Measured")), ml = series(cData, true, false, QString());
         m.size = 2;
         for (int k = 0; k < d.e.size(); ++k) {
-            m.pts << QPointF(d.j[k] * js.f, d.e[k]);
+            m.pts << QPointF(d.j[k] * js.f, d.e[k] - d.j[k] * ru_->value() * d.area);
             m.faded << (std::abs(d.e[k] - d.ecorr) > 0.01);
             ml.pts << QPointF(d.e[k], d.j[k] * js.f);
         }
         nv.series << m;
         lin.series << ml;
-        if (std::isfinite(d.slope)) {
+        if (std::isfinite(d.rp)) {
             double jlo = INFINITY, jhi = -INFINITY;
             for (int k = 0; k < d.e.size(); ++k)
                 if (std::abs(d.e[k] - d.ecorr) <= 0.01) jlo = std::min(jlo, d.j[k]), jhi = std::max(jhi, d.j[k]);
-            Plot::Series f = series(cFit, true, false, QStringLiteral("Slope at i = 0: %1 Ω·cm²").arg(fmt(d.slope)));
-            for (double j : {jlo, jhi}) f.pts << QPointF(j * js.f, d.intercept + d.slope * j);
+            Plot::Series f = series(cFit, true, false, QStringLiteral("Rp at i = 0: %1 Ω·cm²").arg(fmt(d.rp)));
+            for (double j : {jlo, jhi}) f.pts << QPointF(j * js.f, d.ecorr + d.rp * j);
             nv.series << f;
         }
         return {nv, lin};
@@ -546,6 +548,7 @@ public:
     explicit RdePage(QWidget *p) : Page(p) {
         sampleStep();
         files_ = new FileList(this, QStringLiteral("Add sweeps…"), QStringLiteral("rpm"), false);
+        connect(files_->remove, &QPushButton::clicked, this, [this] { errors_.clear(); recompute(); });
         step(QStringLiteral("Sweeps, one per rotation rate"), files_);
         area_ = number("rde/area", 0, 0, 100, 4, QStringLiteral(" cm²"), QStringLiteral("From the file"));
         step(QStringLiteral("Disc area"), area_);
@@ -578,6 +581,14 @@ public:
         errors_.clear();
         recompute();
     }
+    QString firstFile() const override { return files_->paths.value(0); }
+    QStringList takes() const override { return {QStringLiteral("lsv")}; }
+    QVector<FileCheck> filesToCheck() const override {
+        QVector<FileCheck> files;
+        for (const auto &path : files_->paths)
+            files << FileCheck{path, takes(), QStringLiteral("a linear sweep")};
+        return files;
+    }
     QVector<FileSlot *> slots_() const override { return {}; }
     void openFiles(const QStringList &files) override {
         errors_.clear();
@@ -590,7 +601,7 @@ public:
     QStringList inputs() const override {
         QStringList l;
         for (int r = 0; r < files_->paths.size(); ++r) l << QStringLiteral("%1 rpm: %2").arg(fmt(files_->number(r), 5), files_->paths[r]);
-        l << QStringLiteral("Area %1 cm²; n = %2; %3 mM; ν %4 cm²/s").arg(area_->value()).arg(n_->value()).arg(conc_->value()).arg(nu_->value());
+        l << QStringLiteral("Area %1 cm²; n = %2; %3 mM; ν %4 cm²/s").arg(fmt(d_.area)).arg(n_->value()).arg(conc_->value()).arg(nu_->value());
         if (diff_->value() > 0) l << QStringLiteral("D = %1 cm²/s").arg(diff_->value());
         return l;
     }
@@ -686,6 +697,7 @@ public:
     explicit MottSchottkyPage(QWidget *p) : Page(p) {
         sampleStep();
         files_ = new FileList(this, QStringLiteral("Add files…"), QString(), true);
+        connect(files_->remove, &QPushButton::clicked, this, [this] { errors_.clear(); recompute(); });
         step(QStringLiteral("Mott–Schottky file or spectra"), files_);
         area_ = number("ms/area", 0, 0, 1000, 4, QStringLiteral(" cm²"), QStringLiteral("From the file"));
         step(QStringLiteral("Electrode area"), area_);
@@ -703,6 +715,14 @@ public:
         files_->clear();
         errors_.clear();
         recompute();
+    }
+    QString firstFile() const override { return files_->paths.value(0); }
+    QStringList takes() const override { return {QStringLiteral("eis"), QStringLiteral("ms")}; }
+    QVector<FileCheck> filesToCheck() const override {
+        QVector<FileCheck> files;
+        for (const auto &path : files_->paths)
+            files << FileCheck{path, takes(), QStringLiteral("a spectrum or Mott–Schottky record")};
+        return files;
     }
     QVector<FileSlot *> slots_() const override { return {}; }
     void openFiles(const QStringList &files) override {
@@ -782,6 +802,7 @@ private:
 
 class KineticsPage : public Page {
 public:
+    bool comparable() const override { return false; }
     QString helpTopic() const override { return QStringLiteral("kinetics"); }
     explicit KineticsPage(QWidget *p) : Page(p) {
         sampleStep();

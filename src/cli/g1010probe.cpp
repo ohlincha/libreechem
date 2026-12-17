@@ -7,7 +7,7 @@
 //                         {"technique":"hold","value":0.1,"duration":10,"interval":0.1,"answers":{"0491":"<hex>"}}
 //                         techniques: hold, ocp, cv, lsv, eis (whole plans, as LibreEchem runs them);
 //                         const, dstep, ramp, updn (one signal; with "dtaq":"chrono|ocv|cpiv" the whole run as the
-//                         vendor's scripts send it); cycle (one signal); eisd (one frequency); pstat (one setter);
+//                         vendor's scripts send it); eisd (one frequency);
 //                         answers: the instrument's answers by request (0491: converter steps; 0305/00000001: model);
 //                         tags: {"signal":3,"dtaq":4}; ids: request ids are numbered from 0 per tag
 #include "core/g1010.h"
@@ -65,7 +65,7 @@ int encodeOnly(const QString &json) {
         out << create(kind, sigTag) << f << attachSignal(sigTag) << initSignal() << f
             << create(dk, dtaqTag, dk == MakeChrono ? ChronoAmp : 0)
             << (dk == MakeOcv ? ocvSettings(dtaqTag) : dk == MakeCpiv ? cpivSettings(dtaqTag) : chronoSettings(dtaqTag))
-            << pstatInt(Cell, int(num("cell", 1)));
+            << pstatInt(Cell, o.value(QStringLiteral("cell")).toInt(1));
         const bool running = !o.value(QStringLiteral("done")).toBool(false);   // done: the instrument ended it
         out += startDtaq(dtaqTag);
         out += stopDtaq(dtaqTag, running);
@@ -90,13 +90,6 @@ int encodeOnly(const QString &json) {
                         float(num("rate", 0.05)), float(num("rateDown", num("rate", 0.05))), float(num("interval", 0.04)), &f,
                         &error);
         if (ok) withDtaq(MakeUpdn);
-    } else if (t == QLatin1String("cycle")) {
-        const float v[4] = {float(num("vInit", 0)), float(num("v1", 0)), float(num("v2", 0)), float(num("vFinal", 0))};
-        const float r[3] = {float(num("rate0", num("rate", 0.05))), float(num("rate1", num("rate", 0.05))),
-                            float(num("rate2", num("rate", 0.05)))};
-        const float h[3] = {float(num("hold0", 0)), float(num("hold1", 0)), float(num("hold2", 0))};
-        ok = cycleSignal(c, sigTag, v, r, h, float(num("interval", 0.04)), int(num("cycles", 1)), &f, &error);
-        out << f;
     } else if (t == QLatin1String("eisd")) {   // one frequency at a DC potential (vs reference), as a vendor script
         const float a = float(num("vacV", 0.01));
         out += setVoltage(float(num("vdc", 0)));
@@ -105,11 +98,6 @@ int encodeOnly(const QString &json) {
         out += stopDtaq(sigTag);
         out += closePstat(0);
         out += releaseDtaq(MakeEis, sigTag);
-    } else if (t == QLatin1String("pstat")) {   // one setter: {"code":"0444","int":7} or {"code":"045a","float":0.1}
-        const uint16_t code = uint16_t(o.value(QStringLiteral("code")).toString().toUInt(nullptr, 16));
-        if (code == 0x045a) out += setVoltage(float(num("float", 0)));
-        else if (o.contains(QStringLiteral("float"))) out << pstatFloat(code, float(num("float", 0)));
-        else out << pstatInt(code, int(num("int", 0)));
     } else {
         Step s;
         if (t == QLatin1String("hold")) s.kind = Technique::Hold;
@@ -130,7 +118,7 @@ int encodeOnly(const QString &json) {
         s.vFinal = num("vFinal", 0);
         s.rate = num("rate", 0.05);
         s.vStep = num("vStep", 0.002);
-        s.cycles = int(num("cycles", 1));
+        s.cycles = o.value(QStringLiteral("cycles")).toInt(1);
         s.lsv = t == QLatin1String("lsv");
         s.fStart = num("fStart", 1e5);
         s.fEnd = num("fEnd", 1);
@@ -159,6 +147,13 @@ int encodeOnly(const QString &json) {
     if (!ok) {
         std::fprintf(stderr, "refused: %s\n", qPrintable(error));
         return 2;
+    }
+    const auto allowed = planCodes();
+    for (const auto &frame : out) {
+        if (frame.isEmpty() || !allowed.contains(getShort(frame, 4))) {
+            std::fprintf(stderr, "refused: unsupported command or settings\n");
+            return 2;
+        }
     }
     QHash<uint8_t, uint32_t> ids;   // numbered as the link does
     for (QByteArray m : out) {

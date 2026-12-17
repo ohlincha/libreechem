@@ -56,6 +56,8 @@ Result doubleLayerCapacitance(const CdlInput &in, CdlDetail *detail) {
         r.findings << make(Finding::Stop, QStringLiteral("Open voltammograms at three or more scan rates."));
         return done();
     }
+    for (const Curve &curve : in.curves) r.findings << checkCurve(curve);
+    if (blocks(r.findings)) return done();
     // the window from the first curve; the reading potential its middle unless set
     double lo = INFINITY, hi = -INFINITY;
     for (double v : in.curves.first().v)
@@ -166,8 +168,9 @@ Result doubleLayerCapacitance(const CdlInput &in, CdlDetail *detail) {
                                           "about the open circuit."));
     else if (std::abs(d.slopeA - d.slopeC) > 0.25 * d.cdl)
         r.findings << make(Finding::Warning,
-                           QStringLiteral("The anodic and cathodic currents grow differently with the rate (%1 and %2): a reaction "
-                                          "or a drifting electrode.").arg(scaled({}, d.slopeA, 0, "F").value, 0, 'g', 3).arg(scaled({}, d.slopeC, 0, "F").value, 0, 'g', 3),
+                           QStringLiteral("The anodic and cathodic currents grow differently with the rate (%1 %2 and %3 %4): a reaction "
+                                          "or a drifting electrode.").arg(scaled({}, d.slopeA, 0, "F").value, 0, 'g', 3).arg(scaled({}, d.slopeA, 0, "F").unit)
+                                             .arg(scaled({}, d.slopeC, 0, "F").value, 0, 'g', 3).arg(scaled({}, d.slopeC, 0, "F").unit),
                            QStringLiteral("Cycle until successive voltammograms overlap, then measure again."));
     if (d.r2 < 0.98)
         r.findings << make(Finding::Warning, QStringLiteral("The charging current is not proportional to the scan rate (r² = %1).").arg(d.r2, 0, 'f', 3),
@@ -278,6 +281,11 @@ Result electronTransfer(const EtInput &in, EtDetail *detail) {
         const CvCurveDetail &c = cd.curves[k];
         if (c.excluded || !c.anodic.found || !c.cathodic.found) continue;
         const double ea = c.anodic.ep - c.anodic.iRaw * ru, ec = c.cathodic.ep - c.cathodic.iRaw * ru;
+        if (!std::isfinite(ea) || !std::isfinite(ec) || ea <= ec) {
+            r.findings << make(Finding::Stop, QStringLiteral("Corrected peak separation is zero or inverted."),
+                               QStringLiteral("Check the cell resistance and peak assignments."));
+            continue;
+        }
         d.rate << c.rate;
         d.epa << ea;
         d.epc << ec;
@@ -285,6 +293,7 @@ Result electronTransfer(const EtInput &in, EtDetail *detail) {
         d.ipc << c.cathodic.ip;
         d.dEp << ea - ec;
     }
+    if (blocks(r.findings)) return done();
     // sort by rate
     QVector<int> ord(d.rate.size());
     for (int k = 0; k < ord.size(); ++k) ord[k] = k;
@@ -324,7 +333,8 @@ Result electronTransfer(const EtInput &in, EtDetail *detail) {
                            QStringLiteral("Enter the high-frequency resistance from an impedance spectrum of the same cell."));
     const double vmax = d.rate.last();
     if (d.regime == EtRegime::Diffusion) {
-        d.dUsed = in.dCm2s > 0 ? in.dCm2s : std::isfinite(cd.dA) && std::isfinite(cd.dC) ? 0.5 * (cd.dA + cd.dC) : cd.dA;
+        d.dUsed = in.dCm2s > 0 ? in.dCm2s : std::isfinite(cd.dA) && std::isfinite(cd.dC) ? 0.5 * (cd.dA + cd.dC) :
+                  std::isfinite(cd.dA) ? cd.dA : cd.dC;
         if (!(d.dUsed > 0)) {
             r.findings << make(Finding::Stop, QStringLiteral("Nicholson's method needs the diffusion coefficient."),
                                QStringLiteral("Enter D, or n, the concentration and the area (D from Randles–Ševčík)."));
@@ -502,6 +512,20 @@ double unitFactor(const QString &u0) {
 }
 }  // namespace
 
+double pulseConcentration(const PulseData &pulse, const QString &unit) {
+    auto normal = [](QString s) {
+        return s.trimmed().replace(QChar(0x03bc), QChar(0x00b5)).replace(QStringLiteral("u"), QStringLiteral("µ"));
+    };
+    const QString from = normal(pulse.concUnit), to = normal(unit);
+    if (pulse.concFromFile == 0 || from.isEmpty() || from == to) return pulse.concFromFile;
+    const QMap<QString, double> molar{{"M", 1}, {"mM", 1e-3}, {"µM", 1e-6}, {"nM", 1e-9}};
+    const QMap<QString, double> mass{{"g/L", 1}, {"mg/L", 1e-3}, {"µg/L", 1e-6}};
+    for (const auto *family : {&molar, &mass})
+        if (family->contains(from) && family->contains(to))
+            return pulse.concFromFile * (family->value(from) / family->value(to));
+    return kNaN;
+}
+
 PulseData loadPulse(const QString &path) {
     PulseData p;
     if (isDta(path)) {
@@ -621,7 +645,7 @@ PulsePeak findPeak(const PulseData &p, double sign, double ePeak) {
         for (int k = 1; k + 1 < n; ++k)
             if (ys[k] > best) best = ys[k], top = k;
     }
-    if (top < 0) return pk;
+    if (top < 0 || (top > 0 && ys[top - 1] > ys[top]) || (top + 1 < n && ys[top + 1] > ys[top])) return pk;
     int L = top, R = top;
     while (L > 0 && ys[L - 1] <= ys[L]) --L;
     while (R + 1 < n && ys[R + 1] <= ys[R]) ++R;
@@ -635,8 +659,8 @@ PulsePeak findPeak(const PulseData &p, double sign, double ePeak) {
     if (top > 0 && top + 1 < n) {
         const double y0 = ys[top - 1], y1 = ys[top], y2 = ys[top + 1], den = y0 - 2 * y1 + y2;
         const double h = 0.5 * (p.e[top + 1] - p.e[top - 1]);
-        if (den < 0) {
-            const double off = 0.5 * (y0 - y2) / den;
+        const double off = den < 0 ? 0.5 * (y0 - y2) / den : INFINITY;
+        if (std::abs(off) <= 0.5) {
             et = p.e[top] + off * h;
             yt = y1 - 0.25 * (y0 - y2) * off;
         } else {
@@ -690,6 +714,14 @@ Result pulseVoltammetry(const PulseInput &in, PulseDetail *detail) {
         r.findings << make(Finding::Stop, QStringLiteral("Open a differential pulse or square-wave voltammogram."));
         return done();
     }
+    for (const PulseData &p : in.files) {
+        const auto finite = [](double x) { return std::isfinite(x); };
+        if (p.e.size() < 5 || p.e.size() != p.di.size() ||
+            !std::all_of(p.e.cbegin(), p.e.cend(), finite) || !std::all_of(p.di.cbegin(), p.di.cend(), finite)) {
+            r.findings << make(Finding::Stop, QStringLiteral("A pulse trace is empty or invalid."));
+            return done();
+        }
+    }
     auto concOf = [&](int k) { return k < in.conc.size() ? in.conc[k] : kNaN; };
     // the direction from the standards (or all files)
     double sign = 0;
@@ -709,12 +741,24 @@ Result pulseVoltammetry(const PulseInput &in, PulseDetail *detail) {
     int lowest = -1;
     for (int k = 0; k < nf; ++k)
         if (concOf(k) > 0 && (lowest < 0 || concOf(k) < concOf(lowest))) lowest = k;
+    for (int k = 0; k < nf; ++k)
+        if (concOf(k) != 0 && std::isfinite(eRef) && d.peaks[k].found && std::abs(d.peaks[k].ep - eRef) > 0.01)
+            d.peaks[k] = findPeak(in.files[k], sign, eRef);
     for (int k = 0; k < nf; ++k) {
         if (concOf(k) == 0 && lowest >= 0) {
             // a blank: read at the standards' peak, over the lowest standard's baseline anchors
             const PulseData &p = in.files[k];
             const PulsePeak &s = d.peaks[lowest];
+            if (!s.found || s.left < 0 || s.right < 0 || !std::isfinite(eRef)) {
+                d.peaks[k] = PulsePeak{};
+                continue;
+            }
             const double eL = in.files[lowest].e[s.left], eR = in.files[lowest].e[s.right];
+            const auto [low, high] = std::minmax_element(p.e.cbegin(), p.e.cend());
+            if (std::min({eL, eR, eRef}) < *low || std::max({eL, eR, eRef}) > *high) {
+                d.peaks[k] = PulsePeak{};
+                continue;
+            }
             auto at = [&](double e0) {
                 double best = INFINITY, v = kNaN;
                 for (int j = 0; j < p.e.size(); ++j)
@@ -732,8 +776,6 @@ Result pulseVoltammetry(const PulseInput &in, PulseDetail *detail) {
             b.noise = diffNoise(p.di, 0, int(p.di.size()) - 1);
             d.peaks[k] = b;
             ++d.blanks;
-        } else if (std::isfinite(eRef) && d.peaks[k].found && std::abs(d.peaks[k].ep - eRef) > 0.01) {
-            d.peaks[k] = findPeak(in.files[k], sign, eRef);
         }
     }
     // checks per file
@@ -777,6 +819,7 @@ Result pulseVoltammetry(const PulseInput &in, PulseDetail *detail) {
         d.slope = l.slope, d.slopeErr = l.slopeErr, d.intercept = l.intercept, d.interceptErr = l.interceptErr, d.r2 = l.r2;
         // σ: the blanks' spread, else one blank's noise, else the lowest standard's baseline noise
         QVector<double> bl;
+        double noiseDf = 0;
         for (int k = 0; k < nf; ++k)
             if (concOf(k) == 0) bl << d.peaks[k].ip;
         if (bl.size() >= 2) {
@@ -784,14 +827,21 @@ Result pulseVoltammetry(const PulseInput &in, PulseDetail *detail) {
             for (double v : bl) m += v;
             m /= bl.size();
             for (double v : bl) ss += (v - m) * (v - m);
-            d.sigma = std::sqrt(ss / (bl.size() - 1));
+            noiseDf = bl.size() - 1;
+            d.sigma = std::sqrt(ss / noiseDf);
             d.sigmaFrom = QStringLiteral("the spread of %1 blanks").arg(bl.size());
         } else if (bl.size() == 1) {
             for (int k = 0; k < nf; ++k)
-                if (concOf(k) == 0) d.sigma = d.peaks[k].noise;
+                if (concOf(k) == 0) {
+                    d.sigma = d.peaks[k].noise;
+                    noiseDf = (in.files[k].di.size() - 1) / 2.0;
+                }
             d.sigmaFrom = QStringLiteral("the blank's noise");
         } else if (lowest >= 0) {
-            d.sigma = d.peaks[lowest].noise;
+            const PulsePeak &p = d.peaks[lowest];
+            d.sigma = p.noise;
+            const int a = p.left > 2 ? p.left : 0, b = in.files[lowest].di.size() - 1 - p.right;
+            noiseDf = (a + (b > 2 ? b : 0)) / 2.0;
             d.sigmaFrom = QStringLiteral("the baseline noise of the lowest standard");
             r.findings << make(Finding::Note, QStringLiteral("No blank: σ is the baseline noise of the lowest standard, which "
                                                              "underestimates the scatter between solutions."),
@@ -812,9 +862,9 @@ Result pulseVoltammetry(const PulseInput &in, PulseDetail *detail) {
                                                                 "(saturation or adsorption at high concentration)."),
                                QStringLiteral("Use the linear part only (remove the highest standards)."));
         if (l.interceptErr > 0 && std::abs(d.intercept) > 3 * l.interceptErr && std::isfinite(d.sigma) && std::abs(d.intercept) > 3 * d.sigma)
-            r.findings << make(Finding::Note, QStringLiteral("The line does not pass through zero (intercept %1): the blank gives a "
+            r.findings << make(Finding::Note, QStringLiteral("The line does not pass through zero (intercept %1 %2): the blank gives a "
                                                              "signal, or the baseline is drawn differently at low concentration.")
-                                                  .arg(scaled({}, d.intercept, 0, "A").value, 0, 'g', 3) + scaled({}, d.intercept, 0, "A").unit);
+                                                  .arg(scaled({}, d.intercept, 0, "A").value, 0, 'g', 3).arg(scaled({}, d.intercept, 0, "A").unit));
         double minStd = INFINITY;
         for (double c : distinct)
             if (c > 0) minStd = std::min(minStd, c);
@@ -826,10 +876,14 @@ Result pulseVoltammetry(const PulseInput &in, PulseDetail *detail) {
                                QStringLiteral("Confirm it with a standard near the detection limit."));
         r.findings << make(Finding::Note, QStringLiteral("LOD = 3σ/slope and LOQ = 10σ/slope, σ from %1.").arg(d.sigmaFrom));
         if (!std::isfinite(d.sigma)) r.findings << make(Finding::Warning, QStringLiteral("No noise estimate: no detection limit."));
-        if (std::isfinite(d.lod)) r.values << Quantity{QStringLiteral("Limit of detection (3σ/slope)"), cu, d.lod, d.lod * d.slopeErr / d.slope};
+        // For normal replicate blanks, their sample variance is independent of
+        // their mean, which is the only blank statistic entering the slope.
+        // For baseline noise, use one degree of freedom per nonoverlapping difference.
+        const double ratioRelErr = noiseDf > 0 ? std::hypot(d.slopeErr / d.slope, 1 / std::sqrt(2 * noiseDf)) : kNaN;
+        if (std::isfinite(d.lod)) r.values << Quantity{QStringLiteral("Limit of detection (3σ/slope)"), cu, d.lod, d.lod * ratioRelErr};
         const Quantity sl = scaled({}, d.slope, d.slopeErr, QStringLiteral("A"));
         r.values << Quantity{QStringLiteral("Sensitivity (slope)"), sl.unit + QStringLiteral("/") + cu, sl.value, sl.error};
-        if (std::isfinite(d.loq)) r.values << Quantity{QStringLiteral("Limit of quantification (10σ/slope)"), cu, d.loq, d.loq * d.slopeErr / d.slope};
+        if (std::isfinite(d.loq)) r.values << Quantity{QStringLiteral("Limit of quantification (10σ/slope)"), cu, d.loq, d.loq * ratioRelErr};
         r.values << Quantity{QStringLiteral("r² of the calibration"), QString(), d.r2, 0};
         r.values << Quantity{QStringLiteral("Peak potential (median)"), QStringLiteral("V"), eRef, 0};
     } else {
@@ -837,7 +891,7 @@ Result pulseVoltammetry(const PulseInput &in, PulseDetail *detail) {
             r.findings << make(Finding::Note, QStringLiteral("A calibration needs three or more different concentrations (%1 entered).").arg(distinct.size()),
                                QStringLiteral("Enter the concentration of each file in the table; 0 for a blank."));
         const PulsePeak &p = d.peaks.first();
-        r.values << scaled(QStringLiteral("Peak current"), p.ip, p.noise, QStringLiteral("A"));
+        r.values << scaled(QStringLiteral("Peak current"), p.ip, std::isfinite(p.noise) ? p.noise : 0, QStringLiteral("A"));
         r.values << Quantity{QStringLiteral("Peak potential"), QStringLiteral("V"), p.ep, 0};
         if (std::isfinite(p.halfWidth)) r.values << Quantity{QStringLiteral("Width at half height"), QStringLiteral("mV"), p.halfWidth * 1e3, 0};
     }

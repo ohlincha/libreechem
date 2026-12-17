@@ -75,6 +75,8 @@ struct PulseData {
     double concFromFile = kNaN;   // the concentration the file states (LibreEchem's CONC setting), in concUnit
     QString concUnit;
 };
+// Convert imported concentrations within the same unit family.
+double pulseConcentration(const PulseData &pulse, const QString &unit);
 PulseData loadPulse(const QString &path);   // Gamry DPV/SWV (Vstep, Idif) or CSV (potential, current); throws LoadError
 
 struct PulseInput {

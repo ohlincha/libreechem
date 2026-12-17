@@ -5,6 +5,7 @@
 #include <QSet>
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <cstring>
 
 namespace echem::g1010 {
@@ -33,7 +34,7 @@ void putDouble(QByteArray &b, int at, double v) {
 uint32_t countOf(float ratio) {
     const double r = rintEven(double(ratio));
     if (!(r > 0)) return 0;
-    if (r >= 4294967296.0) return 0xffffffffu;
+    if (r > INT32_MAX) return UINT32_MAX;
     return uint32_t(r);
 }
 
@@ -42,7 +43,7 @@ bool withinLimits(uint16_t model, float lo, float hi, QString *error) {
     float lim = 12.0f;
     if (model == 0x31 || model == 0x41) lim = 11.0f;
     else if (model == 0x35 || model == 0x36) lim = 6.5f;
-    if (lo < -lim || hi > lim) {
+    if (!std::isfinite(lo) || !std::isfinite(hi) || lo < -lim || hi > lim) {
         if (error) *error = QStringLiteral("The potential is outside ±%1 V.").arg(double(lim));
         return false;
     }
@@ -50,6 +51,10 @@ bool withinLimits(uint16_t model, float lo, float hi, QString *error) {
 }
 
 bool sampleOk(float period, const Calibration &c, Timebase *tb, QString *error) {
+    if (!c.valid()) {
+        if (error) *error = QStringLiteral("Invalid calibration.");
+        return false;
+    }
     if (!timebase(period, c.duty, tb) || !(tb->period > 3.3e-6f)) {
         if (error) *error = QStringLiteral("The sample period is too short.");
         return false;
@@ -77,6 +82,7 @@ bool calibrationFromAnswer(const QByteArray &a, Calibration *c) {
 }
 
 bool timebase(float period, float duty, Timebase *t) {
+    if (!(period > 0 && period <= 600 && duty > 0 && duty <= 1)) return false;
     Timebase r;
     r.duty = duty;
     if (period < 1.0e-4f) {
@@ -127,7 +133,7 @@ bool isRequest(const QByteArray &frame) {
     static const QSet<uint16_t> req = {0x036d, 0x0305, 0x0303, 0x0309, 0x0401, 0x049c, 0x0491, 0x0511,
                                        MakeOcv, MakeOcv + 2, MakeChrono, MakeChrono + 2, MakeCpiv, MakeCpiv + 2,
                                        MakeEis, MakeEis + 2, MakeConst, MakeConst + 2, MakeRamp, MakeRamp + 2,
-                                       MakeRupdn, MakeRupdn + 2, MakeUpdn, MakeUpdn + 2, MakeDstep, MakeDstep + 2};
+                                       MakeUpdn, MakeUpdn + 2, MakeDstep, MakeDstep + 2};
     return req.contains(code);
 }
 
@@ -149,7 +155,9 @@ QVector<QByteArray> setVoltage(float volts) {
 }
 
 QByteArray create(Create kind, uint8_t tag, int32_t chronoType) {
-    const bool small = kind == MakeConst || kind == MakeRamp || kind == MakeRupdn || kind == MakeUpdn || kind == MakeDstep;
+    const bool small = kind == MakeConst || kind == MakeRamp || kind == MakeUpdn || kind == MakeDstep;
+    static const auto codes = planCodes();
+    if (!codes.contains(kind) || tag < 3) return {};
     QByteArray f = fields(small ? 2 : 8);
     f[0] = char(tag);
     f[1] = char(TagPstat);
@@ -157,13 +165,21 @@ QByteArray create(Create kind, uint8_t tag, int32_t chronoType) {
     return request(TagSystem, kind, f);
 }
 
-QByteArray destroy(Create kind, uint8_t tag) { return request(TagSystem, uint16_t(kind + 2), QByteArray(1, char(tag))); }
+QByteArray destroy(Create kind, uint8_t tag) {
+    static const auto codes = planCodes();
+    if (!codes.contains(kind) || tag < 3) return {};
+    return request(TagSystem, uint16_t(kind + 2), QByteArray(1, char(tag)));
+}
 
 bool constSignal(const Calibration &c, uint8_t tag, float volts, float seconds, float period, QByteArray *out,
-                 QString *error, bool tweak) {
+                 QString *error) {
     Timebase tb;
     if (!sampleOk(period, c, &tb, error) || !withinLimits(c.model, volts, volts, error)) return false;
     uint32_t points = countOf(seconds / tb.period);
+    if (!std::isfinite(seconds) || seconds < 0 || points > INT32_MAX) {
+        if (error) *error = QStringLiteral("Invalid signal duration.");
+        return false;
+    }
     if (points == 0) points = 1;
     const Split s = splitQuantised(c, volts);
     const float fine = volts - s.coarse;
@@ -179,7 +195,7 @@ bool constSignal(const Calibration &c, uint8_t tag, float volts, float seconds, 
     putFloat(f, 0x10, s.coarse);
     putInt(f, 0x14, r);
     putTimebase(f, 0x18, tb);
-    *out = order(tag, tweak ? 0x1802 : 0x1801, f);
+    *out = order(tag, 0x1801, f);
     return true;
 }
 
@@ -188,7 +204,18 @@ bool dstepSignal(const Calibration &c, uint8_t tag, const float v[3], const floa
     Timebase tb;
     if (!sampleOk(period, c, &tb, error)) return false;
     uint32_t n[3];
-    for (int k = 0; k < 3; ++k) n[k] = countOf(t[k] / tb.period);
+    for (int k = 0; k < 3; ++k) {
+        if (!std::isfinite(v[k]) || !std::isfinite(t[k]) || t[k] < 0) {
+            if (error) *error = QStringLiteral("Invalid step value or duration.");
+            return false;
+        }
+        n[k] = countOf(t[k] / tb.period);
+    }
+    const uint64_t total = uint64_t(n[0]) + n[1] + n[2];
+    if (total == 0 || total > INT32_MAX) {
+        if (error) *error = QStringLiteral("Invalid signal sample count.");
+        return false;
+    }
     const float lo = std::min({v[0], v[1], v[2]}), hi = std::max({v[0], v[1], v[2]});
     if (!withinLimits(c.model, lo, hi, error)) return false;
     // the middle of the levels, not rounded to whole bias steps (VM: 0 / 0.1 / 0.05 V gives 0.05 V)
@@ -202,7 +229,7 @@ bool dstepSignal(const Calibration &c, uint8_t tag, const float v[3], const floa
     }
     QByteArray f = fields(56);
     for (int k = 0; k < 3; ++k) putFloat(f, 4 * k, fine[k]);
-    putInt(f, 0x0c, int32_t(n[0] + n[1] + n[2]));
+    putInt(f, 0x0c, int32_t(total));
     for (int k = 0; k < 3; ++k) putInt(f, 0x10 + 4 * k, int32_t(n[k]));
     putFloat(f, 0x1c, mid);
     putInt(f, 0x20, r);   // assumed next to the middle as in the other signals (0 in every VM run; CA-3/CA-5 tell)
@@ -216,6 +243,10 @@ bool rampSignal(const Calibration &c, uint8_t tag, float vInit, float vFinal, fl
                 QString *error) {
     Timebase tb;
     if (!sampleOk(period, c, &tb, error)) return false;
+    if (!std::isfinite(rate) || rate == 0 || !std::isfinite(vInit) || !std::isfinite(vFinal)) {
+        if (error) *error = QStringLiteral("Invalid sweep settings.");
+        return false;
+    }
     float r = float(std::fabs(double(rate)));
     if (vFinal - vInit < 0) r = -r;
     const float step = r * tb.period;
@@ -227,7 +258,12 @@ bool rampSignal(const Calibration &c, uint8_t tag, float vInit, float vFinal, fl
         if (error) *error = QStringLiteral("The sweep's potentials cannot be used.");
         return false;
     }
-    const uint32_t n = countOf((ff - fi) / step) + 1;
+    const uint32_t intervals = countOf((ff - fi) / step);
+    if (!std::isfinite(step) || std::fabs(step) < c.fine[range] || intervals >= INT32_MAX || intervals == 0) {
+        if (error) *error = QStringLiteral("Invalid sweep sample count or potential step.");
+        return false;
+    }
+    const uint32_t n = intervals + 1;
     QByteArray f = fields(44);
     putFloat(f, 0x00, fi);
     putFloat(f, 0x04, step);
@@ -244,6 +280,11 @@ bool updnSignal(const Calibration &c, uint8_t tag, float vInit, float vApex, flo
                 float period, QByteArray *out, QString *error) {
     Timebase tb;
     if (!sampleOk(period, c, &tb, error)) return false;
+    if (!std::isfinite(vInit) || !std::isfinite(vApex) || !std::isfinite(vFinal) ||
+        !std::isfinite(rateUp) || !std::isfinite(rateDown)) {
+        if (error) *error = QStringLiteral("Invalid sweep settings.");
+        return false;
+    }
     const float vmax = std::max({vInit, vApex, vFinal}), vmin = std::min({vInit, vApex, vFinal});
     if (!withinLimits(c.model, vmin, vmax, error)) return false;
     if (vApex == vInit || vApex == vFinal) {
@@ -259,7 +300,7 @@ bool updnSignal(const Calibration &c, uint8_t tag, float vInit, float vApex, flo
     float up = float(std::fabs(double(rateUp))) * tb.period, down = float(std::fabs(double(rateDown))) * tb.period;
     if (vApex < vInit) up = -up;
     if (vFinal < vApex) down = -down;
-    if (c.fine[range] > std::fabs(up) || c.fine[range] > std::fabs(down)) {
+    if (!std::isfinite(up) || !std::isfinite(down) || c.fine[range] > std::fabs(up) || c.fine[range] > std::fabs(down)) {
         if (error) *error = QStringLiteral("The potential step per point is smaller than the instrument can set.");
         return false;
     }
@@ -284,77 +325,6 @@ bool updnSignal(const Calibration &c, uint8_t tag, float vInit, float vApex, flo
     return true;
 }
 
-bool cycleSignal(const Calibration &c, uint8_t tag, const float v[4], const float rate[3], const float hold[3],
-                 float period, int32_t cycles, QByteArray *out, QString *error) {
-    Timebase tb;
-    if (!sampleOk(period, c, &tb, error)) return false;
-    float L[4] = {v[0], v[1], v[2], v[3]};
-    float vmax = L[0], vmin = L[0];
-    for (int k = 1; k < 4; ++k) {
-        vmax = std::max(vmax, L[k]);
-        vmin = std::min(vmin, L[k]);
-    }
-    if (!withinLimits(c.model, vmin, vmax, error)) return false;
-    const Split s = splitQuantised(c, 0.5f * (vmin + vmax));
-    const int32_t range = scanRange(c, vmax - s.coarse, vmin - s.coarse);
-    if (range < 0) {
-        if (error) *error = QStringLiteral("The sweep's potentials are too far apart.");
-        return false;
-    }
-    const float fstep = c.fine[range];
-    int32_t active[3];
-    float r[3], step[3] = {0, 0, 0}, hi[3], lo[3];
-    auto segments = [&]() {
-        bool tooFine = false;
-        for (int i = 0; i < 3; ++i) {
-            r[i] = rate[i];
-            if (L[i] == L[i + 1]) {
-                active[i] = 0;
-                r[i] = 0;
-            } else {
-                active[i] = 1;
-                r[i] = float(std::fabs(double(r[i])));
-                if (L[i + 1] - L[i] < 0) r[i] = -r[i];
-                step[i] = tb.period * r[i];
-                if (double(fstep) > std::fabs(double(step[i]))) tooFine = true;
-            }
-            const float a = float(std::fabs(double(step[i])));
-            hi[i] = a * 0.55f + L[i + 1];
-            lo[i] = L[i + 1] - a * 0.55f;
-        }
-        const bool ok = active[0] && active[1] && !((r[0] > 0 && r[1] > 0) || (r[0] < 0 && r[1] < 0));
-        return std::make_pair(ok, tooFine);
-    };
-    auto [ok, tooFine] = segments();
-    if (!ok) {   // the vendor's software swaps the two vertices once
-        std::swap(L[1], L[2]);
-        std::tie(ok, tooFine) = segments();
-    }
-    if (!ok || tooFine) {
-        if (error) *error = ok ? QStringLiteral("The potential step per point is smaller than the instrument can set.")
-                               : QStringLiteral("The sweep's vertices do not make a cycle.");
-        return false;
-    }
-    QByteArray f = fields(124);
-    for (int k = 0; k < 4; ++k) putFloat(f, 0x00 + 4 * k, L[k] - s.coarse);
-    for (int i = 0; i < 3; ++i) {
-        putInt(f, 0x10 + 4 * i, int32_t(hold[i] / tb.period) + 1);   // truncated
-        putInt(f, 0x1c + 4 * i, 1);
-        putInt(f, 0x28 + 4 * i, active[i]);
-        putFloat(f, 0x34 + 4 * i, step[i]);
-        putFloat(f, 0x40 + 8 * i, hi[i] - s.coarse);
-        putFloat(f, 0x44 + 8 * i, lo[i] - s.coarse);
-    }
-    putFloat(f, 0x58, L[0] - s.coarse);
-    putInt(f, 0x5c, cycles);
-    // 0x60: current range (galvanostatic only)
-    putFloat(f, 0x64, s.coarse);
-    putInt(f, 0x68, range);
-    putTimebase(f, 0x6c, tb);
-    *out = order(tag, 0x1e01, f);
-    return true;
-}
-
 QByteArray chronoSettings(uint8_t tag) { return order(tag, 0x0902, fields(60)); }
 
 QByteArray ocvSettings(uint8_t tag) {
@@ -373,6 +343,7 @@ QByteArray cpivSettings(uint8_t tag) {
 EisTiming eisTiming(double f) {
     constexpr double tmin = 6.666666666666667e-05, tick = 4.166666666666667e-08, hfLimit = 100.0;
     EisTiming e;
+    if (!(f >= 1e-5 && f <= 1e6)) return e;
     e.high = f >= hfLimit;
     const double T = 1.0 / f;
     unsigned n = 128;
@@ -415,6 +386,7 @@ EisTiming eisTiming(double f) {
 
 QByteArray eisCreate(uint8_t tag, double frequency, float amplitude, int32_t cyclesDelay, int32_t continuous) {
     const EisTiming e = eisTiming(frequency);
+    if (e.perCycle == 0 || !(amplitude > 0 && amplitude <= 0.1266f)) return {};
     QByteArray f = fields(48);   // from byte 12
     f[0] = char(tag);
     f[1] = char(TagPstat);
@@ -520,6 +492,10 @@ void pstatSetup(QVector<QByteArray> *v) {
 }  // namespace
 
 bool planStep(const Step &s, double ocp, const Calibration &c, const PlanOptions &o, Plan *p, QString *error) {
+    if (o.firstTag < 3 || o.firstTag > 254 || (s.vsOcp && !std::isfinite(ocp))) {
+        if (error) *error = QStringLiteral("Invalid acquisition settings.");
+        return false;
+    }
     Plan plan;
     if (!c.valid()) {
         if (error) *error = QStringLiteral("The instrument's converter steps are not known (connect first).");
@@ -527,6 +503,11 @@ bool planStep(const Step &s, double ocp, const Calibration &c, const PlanOptions
     }
     if (s.kind != Technique::Eis && s.kind != Technique::Sweep && !(s.interval > 0 && s.interval <= 600)) {
         if (error) *error = QStringLiteral("The sample period must be above 0 and at most 600 s.");   // the vendor's limit
+        return false;
+    }
+    if (((s.kind == Technique::Ocp || s.kind == Technique::Hold) && !(s.duration > 0 && std::isfinite(s.duration))) ||
+        (s.kind == Technique::Sweep && !(s.rate > 0 && s.vStep > 0 && std::isfinite(s.rate) && std::isfinite(s.vStep)))) {
+        if (error) *error = QStringLiteral("Invalid duration or sweep settings.");
         return false;
     }
     const float off = s.vsOcp ? float(ocp) : 0.0f;
@@ -552,9 +533,9 @@ bool planStep(const Step &s, double ocp, const Calibration &c, const PlanOptions
         // the vendor's chronoamperometry signal (three levels); a hold is the same level throughout: one point,
         // the rest, one point
         const float level = float(s.value) + off;
-        timebase(float(s.interval), c.duty, &tb);
+        if (!sampleOk(float(s.interval), c, &tb, error)) return false;
         const uint32_t n = countOf(float(s.duration) / tb.period);
-        if (n < 3) {
+        if (n < 3 || n > INT32_MAX) {
             if (error) *error = QStringLiteral("The hold is shorter than three sample periods.");
             return false;
         }
@@ -597,7 +578,12 @@ bool planStep(const Step &s, double ocp, const Calibration &c, const PlanOptions
             return false;
         }
         const float vdc = float(s.vdc) + off;
-        if (!withinLimits(c.model, vdc, vdc, error)) return false;
+        if (!withinLimits(c.model, vdc - plan.amplitude, vdc + plan.amplitude, error)) return false;
+        if (eisTiming(s.fStart).perCycle == 0 || eisTiming(s.fEnd).perCycle == 0 ||
+            !(s.perDecade >= 1 && s.perDecade <= 100)) {
+            if (error) *error = QStringLiteral("Invalid frequency range or point density.");
+            return false;
+        }
         v += setVoltage(vdc);
         v << pstatInt(Cell, CellOn);
         const int n = std::max(1, int(std::lround(std::fabs(std::log10(s.fStart / s.fEnd)) * s.perDecade)) + 1);

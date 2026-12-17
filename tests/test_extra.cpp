@@ -151,13 +151,20 @@ private slots:
         in.data = spectrumFile(dir.filePath("drt.DTA"), z, 1e6, 0.01, 10);
         DrtDetail d;
         const Result r = distributionOfRelaxationTimes(in, &d);
+        QCOMPARE(d.lambdaSelector, QStringLiteral("L-curve"));
         QVERIFY2(r.reportable(), qPrintable(dump(r)));
         QCOMPARE(d.peaks.size(), 2);
         QVERIFY2(near(d.peaks[0].tau, t1, 0.25) && near(d.peaks[1].tau, t2, 0.25), qPrintable(dump(r)));
         QVERIFY2(near(d.peaks[0].r, r1, 0.12) && near(d.peaks[1].r, r2, 0.12), qPrintable(dump(r)));
         QVERIFY(near(d.rPol, r1 + r2, 0.05));
         QVERIFY(near(d.rInf, r0, 0.05));
+        QVERIFY(d.meanError < 0.03);
+        QVERIFY(d.peaks[0].last <= d.peaks[1].first);
+        in.lambda = 0.001;
+        QVERIFY(distributionOfRelaxationTimes(in, &d).reportable());
+        QCOMPARE(d.lambdaSelector, QStringLiteral("Fixed"));
         QVERIFY(d.meanError < 0.01);
+        in.lambda = 0;
         QVERIFY(!d.peaks[0].nearEdge && !d.peaks[1].nearEdge);
         // too few points per decade: stopped
         in.data = spectrumFile(dir.filePath("drt3.DTA"), z, 1e6, 0.01, 3);
@@ -402,7 +409,36 @@ private slots:
                  qPrintable(dump(rc)));
     }
 
+    void simulatorSampleLimit() {
+        Step step;
+        step.kind = Technique::Current;
+        step.pulses = 10000;
+        step.duration = 600000;
+        step.restS = 6000000;
+        step.interval = 0.01;
+        QVERIFY(!SimInstrument::validSampleCount(step));
+        step.kind = Technique::Hold;
+        step.steps = 10000;
+        QVERIFY(!SimInstrument::validSampleCount(step));
+    }
+
+    void pulseInvalidTrace() {
+        PulseInput input;
+        input.files << PulseData{};
+        QVERIFY(!pulseVoltammetry(input).reportable());
+        input.files.first().concFromFile = 0.01;
+        input.files.first().concUnit = QStringLiteral("mM");
+        QCOMPARE(pulseConcentration(input.files.first(), QStringLiteral("µM")), 10.0);
+    }
+
+    void pitt_data() {
+        QTest::addColumn<bool>("sphere");
+        QTest::newRow("slab") << false;
+        QTest::newRow("sphere") << true;
+    }
+
     void pitt() {
+        QFETCH(bool, sphere);
         const double D = 2e-10, L = 1e-3;
         Curve c;
         c.meta.areaCm2 = 1;
@@ -413,13 +449,18 @@ private slots:
                 t += 20;
                 const double tt = j * 20;
                 double i = 0;
-                for (int m = 0; m < 8; ++m) i += std::exp(-std::pow(2 * m + 1, 2) * PI * PI * D * tt / (4 * L * L));
+                for (int m = 0; m < 8; ++m) {
+                    const double mode = sphere ? m + 1 : (2 * m + 1) / 2.0;
+                    i += std::exp(-mode * mode * PI * PI * D * tt / (L * L));
+                }
                 c.t << t, c.v << 3.81 + 0.01 * k, c.i << 1e-4 * i;
             }
         }
         GittInput in;
         in.curve = c;
         in.lengthCm = L;
+        QVERIFY(!titration(in).reportable());
+        in.geometry = sphere ? PittGeometry::Sphere : PittGeometry::Slab;
         GittDetail d;
         const Result r = titration(in, &d);
         QVERIFY2(r.reportable(), qPrintable(dump(r)));
@@ -439,6 +480,11 @@ private slots:
             in.spectra << spectrumFile(dir.filePath(QStringLiteral("a%1.DTA").arg(tc)), z, 1e6, 10, 10, tc, 0.001, unsigned(tc));
         }
         QCOMPARE(temperatureOf(in.spectra[2].meta), 40.0);
+        in.tempC.fill(25.0, in.spectra.size());
+        QVERIFY(!conductivityTemperature(in).reportable());
+        in.tempC[0] = -273.15;
+        QVERIFY(has(conductivityTemperature(in).findings, Finding::Stop, QStringLiteral("above 0 K")));
+        in.tempC.clear();
         ArrheniusDetail d;
         Result r = conductivityTemperature(in, &d);
         QVERIFY2(r.reportable(), qPrintable(dump(r)));

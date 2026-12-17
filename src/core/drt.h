@@ -35,6 +35,7 @@ struct DrtDetail {
     QVector<double> gammaLo, gammaHi;  // γ with λ/3 and 3λ
     double rInf = kNaN, inductance = kNaN;
     double lambda = kNaN;
+    QString lambdaSelector;
     QVector<double> lambdas, gcv;      // the λ scanned and its score
     QVector<double> fitFreq;           // the frequencies used
     QVector<cplx> zFit;                // the model at them

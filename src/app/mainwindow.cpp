@@ -133,18 +133,13 @@ MainWindow::MainWindow() {
         new QListWidgetItem(t.left(1).toUpper() + t.mid(1), list_);
         rowToPage_ << i;
     }
-    // two columns (top to bottom, then the next column): the list stays short so the steps below fit without scrolling
-    list_->setFlow(QListView::TopToBottom);
-    list_->setWrapping(true);
-    list_->setResizeMode(QListView::Adjust);
     list_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    list_->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    list_->setSpacing(0);
+    list_->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
+    list_->setTextElideMode(Qt::ElideRight);
     left->setProperty("steps", true);
-    // its height once the style sheet's padding applies (when shown)
     QTimer::singleShot(0, list_, [this] {
-        const int rows = int((list_->count() + 1) / 2);
-        list_->setFixedHeight(list_->sizeHintForRow(0) * rows + 2 * list_->frameWidth() + 4);
+        list_->setFixedHeight(list_->sizeHintForRow(0) * 7 + 2 * list_->frameWidth() + 4);
+        list_->scrollToItem(list_->currentItem());
     });
     lv->addWidget(list_);
     stack_ = new QStackedWidget(left);
@@ -217,7 +212,7 @@ MainWindow::MainWindow() {
     split->addWidget(centre);
     split->setStretchFactor(1, 1);
     split->setChildrenCollapsible(false);
-    left->setMinimumWidth(340);
+
     left->setObjectName(QStringLiteral("sidePanel"));
     left->setProperty("steps", true);
 
@@ -343,7 +338,10 @@ MainWindow::MainWindow() {
     help->addAction(QStringLiteral("About LibreEchem"), this, &MainWindow::about);
 
     for (Page *p : pages_) p->recompute();
-    const int start = QSettings().value("method", 0).toInt();
+    QSettings settings;
+    const int start = settings.contains("method/topic")
+        ? pageOfTopic(settings.value("method/topic").toString())
+        : legacyPage(settings.value("method", 0).toInt());
     for (int r = 0; r < rowToPage_.size(); ++r)
         if (rowToPage_[r] == std::clamp(start, 0, int(pages_.size()) - 1)) list_->setCurrentRow(r);
     showView(2);
@@ -415,7 +413,16 @@ void MainWindow::startRun() {
     if (!inst_ || (runner_ && runner_->running())) return;
     const echem::Sequence seq = setup_->sequence();
     const CellRecord cell = setup_->cell();
-    if (inst_->simulated()) inst_ = std::make_shared<echem::SimInstrument>(seq.simCell, speed_);
+    if (inst_->simulated()) {
+        for (const auto &step : seq.steps) {
+            if (!SimInstrument::validSampleCount(step.step)) {
+                QMessageBox::information(this, QStringLiteral("Start"),
+                                         QStringLiteral("%1: invalid settings or too many simulated samples.").arg(step.step.name));
+                return;
+            }
+        }
+        inst_ = std::make_shared<echem::SimInstrument>(seq.simCell, speed_);
+    }
     QString cellDir = cell.name;
     cellDir.replace(QRegularExpression(QStringLiteral("[/\\\\:*?\"<>|]")), QStringLiteral("-"));
     // a folder of its own for every run, never one used before
@@ -449,6 +456,7 @@ void MainWindow::runFinished(bool completed, const QString &error) {
         pages_[page]->setSample(runner_->cell().name);
         pages_[page]->setElectrodes(runner_->cell().electrodes);
         openFiles(page, runner_->analysedFiles());
+        pages_[page]->setRunIncomplete(!completed);
     }
     if (resultsWhenDone_) showView(2);
     updateHeader();
@@ -477,7 +485,7 @@ void MainWindow::showPage(int i) {
         pages_[k]->setSizePolicy(k == i ? QSizePolicy::Preferred : QSizePolicy::Ignored, k == i ? QSizePolicy::Preferred : QSizePolicy::Ignored);
     stack_->setCurrentIndex(i);
     stepsBox_->updateGeometry();
-    QSettings().setValue("method", i);
+    QSettings().setValue("method/topic", pageTopic(i));
     pages_[i]->shown();
     refresh();
 }
@@ -486,6 +494,7 @@ void MainWindow::openFiles(int method, const QStringList &files) {
     if (method < 0 || method >= pages_.size()) return;
     for (int r = 0; r < rowToPage_.size(); ++r)
         if (rowToPage_[r] == method) list_->setCurrentRow(r);
+    pages_[method]->setRunIncomplete(false);
     pages_[method]->openFiles(files);
 }
 
@@ -505,12 +514,7 @@ bool MainWindow::openRun(const QStringList &files) {
     const QJsonObject o = QJsonDocument::fromJson(f.readAll()).object();
     // the page by its topic; runs of 0.6.x carry only the page number of that version's order
     int pg = pageOfTopic(o.value(QStringLiteral("topic")).toString());
-    if (pg < 0) {
-        static const char *old[] = {"impedance", "conductivity", "macmullin", "transference", "window", "cv",
-                                    "chronoamperometry", "galvanostatic", "chargedischarge", "cellconstant", "instrument"};
-        const int k = o.value(QStringLiteral("page")).toInt(-1);
-        if (k >= 0 && k < 11) pg = pageOfTopic(QString::fromLatin1(old[k]));
-    }
+    if (pg < 0) pg = legacyPage(o.value(QStringLiteral("page")).toInt(-1));
     QStringList analysed;
     for (const QJsonValue &v : o.value(QStringLiteral("analysed")).toArray()) analysed << v.toString();
     if (pg < 0 || pg >= pages_.size() || analysed.isEmpty()) return false;
@@ -526,6 +530,9 @@ bool MainWindow::openRun(const QStringList &files) {
     pages_[pg]->setSample(o.value(QStringLiteral("cell")).toObject().value(QStringLiteral("name")).toString());
     pages_[pg]->setElectrodes(o.value(QStringLiteral("cell")).toObject().value(QStringLiteral("electrodes")).toString());
     openFiles(pg, paths);
+    const QString status = o.value(QStringLiteral("status")).toString();
+    pages_[pg]->setRunIncomplete((!status.isEmpty() && status != QLatin1String("finished")) ||
+                                 paths.size() != analysed.size());
     showView(2);
     return true;
 }
@@ -714,9 +721,18 @@ void MainWindow::saveReport() {
 
 QVector<View> MainWindow::allViews() const {
     const Page *p = page();
+    if (blocks(p->result().findings)) return {};
     QVector<View> v = p->views();
     if (!p->comparable()) return v;
-    const QVector<SavedResult> saved = SampleStore::instance().forMethod(p->title());
+    QVector<SavedResult> saved = SampleStore::instance().forMethod(p->title());
+    const Result current = p->result();
+    if (!saved.isEmpty()) {
+        const QString unit = current.reportable() ? current.values.first().unit : saved.first().unit;
+        const QString name = current.reportable() ? current.values.first().name : saved.first().quantity;
+        saved.erase(std::remove_if(saved.begin(), saved.end(), [&](const SavedResult &s) {
+            return s.unit != unit || s.quantity != name;
+        }), saved.end());
+    }
     if (saved.isEmpty()) return v;
     const SavedResult &f = saved.first();
     View c{QStringLiteral("Samples (%1)").arg(saved.size()), {}, QString(),

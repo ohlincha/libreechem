@@ -113,7 +113,7 @@ Result cyclicPolarisation(const CycPolInput &in, CycPolDetail *detail = nullptr)
 struct OcpDetail {
     double eFinal = kNaN, eFinalErr = 0;   // V, mean over the last tenth (at least the last 10 points)
     double drift = kNaN, driftErr = 0;     // V/s over the last fifth
-    double einf = kNaN, tau = kNaN, tauErr = 0;   // E = E∞ + A·exp(−t/τ) over the record
+    double einf = kNaN, einfErr = 0, tau = kNaN, tauErr = 0;   // E = E∞ + A·exp(−t/τ) over the record
     double noise = kNaN;                   // V, scatter about the tail line
     int transients = 0;                    // sudden drops that recover (metastable pits)
     double span = 0;                       // s
@@ -142,6 +142,7 @@ struct RdeDetail {
     QVector<double> rpm, omegaHalf;        // rad^½ s^-½
     QVector<double> iLim, iKl;             // A (magnitude) at the two potentials, per curve (sorted by rpm)
     QVector<int> order;                    // curve index per row
+    double area = kNaN;
     double potential = kNaN, klPotential = kNaN;
     double levSlope = kNaN, levSlopeErr = 0, levIntercept = kNaN, levInterceptErr = 0, levR2 = kNaN;   // A per rad^½ s^-½
     double d = kNaN, dErr = 0;             // cm²/s

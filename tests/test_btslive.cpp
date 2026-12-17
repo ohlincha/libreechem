@@ -341,6 +341,9 @@ private slots:
         QCOMPARE(l.data(k).size(), 20);
         QVERIFY(l.gaps(k).isEmpty());
         QCOMPARE(l.mergedFiles(k), QStringList{f.path});
+        CyclerData duplicate = f;
+        duplicate.seq[2] = duplicate.seq[1];
+        QVERIFY(!l.merge(duplicate));
         f.voltageLimits.insert(2, {3.0, 4.4});
         QVERIFY(l.merge(f));
         const auto level = btsVoltageLevel(*l.channel(k.ch));
@@ -498,14 +501,15 @@ private slots:
         QVERIFY(listener.tests().contains({channel().key, 221}));
         CyclerData file = listener.data({channel().key, 220});
         file.testId = 221;
-        QVERIFY(listener.merge(file));
-        QCOMPARE(listener.data({channel().key, 221}).size(), file.size());
+        QVERIFY(!listener.merge(file));   // no overlapping records for test 221
 
         status(0, 0, 0);
-        record(221, 12);
         QCOMPARE(channel().testId, 0u);
         QCOMPARE(btsTile(channel()), BtsTile::Idle);
-        QVERIFY(!channel().lastRecord.isValid());
+        status(221, BtsRunning, 7);
+        record(221, 12);
+        QCOMPARE(channel().testId, 221u);
+        QVERIFY(channel().lastRecord.isValid());
     }
 
     void simulatedSubUnits() {
@@ -621,6 +625,33 @@ private slots:
         QCOMPARE(q2.data, q.data);
         QCOMPARE(q2.time, 1797518368.25);
         QVERIFY(!r3.openData(QByteArray("hello world, not a capture"), &err));
+    }
+
+    void captureBounds() {
+        PcapngWriter writer;
+        writer.openMemory(LinkEthernet);
+        CapturedPacket packet;
+        packet.data = QByteArray("sample");
+        QVERIFY(writer.write(packet));
+        QByteArray bytes = writer.bytes();
+        qsizetype offset = 0;
+        while (qFromLittleEndian<quint32>(bytes.constData() + offset) != 6)
+            offset += qFromLittleEndian<quint32>(bytes.constData() + offset + 4);
+        put<quint32>(bytes, offset + 8, UINT32_MAX);
+        PcapReader reader;
+        QVERIFY(reader.openData(bytes, nullptr));
+        QVERIFY(!reader.next(&packet));
+    }
+
+    void quietTcpGap() {
+        TcpStream tcp;
+        bool hole = false;
+        QCOMPARE(tcp.add(100, 0, QByteArray("a"), &hole, 1), QByteArray("a"));
+        QVERIFY(tcp.add(103, 0, QByteArray("b"), &hole, 2).isEmpty());
+        QVERIFY(tcp.flush(3, false, &hole).isEmpty());
+        QCOMPARE(tcp.flush(4, false, &hole), QByteArray("b"));
+        QVERIFY(hole);
+        QCOMPARE(tcp.lostBytes(), qint64(2));
     }
 
     void captureRing() {

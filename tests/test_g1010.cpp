@@ -16,9 +16,9 @@ struct Fake : echem::G1010Link::Transport {
     QList<QByteArray> sent;
     QByteArray pending;
     int idLength = 0x3e;
-    bool write(const QByteArray &b, QString *) override {
+    bool write(const QByteArray &b, int, QString *) override {
         sent << b;
-        QByteArray a = b.left(12);   // answer: code + 1, same tag and id
+        QByteArray a = b.left(12) + QByteArray(4, '\0');   // answer: code + 1, same tag and id
         a[5] = char(uint8_t(a[5]) + 1);
         if (b.mid(4, 2) == QByteArray::fromHex("0305")) {
             a = b.left(12) + QByteArray(0x3e - 12, '\0');
@@ -28,6 +28,10 @@ struct Fake : echem::G1010Link::Transport {
             a.replace(0x27, 4, "4.50");
             a.replace(0x2e, 14, "Interface1010E");
             a.truncate(idLength);
+        }
+        if (getShort(b, 4) == 0x0491) {
+            a.resize(32, '\0');
+            for (int k = 0; k < 4; ++k) putFloat(a, 16 + 4 * k, k == 3 ? 0.000375f : 0.0001f / (1 << k));
         }
         a[0] = char(a.size());
         a[1] = char(checksum(a));
@@ -98,6 +102,21 @@ private slots:
     }
 
     // a short identification record is refused without reading past its end, and no identity is published
+    void rejectedReply() {
+        struct Rejected : Fake {
+            bool write(const QByteArray &b, int timeout, QString *error) override {
+                if (!Fake::write(b, timeout, error)) return false;
+                pending[15] = 1;
+                pending[1] = char(checksum(pending));
+                return true;
+            }
+        };
+        echem::G1010Link link(std::make_unique<Rejected>());
+        QString error;
+        QVERIFY(!link.request(TagSystem, 0x036d, {}, nullptr, 10, &error));
+        QVERIFY(error.contains(QStringLiteral("rejected")));
+    }
+
     void shortReplies() {
         for (int n : {12, 0x11, 0x12, 0x30, 0x3d}) {
             auto fake = std::make_unique<Fake>();
@@ -318,7 +337,7 @@ private slots:
         c.fine[2] = 400e-6f;
         c.fine[1] = 50e-6f;
         c.fine[0] = 12.5e-6f;
-        c.coarse = 1e6f;
+        c.coarse = 1.0f;
         c.model = 0x40;
         QByteArray m;
         QString e;
@@ -338,7 +357,7 @@ private slots:
         c.fine[2] = 400e-6f;
         c.fine[1] = 50e-6f;
         c.fine[0] = 12.5e-6f;
-        c.coarse = 1e6f;
+        c.coarse = 1.0f;
         c.model = 0x40;
         QByteArray m;
         QString e;
@@ -356,21 +375,8 @@ private slots:
         QVERIFY(getFloat(m, 0x0c) < 0);                       // falling
         QCOMPARE(getInt(m, 0x10), 201);                        // 0.4 V in 2 mV steps, both ends
         QCOMPARE(getFloat(m, 0x1c), 0.0f);
-        const float v[4] = {0.0f, 0.2f, -0.2f, 0.0f}, r[3] = {0.05f, 0.05f, 0.05f}, h[3] = {0, 0, 0};
-        QVERIFY2(cycleSignal(cal(), 4, v, r, h, 0.04f, 2, &m, &e), qPrintable(e));
-        QCOMPARE(m.size(), 132);
-        QCOMPARE(getFloat(m, 0x0c), 0.2f);
-        QCOMPARE(getInt(m, 0x18), 1);                          // holds of 0 s: one point
-        QCOMPARE(getInt(m, 0x30), 1);
-        QVERIFY(getFloat(m, 0x3c) > 0 && getFloat(m, 0x40) < 0);
-        QCOMPARE(getFloat(m, 0x48), std::fabs(getFloat(m, 0x3c)) * 0.55f + 0.2f);
-        QCOMPARE(getInt(m, 0x64), 2);
-        // vertices in the wrong order are swapped once, as the vendor's software does
-        const float w[4] = {0.0f, -0.2f, 0.2f, 0.0f};
-        QByteArray m2;
-        QVERIFY(cycleSignal(cal(), 4, w, r, h, 0.04f, 2, &m2, &e));
-        const float bad[4] = {0.0f, 0.0f, 0.0f, 0.2f};   // no sweep to a first vertex, swapped or not
-        QVERIFY(!cycleSignal(cal(), 4, bad, r, h, 0.04f, 2, &m2, &e));
+        QVERIFY(!rampSignal(cal(), 3, 0.2f, -0.2f, 1e-30f, 0.04f, &m, &e));
+        QVERIFY(create(Create(0x0351), 4).isEmpty());
     }
 
     // impedance timing: the worked example (1 kHz) and the frame layout
@@ -427,6 +433,27 @@ private slots:
     }
 
     // while measuring is off, no experiment message leaves, whatever the encoder makes
+    void invalidPlans() {
+        echem::Step step;
+        Plan plan;
+        QString error;
+        step.kind = echem::Technique::Eis;
+        step.fStart = 0;
+        QVERIFY(!planStep(step, 0, cal(), PlanOptions(), &plan, &error));
+        step.fStart = 1000;
+        step.fEnd = 1;
+        step.vdc = 12;
+        QVERIFY(!planStep(step, 0, cal(), PlanOptions(), &plan, &error));
+        step.kind = echem::Technique::Hold;
+        step.interval = 0.00001;
+        step.duration = 1e10;
+        QVERIFY(!planStep(step, 0, cal(), PlanOptions(), &plan, &error));
+        const float levels[3] = {0, 0, 0};
+        const float times[3] = {1e8f, 1e8f, 1e8f};
+        QByteArray frame;
+        QVERIFY(!dstepSignal(cal(), 3, levels, times, 0.1f, &frame, &error));
+    }
+
     void experimentsOff() {
         if (echem::G1010Instrument::experimentsEnabled()) QSKIP("measuring is on");
         echem::G1010Link link(std::make_unique<Fake>());

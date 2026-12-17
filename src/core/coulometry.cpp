@@ -127,7 +127,7 @@ Result chronocoulometry(const AnsonInput &in, AnsonDetail *detail) {
         if (t > 0) d.x[k] = std::sqrt(t), d.y[k] = d.q[k];
     }
     d.forward = fitStretch(d.x, d.y, a, b);
-    if (d.forward.first < 0) {
+    if (d.forward.first < 0 || !std::isfinite(d.forward.slope) || d.forward.slope == 0) {
         r.findings << make(Finding::Stop, QStringLiteral("The charge does not grow as t^½ over any stretch of the step: the step is "
                                                          "not diffusion-controlled (or the sampling is too slow)."),
                            QStringLiteral("Step from a potential where nothing reacts to one well past the peak (≥ 200 mV), "
@@ -150,24 +150,22 @@ Result chronocoulometry(const AnsonInput &in, AnsonDetail *detail) {
         d.reverse = fitStretch(d.xr, d.yr, ra, rb);
     }
     // the double-layer charge: reverse intercept, blank, or entered
-    if (d.reverse.first >= 0) {
-        d.qdl = d.reverse.intercept, d.qdlErr = d.reverse.interceptErr;
-        d.qdlFrom = QStringLiteral("the reverse step's intercept");
-        const double rel = std::abs(d.reverse.slope / d.forward.slope - 1);
-        if (rel > 0.1)
-            r.findings << make(Finding::Warning,
-                               QStringLiteral("The forward and reverse slopes differ by %1 %: the product is not stable on the time "
-                                              "scale of the step, or it adsorbs, so the reverse intercept is not Qdl alone.").arg(rel * 100, 0, 'f', 0),
-                               QStringLiteral("Use a blank (supporting electrolyte alone, same steps) for the double-layer charge."));
-    } else if (in.blank.curve.t.size() >= 10) {
+    const double mismatch = d.reverse.first >= 0 ? std::abs(d.reverse.slope / d.forward.slope - 1) : INFINITY;
+    if (d.reverse.first >= 0 && !(mismatch <= 0.1))
+        r.findings << make(Finding::Warning, QStringLiteral("The forward and reverse slopes differ. Use a blank for Qdl."));
+    if (std::isfinite(in.qdl)) {
+        d.qdl = sgn * std::abs(in.qdl);
+        d.qdlFrom = QStringLiteral("the value entered");
+    } else if (in.blank.curve.t.size() >= 10 && !in.blank.curve.meta.aborted) {
         // the blank's charge at the forward step's end, measured the same way
         const Curve &bc = in.blank.curve;
         const QVector<int> bs = segments(bc);
-        const int bf = bs.size() >= 3 ? 1 : (bs.size() == 2 ? 1 : 0);
+        const int bf = bs.size() >= 3 ? 1 : 0;
         const int ba = bs[std::min<int>(bf, bs.size() - 1)];
         const int bb = bf + 1 < bs.size() ? bs[bf + 1] - 1 : int(bc.t.size()) - 1;
         bool integ = false;
-        const double bt0 = ba > 0 ? bc.t[ba - 1] : 0;
+        const double dt = bc.t[1] - bc.t[0];
+        const double bt0 = ba > 0 ? bc.t[ba - 1] : bc.t[0] >= 0 && bc.t[0] <= 1.5 * dt ? 0 : bc.t[0] - dt;
         const QVector<double> bq = chargeFrom(in.blank, ba, bt0, &integ);
         QVector<double> bx(bc.t.size(), kNaN), by(bc.t.size(), kNaN);
         for (int k = ba; k <= bb; ++k)
@@ -180,9 +178,10 @@ Result chronocoulometry(const AnsonInput &in, AnsonDetail *detail) {
             d.qdl = bq[bb], d.qdlErr = 0;
             d.qdlFrom = QStringLiteral("the blank's charge at the end of the step");
         }
-    } else if (std::isfinite(in.qdl)) {
-        d.qdl = sgn * std::abs(in.qdl);
-        d.qdlFrom = QStringLiteral("the value entered");
+    } else if (mismatch <= 0.1) {
+        d.qdl = d.reverse.intercept;
+        d.qdlErr = d.reverse.interceptErr;
+        d.qdlFrom = QStringLiteral("the reverse step's intercept");
     }
     // diffusion coefficient
     if (in.electrons > 0 && in.concMolL > 0 && area > 0) {

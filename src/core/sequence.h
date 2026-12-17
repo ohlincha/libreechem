@@ -18,6 +18,7 @@ enum PageId {
 };
 // the help topic of each page (the page's helpTopic(); makePages orders the pages by it) and its group's name
 QString pageTopic(int page);
+int legacyPage(int index);
 QString pageGroup(int page);
 int pageOfTopic(const QString &topic);   // -1: none
 

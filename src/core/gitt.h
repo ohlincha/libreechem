@@ -18,13 +18,16 @@
 
 namespace echem {
 
+enum class PittGeometry { Unspecified, Slab, Sphere };
+
 struct GittInput {
     Curve curve;
     double massMg = kNaN;          // active mass
     double molarMassGmol = kNaN;   // g/mol of the host formula unit
     double molarVolumeCm3 = kNaN;  // cm³/mol
     double areaCm2 = kNaN;         // electrode–electrolyte area (NaN: from the file)
-    double lengthCm = kNaN;        // optional: the diffusion length directly (e.g. particle radius); replaces m V_M/(M S)
+    PittGeometry geometry = PittGeometry::Unspecified;
+    double lengthCm = kNaN;        // optional: the diffusion length directly; replaces m V_M/(M S)
 };
 
 struct GittPulse {

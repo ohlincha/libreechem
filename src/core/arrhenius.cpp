@@ -67,16 +67,21 @@ Result conductivityTemperature(const ArrheniusInput &in, ArrheniusDetail *detail
         d.tK << tc + 273.15;
         d.sigma << sigma;
         d.r << res;
-        const bool ok = std::isfinite(tc) && sigma > 0;
+        const bool ok = std::isfinite(tc) && tc > -273.15 && std::isfinite(sigma) && sigma > 0;
         d.used << ok;
         if (!std::isfinite(tc))
             r.findings << make(Finding::Stop, QStringLiteral("%1: no temperature.").arg(name),
                                QStringLiteral("Enter it in the table (or name the file e.g. \"PEO 60C\")."));
+        else if (tc <= -273.15)
+            r.findings << make(Finding::Stop, QStringLiteral("%1: temperature must be above 0 K.").arg(name));
         if (ok) x << 1 / (tc + 273.15), y << std::log(sigma);
     }
     if (blocks(r.findings)) return done();
-    if (x.size() < 3) {
-        r.findings << make(Finding::Stop, QStringLiteral("%1 temperature(s) with a conductivity: an activation energy needs three or more.").arg(x.size()),
+    QVector<double> unique = x;
+    std::sort(unique.begin(), unique.end());
+    unique.erase(std::unique(unique.begin(), unique.end()), unique.end());
+    if (unique.size() < 3) {
+        r.findings << make(Finding::Stop, QStringLiteral("Use conductivities at three or more distinct temperatures."),
                            QStringLiteral("Measure at 5 or more temperatures, letting the cell settle 30–60 min at each."));
         return done();
     }
@@ -105,7 +110,7 @@ Result conductivityTemperature(const ArrheniusInput &in, ArrheniusDetail *detail
         r.findings << make(Finding::Warning, QStringLiteral("The conductivity does not rise with temperature."),
                            QStringLiteral("Check the temperatures entered and that every spectrum is of the same sample."));
     // VTF on ln σ: ln A − ½ ln T − B/(T − T0)
-    if (x.size() >= 4) {
+    if (unique.size() >= 4 && tmin > 5) {
         QVector<double> T;
         for (double v : x) T << 1 / v;
         std::function<double(const QVector<double> &, double)> model = [](const QVector<double> &p, double t) {
@@ -123,7 +128,10 @@ Result conductivityTemperature(const ArrheniusInput &in, ArrheniusDetail *detail
             const LsqResult f = lsqFit(model, T, y, {g.intercept, -g.slope, t0}, {-1e3, 1, 0}, {1e3, 1e5, tmin - 5});
             if (f.ok && f.ssr < best) best = f.ssr, bestFit = f;
         }
-        if (bestFit.ok) {
+        if (bestFit.ok && std::abs(bestFit.p[0]) < 999 && bestFit.p[1] > 1.001 && bestFit.p[1] < 99999 &&
+            bestFit.p[2] > 0.01 && bestFit.p[2] < tmin - 5.01 &&
+            std::isfinite(bestFit.err[0]) && std::isfinite(bestFit.err[1]) &&
+            bestFit.err[2] > 0 && bestFit.err[2] < 0.5 * bestFit.p[2]) {
             d.vtf = true;
             d.vA = std::exp(bestFit.p[0]);
             d.vB = bestFit.p[1], d.vBErr = bestFit.err[1];

@@ -228,6 +228,12 @@ QString pageTopic(int page) {
     return page >= 0 && page < PageCount ? QString::fromLatin1(topics[page]) : QString();
 }
 
+int legacyPage(int index) {
+    constexpr PageId pages[] = {PageImpedance, PageConductivity, PageMacMullin, PageTransference, PageWindow,
+                               PageCv, PageChrono, PageGalvanostatic, PageChargeDischarge, PageCellConstant, PageInstrument};
+    return index >= 0 && index < int(std::size(pages)) ? pages[index] : -1;
+}
+
 QString pageGroup(int page) {
     if (page < PageCv) return QStringLiteral("Impedance and transport");
     if (page < PageGalvanostatic) return QStringLiteral("Voltammetry and steps");

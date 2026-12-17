@@ -296,8 +296,8 @@ QVector<Preset> presets() {
          QStringLiteral("a reaction coupled to diffusion in a porous or mixed-conducting electrode (e.g. an SOFC cathode): "
                         "45° at high frequency, an arc at low frequency")},
         {QStringLiteral("R + T (porous electrode)"), QStringLiteral("R0-T1"),
-         QStringLiteral("a porous electrode with a reaction at the pore walls (transmission line): 45° line, then an arc of "
-                        "Rct + Rion/3")},
+         QStringLiteral("Pore-wall reaction: 45° at high frequency. DC resistance is √(Rion·Rct) coth√(Rion/Rct), "
+                        "approximately Rct + Rion/3 when Rion ≪ Rct.")},
         {QStringLiteral("R + Tb (porous, blocking)"), QStringLiteral("R0-Tb1"),
          QStringLiteral("a porous electrode without reaction (supercapacitor carbon): 45° line, then a capacitive line; "
                         "the real part rises by Rion/3")},

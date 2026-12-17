@@ -114,6 +114,14 @@ FileKind fileKind(const QString &path) {
         }
     }
     if (tag.isEmpty()) return {};
+    if (tag == QLatin1String("MOTTSCHOTTKY")) return {QStringLiteral("ms"), QStringLiteral("a Mott–Schottky record"), QStringLiteral("Mott–Schottky")};
+    if (tag == QLatin1String("DPV") || tag == QLatin1String("SWV"))
+        return {QStringLiteral("pulse"), QStringLiteral("a pulse voltammogram"), QStringLiteral("Pulse voltammetry")};
+    if (tag == QLatin1String("CHRONOC")) return {QStringLiteral("cc"), QStringLiteral("a charge–time record"), QStringLiteral("Chronocoulometry")};
+    if (tag == QLatin1String("GITT") || tag == QLatin1String("PITT"))
+        return {QStringLiteral("gitt"), QStringLiteral("a titration record"), QStringLiteral("GITT / PITT")};
+    if (tag == QLatin1String("TAFEL") || tag == QLatin1String("POLRES") || tag == QLatin1String("CYCPOL"))
+        return {QStringLiteral("corrosion"), QStringLiteral("a polarisation record"), QStringLiteral("Corrosion")};
     if (tag.contains(QLatin1String("EIS"))) return {QStringLiteral("eis"), QStringLiteral("an impedance spectrum"), QStringLiteral("Impedance fit")};
     if (tag == QLatin1String("CV")) return {QStringLiteral("cv"), QStringLiteral("a cyclic voltammogram"), QStringLiteral("Cyclic voltammetry")};
     if (tag == QLatin1String("LSV")) return {QStringLiteral("lsv"), QStringLiteral("a linear sweep"), QStringLiteral("Stability window")};
@@ -122,11 +130,16 @@ FileKind fileKind(const QString &path) {
         return {QStringLiteral("gcd"), QStringLiteral("a charge–discharge record"), QStringLiteral("Charge–discharge")};
     if (tag.contains(QLatin1String("CHRONOP")) || tag.contains(QLatin1String("GALVANO")))
         return {QStringLiteral("cp"), QStringLiteral("a constant-current record"), QStringLiteral("Galvanostatic cycling")};
-    if (tag == QLatin1String("CORPOT")) return {QStringLiteral("ocp"), QStringLiteral("an open-circuit potential record"), QString()};
+    if (tag == QLatin1String("CORPOT")) return {QStringLiteral("ocp"), QStringLiteral("an open-circuit potential record"), QStringLiteral("Corrosion")};
     return {};
 }
 
 int pageForFamily(const QString &family) {
+    if (family == QLatin1String("ms")) return echem::PageMottSchottky;
+    if (family == QLatin1String("pulse")) return echem::PagePulse;
+    if (family == QLatin1String("cc")) return echem::PageChronocoulometry;
+    if (family == QLatin1String("gitt")) return echem::PageGitt;
+    if (family == QLatin1String("ocp") || family == QLatin1String("corrosion")) return echem::PageCorrosion;
     if (family == QLatin1String("eis")) return echem::PageImpedance;
     if (family == QLatin1String("cv")) return echem::PageCv;
     if (family == QLatin1String("lsv")) return echem::PageWindow;
@@ -267,6 +280,19 @@ QVector<Page::FileCheck> Page::filesToCheck() const {
 QStringList Page::takes() const {
     const QVector<FileSlot *> f = slots_();
     return f.isEmpty() ? QStringList() : f.first()->families();
+}
+
+echem::Result Page::result() const {
+    echem::Result r = result_;
+    if (hasData() && runIncomplete_)
+        r.findings << Finding{Finding::Stop, QStringLiteral("This run is incomplete."), {}};
+    return r;
+}
+
+void Page::setRunIncomplete(bool incomplete) {
+    if (runIncomplete_ == incomplete) return;
+    runIncomplete_ = incomplete;
+    emit updated();
 }
 
 void Page::recompute() {

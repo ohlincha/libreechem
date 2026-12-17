@@ -1,4 +1,5 @@
 #include "usblink.h"
+#include <algorithm>
 
 #include <QDir>
 #include <QFile>
@@ -186,7 +187,7 @@ bool UsbLink::write(const QByteArray &bytes, int timeoutMs, QString *error) {
     usbdevfs_bulktransfer t{};
     t.ep = out_;
     t.len = unsigned(bytes.size());
-    t.timeout = unsigned(timeoutMs);
+    t.timeout = unsigned(std::max(1, timeoutMs));
     t.data = const_cast<char *>(bytes.constData());
     const int r = xioctl(fd_, USBDEVFS_BULK, &t);
     if (r < 0) {
@@ -218,7 +219,7 @@ QByteArray UsbLink::read(int max, int timeoutMs, QString *error) {
     usbdevfs_bulktransfer t{};
     t.ep = in_;
     t.len = unsigned(max);
-    t.timeout = unsigned(timeoutMs);
+    t.timeout = unsigned(std::max(1, timeoutMs));
     t.data = b.data();
     const int r = xioctl(fd_, USBDEVFS_BULK, &t);
     if (r < 0) {
@@ -328,7 +329,7 @@ bool transfer(HANDLE h, bool out, QByteArray *data, DWORD len, DWORD *done, int 
     if (!op) return false;
     op->buf = out ? *data : QByteArray(int(len), '\0');
     const BOOL started = out ? WriteFile(h, op->buf.data(), len, done, &op->ov) : ReadFile(h, op->buf.data(), len, done, &op->ov);
-    const Io r = finish(h, op, started, done, DWORD(timeoutMs));
+    const Io r = finish(h, op, started, done, DWORD(std::max(1, timeoutMs)));
     if (r == Io::Ok && !out) *data = op->buf.left(int(*done));
     release(op, r);
     return r == Io::Ok;

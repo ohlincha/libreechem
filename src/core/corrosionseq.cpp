@@ -177,7 +177,7 @@ void kineticsChecks(const Sequence &s, QStringList *ok, QStringList *warn) {
                             ? int(std::abs(eis->step.msTo - eis->step.vdc) / eis->step.msStep + 1e-6) + 1 : 1;
         if (pts < 8) *warn << QStringLiteral("Fewer than 8 potentials: the straight stretch cannot be found reliably.");
         else *ok << QStringLiteral("%1 potentials, %2 mV apart.").arg(pts).arg(eis->step.msStep * 1e3, 0, 'f', 0);
-        if (eis->step.fStart / eis->step.fEnd < 3) *warn << QStringLiteral("One frequency: dispersion cannot be checked (use 2–3).");
+        if (std::max(eis->step.fStart, eis->step.fEnd) < 3 * std::min(eis->step.fStart, eis->step.fEnd)) *warn << QStringLiteral("One frequency: dispersion cannot be checked (use 2–3).");
         else *ok << QStringLiteral("Several frequencies: the flat-band potential is checked for dispersion.");
         if (eis->step.vacMv > 15) *warn << QStringLiteral("An AC amplitude above 15 mV blurs the capacitance against potential.");
     }

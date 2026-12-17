@@ -43,4 +43,6 @@ private:
     QVector<echem::CaptureInterface> ifs_;
     std::unique_ptr<std::thread> prober_;
     std::atomic_bool stopProbe_{false};
+    quint64 probeGeneration_ = 0;
+    bool sourceChosen_ = false;
 };

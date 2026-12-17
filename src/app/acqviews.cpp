@@ -20,6 +20,7 @@
 #include <QPushButton>
 #include <QRegularExpression>
 #include <QSettings>
+#include <QScrollArea>
 #include <QSpinBox>
 #include <QVBoxLayout>
 #include <algorithm>
@@ -56,6 +57,19 @@ QVector<MethodEntry> methodEntries() {
 }
 
 namespace {
+QString methodKey(const MethodEntry &entry) {
+    if (entry.page >= 0) return QStringLiteral("page/") + pageTopic(entry.page);
+    if (!entry.key.isEmpty()) return QStringLiteral("kinetics/") + entry.key;
+    switch (entry.technique) {
+    case Technique::Ocp: return QStringLiteral("single/ocp");
+    case Technique::Eis: return QStringLiteral("single/eis");
+    case Technique::Hold: return QStringLiteral("single/hold");
+    case Technique::Current: return QStringLiteral("single/current");
+    case Technique::Sweep: return QStringLiteral("single/sweep");
+    }
+    return {};
+}
+
 // a list of scan rates as typed: "10 20 50", "10, 20, 50", "10,20,50", or with decimal commas "0,1; 0,2" or "0,1 0,2".
 // A comma followed by a space separates; with ';' or spaces present, a comma inside a number is a decimal comma;
 // "10,20,50" alone is a list, but "0,5" is one number
@@ -177,13 +191,13 @@ SetupView::SetupView(QWidget *parent) : QWidget(parent) {
     };
     menu->addSeparator();
     menu->addAction(QStringLiteral("Differential pulse"), this, [addFrom] {
-        addFrom(13, 1, [](SequenceStep &q) {
+        addFrom(PagePulse, 1, [](SequenceStep &q) {
             q.step.name = QStringLiteral("Differential pulse");
             q.step.conc = kNaN;
         });
     });
     menu->addAction(QStringLiteral("Square wave"), this, [addFrom] {
-        addFrom(13, 1, [](SequenceStep &q) {
+        addFrom(PagePulse, 1, [](SequenceStep &q) {
             q.step.name = QStringLiteral("Square wave");
             q.step.pulse = Step::Swv;
             q.step.pulseMv = 25;
@@ -191,10 +205,10 @@ SetupView::SetupView(QWidget *parent) : QWidget(parent) {
             q.step.conc = kNaN;
         });
     });
-    menu->addAction(QStringLiteral("Chronocoulometry (double step)"), this, [addFrom] { addFrom(12, 2, {}); });
-    menu->addAction(QStringLiteral("GITT pulses"), this, [addFrom] { addFrom(14, 1, {}); });
+    menu->addAction(QStringLiteral("Chronocoulometry (double step)"), this, [addFrom] { addFrom(PageChronocoulometry, 2, {}); });
+    menu->addAction(QStringLiteral("GITT pulses"), this, [addFrom] { addFrom(PageGitt, 1, {}); });
     menu->addAction(QStringLiteral("PITT steps"), this, [addFrom] {
-        addFrom(14, 1, [](SequenceStep &q) {
+        addFrom(PageGitt, 1, [](SequenceStep &q) {
             q.step.kind = Technique::Hold;
             q.step.name = QStringLiteral("PITT steps");
             q.step.pulses = 0;
@@ -264,9 +278,12 @@ SetupView::SetupView(QWidget *parent) : QWidget(parent) {
     rv->addSpacing(6);
     stepTitle_ = section(QString(), right);
     rv->addWidget(stepTitle_);
-    settings_ = new QWidget(right);
-    rv->addWidget(settings_);
-    rv->addStretch(1);
+    auto *settingsScroll = new QScrollArea(right);
+    settingsScroll->setFrameShape(QFrame::NoFrame);
+    settingsScroll->setWidgetResizable(true);
+    settings_ = new QWidget(settingsScroll);
+    settingsScroll->setWidget(settings_);
+    rv->addWidget(settingsScroll, 1);
     startWhy_ = muted(QString(), right);
     rv->addWidget(startWhy_);
     start_ = new QPushButton(QStringLiteral("Start"), right);
@@ -305,7 +322,16 @@ SetupView::SetupView(QWidget *parent) : QWidget(parent) {
         emit startRequested();
     });
     connect(cellName_, &QLineEdit::textChanged, this, [this] { updateChecks(); });
-    selectMethod(std::clamp(QSettings().value("setup/method", 3).toInt(), 0, int(entries.size()) - 1));
+    QSettings settings;
+    QString key = settings.value("setup/methodKey").toString();
+    if (key.isEmpty()) {
+        const int index = settings.value("setup/method", 3).toInt();
+        const int page = legacyPage(index);
+        static const QStringList singles{"single/ocp", "single/eis", "single/hold", "single/current", "single/sweep"};
+        key = page >= 0 ? QStringLiteral("page/") + pageTopic(page) : singles.value(index - 11);
+    }
+    const auto selected = std::find_if(entries.cbegin(), entries.cend(), [&](const MethodEntry &e) { return methodKey(e) == key; });
+    selectMethod(selected == entries.cend() ? 0 : int(selected - entries.cbegin()));
 }
 
 CellRecord SetupView::cell() const {
@@ -324,7 +350,7 @@ void SetupView::selectMethod(int entry) {
     const QVector<MethodEntry> entries = methodEntries();
     if (entry < 0 || entry >= entries.size()) return;
     entry_ = entry;
-    QSettings().setValue("setup/method", entry);
+    QSettings().setValue("setup/methodKey", methodKey(entries[entry]));
     const MethodEntry &m = entries[entry];
     seq_ = !m.key.isEmpty() ? kineticsSequence(m.key) : m.page >= 0 ? defaultSequence(m.page) : singleTechnique(m.technique);
     for (int r = 0; r < methods_->count(); ++r)
@@ -601,7 +627,7 @@ void SetupView::rebuildSettings() {
         if (s->rpm > 0 || seq_.topic == QLatin1String("rde"))   // rotating disc electrode
             num(QStringLiteral("Rotation"), s->rpm, 0, 10000, 0, QStringLiteral(" rpm"), [](SequenceStep &q_, double x) { q_.step.rpm = x; })
                 ->setSpecialValueText(QStringLiteral("none"));
-        if (s->apexI > 0)   // cyclic polarisation: reverse at this current
+        if (s->apexI > 0 || s->tag == QLatin1String("CYCPOL"))   // cyclic polarisation: reverse at this current
             num(QStringLiteral("Reverse at"), s->apexI * 1e3, 0, 1000, 2, QStringLiteral(" mA"), [](SequenceStep &q_, double x) { q_.step.apexI = x / 1e3; })
                 ->setSpecialValueText(QStringLiteral("limit 1 only"));
         break;

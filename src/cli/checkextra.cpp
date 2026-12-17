@@ -6,13 +6,14 @@
 //   echemcheck --anson [--electrons N --conc MM] [--area CM2] [--qdl UC] [--blank FILE] FILE...   chronocoulometry
 //   echemcheck --pulse [--concs C1,C2,...] FILE...           DPV/SWV peaks; calibration with concentrations (files' own
 //                                                            CONC otherwise)
-//   echemcheck --gitt --mass MG --molar-mass G_MOL --molar-volume CM3_MOL [--area CM2 | --length CM] FILE...
-//   echemcheck --arrhenius --thickness CM --area CM2 [--temps T1,T2,...] [--bulk-arc] FILE...
+//   echemcheck --gitt --mass MG --molar-mass G_MOL --molar-volume CM3_MOL [--area CM2 | --length CM] [--geometry slab|sphere] FILE...
+//   echemcheck --arrhenius --thickness UM --area CM2 | --cell-constant CM_INV [--temps T1,T2,...] [--bulk-arc] FILE...
 #include "core/arrhenius.h"
 #include "core/coulometry.h"
 #include "core/cv.h"
 #include "core/drt.h"
 #include "core/gitt.h"
+#include "core/transients.h"
 #include "core/voltammetry.h"
 
 #include <QFileInfo>
@@ -25,18 +26,26 @@ int extraModes(QStringList args, QTextStream &out) {
     static const QStringList modes{"--drt", "--cdl", "--electron-transfer", "--anson", "--pulse", "--gitt", "--arrhenius"};
     if (args.isEmpty() || !modes.contains(args.first())) return -1;
     const QString mode = args.takeFirst();
-    auto option = [&args](const QString &name) {
+    bool invalid = false;
+    auto option = [&args, &invalid](const QString &name) {
         const int k = int(args.indexOf(name));
         if (k < 0 || k + 1 >= args.size()) return kNaN;
-        const double v = args[k + 1].toDouble();
+        bool ok = false;
+        const double v = args[k + 1].toDouble(&ok);
+        invalid |= !ok || !std::isfinite(v) || args[k + 1].startsWith(QStringLiteral("--"));
         args.remove(k, 2);
         return v;
     };
-    auto list = [&args](const QString &name) {
+    auto list = [&args, &invalid](const QString &name) {
         QVector<double> v;
         const int k = int(args.indexOf(name));
         if (k < 0 || k + 1 >= args.size()) return v;
-        for (const QString &t : args[k + 1].split(',', Qt::SkipEmptyParts)) v << t.toDouble();
+        for (const QString &t : args[k + 1].split(',')) {
+            bool ok = false;
+            const double value = t.toDouble(&ok);
+            invalid |= !ok || !std::isfinite(value);
+            v << value;
+        }
         args.remove(k, 2);
         return v;
     };
@@ -55,9 +64,14 @@ int extraModes(QStringList args, QTextStream &out) {
                  conc = option(QStringLiteral("--conc")), dcoef = option(QStringLiteral("--D")), ru = option(QStringLiteral("--ru")),
                  qdl = option(QStringLiteral("--qdl")), mass = option(QStringLiteral("--mass")), mm = option(QStringLiteral("--molar-mass")),
                  vm = option(QStringLiteral("--molar-volume")), length = option(QStringLiteral("--length")),
-                 thick = option(QStringLiteral("--thickness"));
+                 thick = option(QStringLiteral("--thickness")),
+                 cellConstant = option(QStringLiteral("--cell-constant"));
     const QVector<double> concs = list(QStringLiteral("--concs")), temps = list(QStringLiteral("--temps"));
     const QString blank = text(QStringLiteral("--blank"));
+    const QString geometry = text(QStringLiteral("--geometry"));
+    invalid |= (!geometry.isEmpty() && geometry != QLatin1String("slab") && geometry != QLatin1String("sphere"));
+    invalid |= std::isfinite(n) && (n < 0 || n > 100 || n != std::trunc(n));
+    for (const auto &arg : args) invalid |= arg.startsWith(QStringLiteral("--"));
     auto print = [&](const Result &r, const QString &name) {
         out << name << ": " << (r.reportable() ? "REPORTABLE" : "NOT REPORTABLE") << "\n";
         if (r.reportable())
@@ -68,7 +82,7 @@ int extraModes(QStringList args, QTextStream &out) {
         }
         return r.reportable() ? 0 : 3;
     };
-    if (args.isEmpty()) {
+    if (args.isEmpty() || invalid) {
         out << "usage: see the head of checkextra.cpp\n";
         return 2;
     }
@@ -91,10 +105,15 @@ int extraModes(QStringList args, QTextStream &out) {
                     int w = 0, s = 0;
                     for (const Finding &f : r.findings) w += f.level == Finding::Warning, s += f.level == Finding::Stop;
                     QStringList pk;
+                    if (!r.reportable()) {
+                        worst = std::max(worst, 3);
+                        out << QFileInfo(p).fileName() << "\tstop\t-\twarn " << w << "\tstop " << s << "\n";
+                        continue;
+                    }
                     for (const DrtPeak &x : d.peaks)
                         pk << QStringLiteral("%1Hz/%2ohm%3").arg(x.f, 0, 'g', 3).arg(x.r, 0, 'g', 3).arg(x.nearEdge ? "*" : "");
                     out << QFileInfo(p).fileName() << "\t" << (r.reportable() ? "ok" : "stop") << "\tpts/dec " << d.perDecade << "\tlambda "
-                        << d.lambda << "\terr% " << d.meanError * 100 << "\tRpol " << d.rPol << "\twarn " << w << "\tstop " << s << "\t"
+                        << d.lambda << " (" << d.lambdaSelector << ")\terr% " << d.meanError * 100 << "\tRpol " << d.rPol << "\twarn " << w << "\tstop " << s << "\t"
                         << pk.join(' ') << "\n";
                 } else {
                     worst = std::max(worst, print(r, QFileInfo(p).fileName()));
@@ -145,8 +164,13 @@ int extraModes(QStringList args, QTextStream &out) {
             for (int k = 0; k < args.size(); ++k) {
                 const PulseData p = loadPulse(args[k]);
                 in.files << p;
-                in.conc << (k < concs.size() ? concs[k] : p.concFromFile);
-                if (!p.concUnit.isEmpty()) in.concUnit = p.concUnit;
+                if (k == 0 && !p.concUnit.isEmpty()) in.concUnit = p.concUnit;
+                const double c = k < concs.size() ? concs[k] : pulseConcentration(p, in.concUnit);
+                if (std::isfinite(p.concFromFile) && !std::isfinite(c)) {
+                    out << "Incompatible concentration units. Enter concentrations in a common unit.\n";
+                    return 2;
+                }
+                in.conc << c;
             }
             return print(pulseVoltammetry(in), QStringLiteral("%1 file(s)").arg(in.files.size()));
         }
@@ -154,7 +178,9 @@ int extraModes(QStringList args, QTextStream &out) {
             int worst = 0;
             for (const QString &p : args) {
                 GittInput in;
-                in.curve = loadCurve(p);
+                in.curve = loadTransient(p);
+                if (geometry == QLatin1String("slab")) in.geometry = PittGeometry::Slab;
+                if (geometry == QLatin1String("sphere")) in.geometry = PittGeometry::Sphere;
                 in.massMg = mass, in.molarMassGmol = mm, in.molarVolumeCm3 = vm, in.areaCm2 = area, in.lengthCm = length;
                 worst = std::max(worst, print(titration(in), QFileInfo(p).fileName()));
             }
@@ -164,7 +190,8 @@ int extraModes(QStringList args, QTextStream &out) {
         ArrheniusInput in;
         for (const QString &p : args) in.spectra << loadImpedance(p);
         in.tempC = temps;
-        in.thicknessCm = thick, in.areaCm2 = area, in.bulkArc = bulkArc;
+        in.cellConstantPerCm = cellConstant;
+        in.thicknessCm = thick * 1e-4, in.areaCm2 = area, in.bulkArc = bulkArc;
         return print(conductivityTemperature(in), QStringLiteral("%1 spectra").arg(in.spectra.size()));
     } catch (const LoadError &e) {
         out << e.message() << "\n";

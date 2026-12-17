@@ -35,8 +35,8 @@ public:
     static QString probe(const QVector<CaptureInterface> &ifs, quint16 port, int ms, const std::atomic_bool &stop,
                          int *opened = nullptr);
 
-    bool open(const QString &name, quint16 port, QString *error);   // filter: tcp port <port>
-    int next(CapturedPacket *out);   // 1 a packet, 0 none within the timeout (0.2 s), -1 an error (see error())
+    bool open(const QString &name, quint16 port, QString *error, bool probing = false);   // filter: tcp port <port>
+    int next(CapturedPacket *out, int waitMs = 200);   // 1 a packet, 0 none within the timeout (0.2 s), -1 an error (see error())
     void close();
     bool isOpen() const { return handle_ != nullptr; }
     QString error() const { return error_; }

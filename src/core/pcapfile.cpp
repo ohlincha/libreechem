@@ -1,4 +1,7 @@
 #include "pcapfile.h"
+#include "btsfiles.h"
+
+#include <climits>
 
 #include <QDateTime>
 #include <QDir>
@@ -88,19 +91,21 @@ bool parseTcp(const CapturedPacket &p, TcpSegment *out) {
     const int ihl = (d[ip] & 15) * 4;
     const int total = be16(d + ip + 2);
     const quint16 frag = be16(d + ip + 6);
-    if (ihl < 20 || total < ihl + 20 || d[ip + 9] != 6) return false;
+    if (ihl < 20 || (total != 0 && (total < ihl + 20 || total > n - ip)) || d[ip + 9] != 6) return false;
     if ((frag & 0x1fff) != 0 || (frag & 0x2000)) return false;   // IP fragments: not used by this traffic
     const int t = ip + ihl;
     if (t + 20 > n) return false;
     const int doff = (d[t + 12] >> 4) * 4;
     if (doff < 20 || t + doff > n) return false;
-    const int end = std::min(n, ip + total);
+    const int end = total == 0 ? n : ip + total;
+    if (t + doff > end) return false;
     out->time = p.time;
     out->srcIp = be32(d + ip + 12);
     out->dstIp = be32(d + ip + 16);
     out->srcPort = be16(d + t);
     out->dstPort = be16(d + t + 2);
     out->seq = be32(d + t + 4);
+    out->ack = be32(d + t + 8);
     out->flags = d[t + 13];
     out->payload = end > t + doff ? p.data.mid(t + doff, end - t - doff) : QByteArray();
     return true;
@@ -181,7 +186,7 @@ qint64 PcapReader::size() const { return useMem_ ? mem_.size() : file_.size(); }
 
 bool PcapReader::readBytes(char *dst, qint64 n) {
     if (useMem_) {
-        if (memPos_ + n > mem_.size()) return false;
+        if (n < 0 || n > mem_.size() - memPos_) return false;
         std::memcpy(dst, mem_.constData() + memPos_, size_t(n));
         memPos_ += n;
         return true;
@@ -228,7 +233,7 @@ bool PcapReader::next(CapturedPacket *out) {
         if (!readBytes(reinterpret_cast<char *>(h), 16)) return false;
         auto u32 = [&](int o) { return swap_ ? qFromBigEndian<quint32>(h + o) : qFromLittleEndian<quint32>(h + o); };
         const quint32 incl = u32(8);
-        if (incl > kMaxBlock) {
+        if (incl > kMaxBlock || incl > u32(12) || u32(12) > INT_MAX) {
             error_ = QStringLiteral("damaged packet record");
             return false;
         }
@@ -259,12 +264,17 @@ bool PcapReader::next(CapturedPacket *out) {
                 return false;
             }
             const quint32 len = swap_ ? qFromBigEndian<quint32>(h + 4) : qFromLittleEndian<quint32>(h + 4);
-            if (len < 28 || len > kMaxBlock) {
+            if (len < 28 || len > kMaxBlock || len % 4) {
                 error_ = QStringLiteral("damaged section header");
                 return false;
             }
             QByteArray rest(int(len - 12), '\0');
             if (!readBytes(rest.data(), rest.size())) return false;
+            const char *footer = rest.constData() + rest.size() - 4;
+            if ((swap_ ? qFromBigEndian<quint32>(footer) : qFromLittleEndian<quint32>(footer)) != len) {
+                error_ = QStringLiteral("damaged section header");
+                return false;
+            }
             ifaces_.clear();
             continue;
         }
@@ -282,7 +292,15 @@ bool PcapReader::next(CapturedPacket *out) {
         const int bl = int(body.size()) - 4;   // without the trailing length
         auto u16 = [&](int o) { return swap_ ? qFromBigEndian<quint16>(b + o) : qFromLittleEndian<quint16>(b + o); };
         auto u32 = [&](int o) { return swap_ ? qFromBigEndian<quint32>(b + o) : qFromLittleEndian<quint32>(b + o); };
+        if (u32(bl) != len) {
+            error_ = QStringLiteral("damaged block length");
+            return false;
+        }
         if (type == kIdb) {
+            if (ifaces_.size() >= 4096) {
+                error_ = QStringLiteral("too many capture interfaces");
+                return false;
+            }
             if (bl < 8) continue;
             Iface f{int(u16(0)), 1e-6};
             for (int o = 8; o + 4 <= bl;) {   // options: if_tsresol (9)
@@ -297,10 +315,10 @@ bool PcapReader::next(CapturedPacket *out) {
             ifaces_ << f;
         } else if (type == kEpb || type == kPb) {
             if (bl < 20) continue;
-            const int iface = type == kEpb ? int(u32(0)) : int(u16(0));
+            const quint32 iface = type == kEpb ? u32(0) : u16(0);
             const quint64 ts = quint64(u32(4)) << 32 | u32(8);
             const quint32 cap = u32(12);
-            if (iface >= ifaces_.size() || 20 + qint64(cap) > bl) continue;
+            if (iface >= quint32(ifaces_.size()) || cap > u32(16) || u32(16) > INT_MAX || cap > quint32(bl - 20)) continue;
             out->linkType = ifaces_[iface].link;
             out->time = double(ts) * ifaces_[iface].tsUnit;
             out->origLen = int(u32(16));
@@ -309,6 +327,7 @@ bool PcapReader::next(CapturedPacket *out) {
         } else if (type == kSpb) {
             if (bl < 4 || ifaces_.isEmpty()) continue;
             const quint32 orig = u32(0);
+            if (orig > INT_MAX) continue;
             const int cap = int(std::min<qint64>(orig, bl - 4));
             out->linkType = ifaces_[0].link;
             out->time = 0;
@@ -359,11 +378,11 @@ static QByteArray headerBlocks(int linkType) {
     return block(kShb, shb) + block(kIdb, idb);
 }
 
-bool PcapngWriter::open(const QString &path, int linkType, QString *error) {
+bool PcapngWriter::open(const QString &path, int linkType, QString *error, bool newOnly) {
     close();
     toMem_ = false;
     file_.setFileName(path);
-    if (!file_.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+    if (!file_.open(QIODevice::WriteOnly | (newOnly ? QIODevice::NewOnly : QIODevice::Truncate))) {
         if (error) *error = QStringLiteral("cannot write %1").arg(path);
         return false;
     }
@@ -408,12 +427,12 @@ void PcapngWriter::close() {
 // ---------------------------------------------------------------------------------------------------------------------
 // the ring of recording files
 
-CaptureRing::CaptureRing(const QString &dir, qint64 maxBytes, int keep) : dir_(dir), maxBytes_(maxBytes), keep_(keep) {}
+CaptureRing::CaptureRing(const QString &dir, qint64 maxBytes, int keep) : dir_(dir), maxBytes_(maxBytes), keep_(std::max(1, keep)) {}
 
 bool CaptureRing::rotate(int linkType, QString *error) {
     w_.close();
     QDir d(dir_);
-    if (!d.mkpath(QStringLiteral("."))) {
+    if (!localBtsPath(dir_) || !d.mkpath(QStringLiteral(".")) || !localBtsPath(dir_)) {
         if (error) *error = QStringLiteral("cannot create %1").arg(dir_);
         return false;
     }
@@ -424,7 +443,7 @@ bool CaptureRing::rotate(int linkType, QString *error) {
     while (d.exists(name));
     current_ = d.filePath(name);
     link_ = linkType;
-    if (!w_.open(current_, linkType, error)) return false;
+    if (!w_.open(current_, linkType, error, true)) return false;
     // keep the newest files only (names sort by time)
     QStringList files = d.entryList({QStringLiteral("bts-*.pcapng")}, QDir::Files, QDir::Name);
     files.removeAll(name);

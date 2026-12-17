@@ -9,6 +9,10 @@ namespace echem {
 
 namespace {
 
+constexpr qint64 kEntryLimit = 128 * 1024 * 1024;
+constexpr qint64 kArchiveLimit = 256 * 1024 * 1024;
+constexpr quint64 kEntryCount = 4096;
+
 // ---- bit reader (deflate packs bits least-significant first) ----
 struct Bits {
     const uchar *p;
@@ -34,7 +38,7 @@ struct Bits {
         cnt -= k;
         return v;
     }
-    void alignByte() { buf = 0; cnt = 0; }   // drops the bits left in the current byte
+    void alignByte() { pos -= cnt / 8; buf = 0; cnt = 0; }
 };
 
 // ---- canonical Huffman code: a fast table for codes up to kFast bits, bit-by-bit decoding beyond ----
@@ -119,12 +123,13 @@ bool fail(QString *error, const QString &msg) {
     return false;
 }
 
-bool inflateCodes(Bits &b, QByteArray &out, const Huffman &lit, const Huffman &dist, QString *error) {
+bool inflateCodes(Bits &b, QByteArray &out, const Huffman &lit, const Huffman &dist, qint64 limit, QString *error) {
     for (;;) {
         const int sym = lit.decode(b);
         if (sym < 0) return fail(error, sym == -1 ? QStringLiteral("deflate data ends early")
                                                   : QStringLiteral("invalid deflate code"));
         if (sym < 256) {
+            if (out.size() >= limit) return fail(error, QStringLiteral("deflate output exceeds its limit"));
             out.append(char(sym));
         } else if (sym == 256) {
             return true;
@@ -141,6 +146,7 @@ bool inflateCodes(Bits &b, QByteArray &out, const Huffman &lit, const Huffman &d
             const qint64 d = kDistBase[ds] + de;
             const qint64 have = out.size();
             if (d > have) return fail(error, QStringLiteral("deflate distance too far back"));
+            if (len > limit - have) return fail(error, QStringLiteral("deflate output exceeds its limit"));
             out.resize(have + len);
             char *o = out.data();
             for (qint64 k = 0; k < len; ++k) o[have + k] = o[have - d + k];   // may overlap: byte by byte
@@ -152,7 +158,8 @@ bool inflateCodes(Bits &b, QByteArray &out, const Huffman &lit, const Huffman &d
 
 bool inflateRaw(const QByteArray &in, QByteArray *out, QString *error, qint64 sizeHint) {
     out->clear();
-    if (sizeHint > 0) out->reserve(sizeHint);
+    if (sizeHint > kEntryLimit) return fail(error, QStringLiteral("deflate output exceeds its limit"));
+    const qint64 limit = sizeHint < 0 ? kEntryLimit : sizeHint;
     Bits b{reinterpret_cast<const uchar *>(in.constData()), in.size()};
     struct Fixed {
         Huffman lit, dist;
@@ -183,10 +190,11 @@ bool inflateRaw(const QByteArray &in, QByteArray *out, QString *error, qint64 si
             b.pos += 4;
             if (len != (~nlen & 0xffff)) return fail(error, QStringLiteral("corrupt stored deflate block"));
             if (b.pos + len > b.n) return fail(error, QStringLiteral("deflate data ends early"));
+            if (len > limit - out->size()) return fail(error, QStringLiteral("deflate output exceeds its limit"));
             out->append(reinterpret_cast<const char *>(b.p + b.pos), len);
             b.pos += len;
         } else if (type == 1) {
-            if (!inflateCodes(b, *out, fixedLit, fixedDist, error)) return false;
+            if (!inflateCodes(b, *out, fixedLit, fixedDist, limit, error)) return false;
         } else if (type == 2) {
             const int hlit = b.get(5), hdist = b.get(5), hclen = b.get(4);
             if (hlit < 0 || hdist < 0 || hclen < 0) return fail(error, QStringLiteral("deflate data ends early"));
@@ -229,7 +237,7 @@ bool inflateRaw(const QByteArray &in, QByteArray *out, QString *error, qint64 si
             Huffman lit, dist;
             if (!lit.build(lengths, nlen) || !dist.build(lengths + nlen, ndist))
                 return fail(error, QStringLiteral("bad deflate code lengths"));
-            if (!inflateCodes(b, *out, lit, dist, error)) return false;
+            if (!inflateCodes(b, *out, lit, dist, limit, error)) return false;
         } else {
             return fail(error, QStringLiteral("invalid deflate block type"));
         }
@@ -255,13 +263,15 @@ quint64 u64(const QByteArray &d, qint64 o) {
 bool ZipReader::open(const QString &path, QString *error) {
     QFile f(path);
     if (!f.open(QIODevice::ReadOnly)) return fail(error, QStringLiteral("cannot open %1").arg(path));
-    return setData(f.readAll(), error);
+    if (f.size() > kArchiveLimit) return fail(error, QStringLiteral("zip archive exceeds its size limit"));
+    return setData(f.read(kArchiveLimit + 1), error);
 }
 
 bool ZipReader::setData(const QByteArray &data, QString *error) {
     data_ = data;
     entries_.clear();
     const qint64 n = data_.size();
+    if (n > kArchiveLimit) return fail(error, QStringLiteral("zip archive exceeds its size limit"));
     // end of central directory: 22 bytes + comment of up to 65535
     qint64 eocd = -1;
     for (qint64 o = n - 22; o >= 0 && o >= n - 22 - 65535; --o) {
@@ -275,16 +285,22 @@ bool ZipReader::setData(const QByteArray &data, QString *error) {
         const qint64 loc = eocd - 20;
         if (loc < 0 || u32(data_, loc) != 0x07064b50u) return fail(error, QStringLiteral("corrupt Zip64 archive"));
         const quint64 e64 = u64(data_, loc + 8);
-        if (e64 + 56 > quint64(n) || u32(data_, qint64(e64)) != 0x06064b50u)
+        if (loc < 56 || e64 > quint64(loc - 56) || u32(data_, qint64(e64)) != 0x06064b50u)
             return fail(error, QStringLiteral("corrupt Zip64 archive"));
         count = u64(data_, qint64(e64) + 32);
         cdSize = u64(data_, qint64(e64) + 40);
         cdOffset = u64(data_, qint64(e64) + 48);
     }
-    if (cdOffset + cdSize > quint64(n)) return fail(error, QStringLiteral("zip central directory outside the file"));
-    qint64 o = cdOffset;
+    if (cdOffset > quint64(eocd) || cdSize > quint64(eocd) - cdOffset)
+        return fail(error, QStringLiteral("zip central directory outside the file"));
+    if (count > kEntryCount || count > cdSize / 46)
+        return fail(error, QStringLiteral("invalid zip entry count"));
+    const qint64 endCd = qint64(cdOffset + cdSize);
+    qint64 o = qint64(cdOffset);
+    qint64 totalSize = 0;
+    QVector<Entry> entries;
     for (quint64 k = 0; k < count; ++k) {
-        if (o + 46 > n || u32(data_, o) != 0x02014b50u) return fail(error, QStringLiteral("corrupt zip central directory"));
+        if (endCd - o < 46 || u32(data_, o) != 0x02014b50u) return fail(error, QStringLiteral("corrupt zip central directory"));
         Entry e;
         e.flags = u16(data_, o + 8);
         e.method = u16(data_, o + 10);
@@ -293,7 +309,7 @@ bool ZipReader::setData(const QByteArray &data, QString *error) {
         e.size = u32(data_, o + 24);
         const int nameLen = u16(data_, o + 28), extraLen = u16(data_, o + 30), commentLen = u16(data_, o + 32);
         e.localOffset = u32(data_, o + 42);
-        if (o + 46 + nameLen + extraLen > n) return fail(error, QStringLiteral("corrupt zip central directory"));
+        if (o + 46 + nameLen + extraLen + commentLen > endCd) return fail(error, QStringLiteral("corrupt zip central directory"));
         const QByteArray name = data_.mid(o + 46, nameLen);
         e.name = (e.flags & 0x800) ? QString::fromUtf8(name) : QString::fromLatin1(name);
         // Zip64 extra field (id 1): 8-byte values for those fields that hold 0xffffffff, in this order
@@ -309,7 +325,9 @@ bool ZipReader::setData(const QByteArray &data, QString *error) {
                     const qint64 end = p + len;
                     auto take = [&](qint64 *v) {
                         if (p + 8 > end) return false;
-                        *v = qint64(u64(data_, p));
+                        const quint64 value = u64(data_, p);
+                        if (value > quint64(kArchiveLimit)) return false;
+                        *v = qint64(value);
                         p += 8;
                         return true;
                     };
@@ -321,9 +339,13 @@ bool ZipReader::setData(const QByteArray &data, QString *error) {
             }
             if (!found) return fail(error, QStringLiteral("corrupt Zip64 entry %1").arg(e.name));
         }
-        entries_ << e;
+        if (e.size > kEntryLimit || e.size > kArchiveLimit - totalSize)
+            return fail(error, QStringLiteral("zip output exceeds its size limit"));
+        totalSize += e.size;
+        entries << e;
         o += 46 + nameLen + extraLen + commentLen;
     }
+    entries_ = std::move(entries);
     return true;
 }
 
@@ -344,13 +366,14 @@ bool ZipReader::read(const QString &name, QByteArray *out, QString *error) const
     if (k < 0) return fail(error, QStringLiteral("%1 not in the archive").arg(name));
     const Entry &e = entries_[k];
     const qint64 lo = e.localOffset;
-    if (lo + 30 > data_.size() || u32(data_, lo) != 0x04034b50u)
+    if (lo < 0 || lo > data_.size() - 30 || u32(data_, lo) != 0x04034b50u)
         return fail(error, QStringLiteral("corrupt zip entry %1").arg(name));
     if (e.flags & 1) return fail(error, QStringLiteral("%1 is encrypted").arg(name));
     const qint64 start = lo + 30 + u16(data_, lo + 26) + u16(data_, lo + 28);
-    if (start + e.compressedSize > data_.size()) return fail(error, QStringLiteral("zip entry %1 is cut short").arg(name));
+    if (start > data_.size() || e.compressedSize > data_.size() - start) return fail(error, QStringLiteral("zip entry %1 is cut short").arg(name));
     const QByteArray raw = QByteArray::fromRawData(data_.constData() + start, e.compressedSize);
     if (e.method == 0) {
+        if (e.compressedSize != e.size) return fail(error, QStringLiteral("%1: wrong stored size").arg(name));
         *out = QByteArray(raw.constData(), raw.size());
     } else if (e.method == 8) {
         QString why;

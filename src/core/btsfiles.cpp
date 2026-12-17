@@ -5,6 +5,7 @@
 #include <QDateTime>
 #include <QDir>
 #include <QDirIterator>
+#include <QFile>
 #include <QFileInfo>
 #include <QSet>
 #include <QSettings>
@@ -18,6 +19,12 @@
 #include <cstring>
 #include <fcntl.h>
 #include <unistd.h>
+#include <sys/stat.h>
+#ifdef Q_OS_LINUX
+#include <sys/vfs.h>
+#else
+#include <sys/mount.h>
+#endif
 #endif
 
 namespace echem {
@@ -25,70 +32,143 @@ namespace echem {
 // =====================================================================================================================
 // reading without disturbing BTS
 
-bool readFileShared(const QString &path, QByteArray *out, QString *error, qint64 maxBytes) {
+#ifdef Q_OS_LINUX
+static bool localMount(const QString &path) {
+    QFile mounts(QStringLiteral("/proc/self/mountinfo"));
+    if (!mounts.open(QIODevice::ReadOnly)) return false;
+    const auto candidate = QFile::encodeName(path);
+    for (;;) {
+        const auto line = mounts.readLine(65536);
+        if (line.isEmpty()) break;
+        const auto fields = line.split(' ');
+        const int separator = fields.indexOf("-");
+        if (fields.size() < 7 || separator < 0 || separator + 1 >= fields.size()) continue;
+        QByteArray point = fields[4];
+        point.replace("\\040", " ").replace("\\011", "\t").replace("\\012", "\n").replace("\\134", "\\");
+        if (point != "/" && candidate != point && !candidate.startsWith(point + '/')) continue;
+        const QByteArray type = fields[separator + 1];
+        const QList<QByteArray> local{"ext2", "ext3", "ext4", "btrfs", "xfs", "tmpfs", "overlay", "zfs",
+                                      "f2fs", "vfat", "exfat", "ntfs3", "ramfs"};
+        if (!local.contains(type)) return false;
+    }
+    return true;
+}
+#endif
+
+bool localBtsPath(const QString &path) {
+    if (path.isEmpty() || path.contains(QChar::Null) ||
+        QDir::fromNativeSeparators(path).split(QLatin1Char('/')).contains(QStringLiteral(".."))) return false;
+    const QString absolute = QDir::cleanPath(QDir::fromNativeSeparators(QFileInfo(path).absoluteFilePath()));
+#ifdef Q_OS_WIN
+    if (absolute.size() < 3 || absolute.mid(1, 2) != QStringLiteral(":/") ||
+        absolute.indexOf(QLatin1Char(':'), 2) >= 0) return false;
+    const QString root = absolute.left(3);
+    if (GetDriveTypeW(QDir::toNativeSeparators(root).toStdWString().c_str()) != DRIVE_FIXED) return false;
+    QString current = root;
+    for (const QString &part : absolute.mid(3).split(QLatin1Char('/'), Qt::SkipEmptyParts)) {
+        if (part.endsWith(QLatin1Char('.')) || part.endsWith(QLatin1Char(' '))) return false;
+        current = QDir(current).filePath(part);
+        const DWORD attr = GetFileAttributesW(QDir::toNativeSeparators(current).toStdWString().c_str());
+        if (attr == INVALID_FILE_ATTRIBUTES) return GetLastError() == ERROR_FILE_NOT_FOUND;
+        if (attr & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DEVICE)) return false;
+    }
+#else
+#ifdef Q_OS_LINUX
+    if (!localMount(absolute)) return false;
+#endif
+    QString current;
+    for (const QString &part : absolute.split(QLatin1Char('/'), Qt::SkipEmptyParts)) {
+        current += QLatin1Char('/') + part;
+        const QByteArray native = QFile::encodeName(current);
+        struct stat st{};
+        // Check the mount before accessing the file. On Linux an automount
+        // is not a local filesystem.
+        struct statfs fs{};
+        if (::lstat(native.constData(), &st) != 0) return errno == ENOENT;
+        if (S_ISLNK(st.st_mode) || (!S_ISDIR(st.st_mode) && !S_ISREG(st.st_mode))) return false;
+        if (::statfs(native.constData(), &fs) != 0) return false;
+#ifdef Q_OS_LINUX
+        switch (quint32(fs.f_type)) {
+        case 0xef53:       // ext2/3/4
+        case 0x9123683e:   // btrfs
+        case 0x58465342:   // xfs
+        case 0x01021994:   // tmpfs
+        case 0x794c7630:   // overlayfs
+        case 0x2fc12fc1:   // ZFS
+        case 0xf2f52010:   // f2fs
+        case 0x4d44:       // FAT
+        case 0x2011bab0:   // exFAT
+        case 0x5346544e:   // NTFS
+            break;
+        default: return false;
+        }
+#else
+        if (!(fs.f_flags & MNT_LOCAL)) return false;
+#endif
+    }
+#endif
+    return true;
+}
+
+bool readFileShared(const QString &path, QByteArray *out, QString *error, qint64 prefixBytes) {
     out->clear();
     auto fail = [&](const QString &e) {
         if (error) *error = e;
         out->clear();
         return false;
     };
+    constexpr qint64 limit = 64 * 1024 * 1024;
+    if (!localBtsPath(path)) return fail(QStringLiteral("Select a local file."));
+    const QFileInfo before(path);
+    const qint64 size = before.size();
+    const auto modified = before.lastModified();
+    if (!before.isFile() || !modified.isValid() || modified.msecsTo(QDateTime::currentDateTime()) < 60000)
+        return fail(QStringLiteral("File is missing or was modified in the last minute."));
+    const qint64 want = prefixBytes < 0 ? size : std::min(size, prefixBytes);
+    if (want > limit) return fail(QStringLiteral("File exceeds the 64 MiB snapshot limit."));
+    try {
+        out->resize(want);
+    } catch (const std::bad_alloc &) {
+        return fail(QStringLiteral("File snapshot could not be allocated."));
+    }
 #ifdef Q_OS_WIN
-    // GENERIC_READ only, and every kind of sharing: BTS can go on writing, renaming and deleting the file while it is
-    // open here (FILE_SHARE_DELETE matters: BTSServer deletes its temporary files)
-    const std::wstring w = QDir::toNativeSeparators(path).toStdWString();
+    const auto w = QDir::toNativeSeparators(path).toStdWString();
     HANDLE h = CreateFileW(w.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
-                           OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
-    if (h == INVALID_HANDLE_VALUE) return fail(QStringLiteral("cannot open (Windows error %1)").arg(GetLastError()));
-    LARGE_INTEGER size{};
-    if (!GetFileSizeEx(h, &size)) {
-        const DWORD e = GetLastError();
-        CloseHandle(h);
-        return fail(QStringLiteral("cannot read its size (Windows error %1)").arg(e));
-    }
-    const qint64 want = std::min<qint64>(size.QuadPart, maxBytes);
-    out->resize(want);
-    qint64 got = 0;
-    bool ok = true;
-    while (got < want) {
-        DWORD n = 0;
-        const DWORD chunk = DWORD(std::min<qint64>(want - got, 1 << 24));
-        if (!ReadFile(h, out->data() + got, chunk, &n, nullptr)) {
-            ok = false;
-            break;
-        }
-        if (n == 0) break;   // shorter than when it was opened
-        got += n;
-    }
-    const DWORD e = ok ? 0 : GetLastError();
+                           OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return fail(QStringLiteral("Cannot open file (Windows error %1).").arg(GetLastError()));
+    BY_HANDLE_FILE_INFORMATION first{}, last{};
+    DWORD got = 0;
+    const quint64 modifiedTicks = quint64(modified.toMSecsSinceEpoch() + 11644473600000LL) * 10000;
+    const bool ok = GetFileInformationByHandle(h, &first) &&
+                    !(first.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) &&
+                    ((quint64(first.nFileSizeHigh) << 32) | first.nFileSizeLow) == quint64(size) &&
+                    (((quint64(first.ftLastWriteTime.dwHighDateTime) << 32) | first.ftLastWriteTime.dwLowDateTime)
+                        / 10000 == modifiedTicks / 10000) &&
+                    ReadFile(h, out->data(), DWORD(want), &got, nullptr) &&
+                    GetFileInformationByHandle(h, &last) &&
+                    CompareFileTime(&first.ftLastWriteTime, &last.ftLastWriteTime) == 0 &&
+                    first.nFileSizeHigh == last.nFileSizeHigh && first.nFileSizeLow == last.nFileSizeLow;
     CloseHandle(h);
-    if (!ok) return fail(QStringLiteral("read failed (Windows error %1)").arg(e));
-    out->resize(got);
-    return true;
 #else
     const QByteArray native = QFile::encodeName(path);
-    const int fd = ::open(native.constData(), O_RDONLY | O_CLOEXEC);
-    if (fd < 0) return fail(QStringLiteral("cannot open: %1").arg(QString::fromLocal8Bit(std::strerror(errno))));
-    QByteArray buf;
-    qint64 got = 0;
-    for (;;) {
-        if (got >= maxBytes) break;
-        const qint64 chunk = std::min<qint64>(maxBytes - got, 1 << 20);
-        if (buf.size() < got + chunk) buf.resize(got + chunk);
-        const ssize_t n = ::read(fd, buf.data() + got, size_t(chunk));
-        if (n < 0) {
-            if (errno == EINTR) continue;
-            const int e = errno;
-            ::close(fd);
-            return fail(QStringLiteral("read failed: %1").arg(QString::fromLocal8Bit(std::strerror(e))));
-        }
-        if (n == 0) break;
-        got += n;
+    const int fd = ::open(native.constData(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+    if (fd < 0) return fail(QStringLiteral("Cannot open file."));
+    struct stat first{}, last{};
+    ssize_t got = -1;
+    bool ok = ::fstat(fd, &first) == 0 && S_ISREG(first.st_mode) && first.st_size == size &&
+              first.st_mtime <= QDateTime::currentSecsSinceEpoch() - 61;
+    if (ok) {
+        do { got = ::pread(fd, out->data(), size_t(want), 0); } while (got < 0 && errno == EINTR);
+        ok = ::fstat(fd, &last) == 0 && first.st_size == last.st_size &&
+             first.st_mtime == last.st_mtime && first.st_ctime == last.st_ctime;
     }
     ::close(fd);
-    buf.resize(got);
-    *out = buf;
-    return true;
 #endif
+    if (!ok || qint64(got) != want) return fail(QStringLiteral("Could not read a stable file snapshot."));
+    const QFileInfo after(path);
+    if (after.size() != size || after.lastModified() != modified)
+        return fail(QStringLiteral("File changed during the read."));
+    return true;
 }
 
 // =====================================================================================================================
@@ -98,7 +178,7 @@ namespace {
 
 bool holdsData(const QDir &d) {
     for (const char *sub : {"NdcFile", "Data", "TmpFile"})
-        if (d.exists(QLatin1String(sub)) && QFileInfo(d.filePath(QLatin1String(sub))).isDir()) return true;
+        if (localBtsPath(d.filePath(QLatin1String(sub))) && QFileInfo(d.filePath(QLatin1String(sub))).isDir()) return true;
     return false;
 }
 
@@ -114,6 +194,7 @@ QString dirOfCommand(QString s) {
         const int comma = s.indexOf(QLatin1Char(','));   // DisplayIcon "path,0"
         if (comma > 0) s = s.left(comma);
     }
+    if (!localBtsPath(s)) return {};
     const QFileInfo fi(QDir::fromNativeSeparators(s));
     return fi.isDir() ? fi.absoluteFilePath() : fi.absolutePath();
 }
@@ -187,7 +268,7 @@ void serviceCandidates(QStringList *out) {
 }  // namespace
 
 QString btsRootOf(const QString &path) {
-    if (path.isEmpty()) return {};
+    if (!localBtsPath(path)) return {};
     QDir d(path);
     if (!d.exists()) return {};
     // the folder or one above it (…/BTSServer80/bin, …/BTSServer80/NdcFile)
@@ -197,12 +278,12 @@ QString btsRootOf(const QString &path) {
     }
     // a folder below it (…/NEWARE → BTSServer80), BTSServer first
     QDir base(path);
-    QStringList subs = base.entryList(QDir::Dirs | QDir::NoDotAndDotDot);
+    QStringList subs = base.entryList(QDir::Dirs | QDir::NoDotAndDotDot | QDir::NoSymLinks);
     std::stable_partition(subs.begin(), subs.end(),
                           [](const QString &s) { return s.startsWith(QLatin1String("BTSServer"), Qt::CaseInsensitive); });
     for (const QString &s : subs) {
         const QDir c(base.filePath(s));
-        if (holdsData(c)) return c.absolutePath();
+        if (localBtsPath(c.absolutePath()) && holdsData(c)) return c.absolutePath();
     }
     return {};
 }
@@ -213,6 +294,7 @@ QString locateBtsFolder(QString *how) {
     };
     const QString env = qEnvironmentVariable("LIBRECYCLER_BTSDIR");
     if (!env.isEmpty()) {
+        if (!localBtsPath(env)) return {};
         const QString r = btsRootOf(env);
         said(QStringLiteral("LIBRECYCLER_BTSDIR"));
         return r.isEmpty() ? QDir(env).absolutePath() : r;
@@ -221,8 +303,11 @@ QString locateBtsFolder(QString *how) {
     QStringList reg, svc, defaults;
     registryCandidates(&reg);
     serviceCandidates(&svc);
-    for (const QFileInfo &drive : QDir::drives()) {
-        const QString d = drive.absolutePath();
+    const DWORD drives = GetLogicalDrives();
+    for (int k = 0; k < 26; ++k) {
+        if (!(drives & (1u << k))) continue;
+        const QString d = QString(QChar('A' + k)) + QStringLiteral(":/");
+        if (!localBtsPath(d)) continue;
         for (const char *p : {"Program Files (x86)/NEWARE", "Program Files/NEWARE", "NEWARE"})
             defaults << d + QLatin1String(p);
     }
@@ -242,9 +327,10 @@ QString locateBtsFolder(QString *how) {
 
 QStringList btsDataFolders(const QString &root) {
     QStringList out;
+    if (!localBtsPath(root)) return out;
     const QDir d(root);
     for (const char *sub : {"NdcFile", "Data", "TmpFile"})
-        if (QFileInfo(d.filePath(QLatin1String(sub))).isDir()) out << d.filePath(QLatin1String(sub));
+        if (localBtsPath(d.filePath(QLatin1String(sub))) && QFileInfo(d.filePath(QLatin1String(sub))).isDir()) out << d.filePath(QLatin1String(sub));
     if (out.isEmpty() && d.exists()) out << d.absolutePath();
     return out;
 }
@@ -330,42 +416,70 @@ QStringList BtsFileHistory::problems() const {
 
 void BtsFileHistory::problem(const QString &path, const QString &text) {
     std::lock_guard<std::mutex> g(notesMx_);
-    problems_.insert(path, text);
+    if (problems_.value(path) != text && (problems_.size() < 256 || problems_.contains(path))) {
+        problems_.insert(path, text);
+        ++revision_;
+    }
 }
 
 void BtsFileHistory::note(const BtsTestKey &k, const QString &source, const QString &text) {
     std::lock_guard<std::mutex> g(notesMx_);
-    notes_[k].insert(source, text);
+    auto &sources = notes_[k];
+    if (sources.size() < 64 || sources.contains(source)) sources.insert(source, text);
     problems_.remove(source);
+    ++revision_;
 }
 
-void BtsFileHistory::poll(BtsListener &listener, std::mutex &mx, qint64 nowMs) {
+void BtsFileHistory::poll(BtsListener &listener, std::mutex &mx, qint64 nowMs, const std::atomic_bool *stop) {
     if (nowMs <= 0) nowMs = QDateTime::currentMSecsSinceEpoch();
     const bool first = polls_++ == 0;
     qint64 heard = 0;
     {
         std::lock_guard<std::mutex> g(mx);
         heard = listener.stats().records;
-        if (listener.tests().isEmpty()) {   // nothing to fill yet: look again next time
+        if (heard == 0) {   // nothing to fill yet: look again next time
             polls_ = first ? 0 : polls_;
             return;
         }
     }
     QSet<QString> present;
     int listed = 0;
-    for (const QString &folder : btsDataFolders(root_)) {
-        QDirIterator it(folder, {QStringLiteral("*.ndc"), QStringLiteral("*.ndax"), QStringLiteral("*.raw")},
-                        QDir::Files | QDir::Readable, QDirIterator::Subdirectories);
+    QStringList folders = btsDataFolders(root_);
+    while (!folders.isEmpty() && listed < 50000) {
+        const QString folder = folders.takeLast();
+        if (!localBtsPath(folder)) continue;
+        QDirIterator it(folder, QDir::AllEntries | QDir::NoDotAndDotDot | QDir::NoSymLinks);
         while (it.hasNext() && listed < 50000) {
+            if (stop && *stop) return;
             const QString path = it.next();
             ++listed;
+            if (!localBtsPath(path)) continue;
             const QFileInfo fi = it.fileInfo();
+            if (fi.isDir()) {
+                folders << path;
+                continue;
+            }
+            const QString ext = fi.suffix().toLower();
+            if (ext != QLatin1String("ndc") && ext != QLatin1String("ndax") && ext != QLatin1String("raw")) continue;
             present.insert(path);
             const qint64 size = fi.size(), mtime = fi.lastModified().toMSecsSinceEpoch();
+            if (mtime > nowMs - 60000) continue;
             auto found = seen_.find(path);
             const bool isNew = found == seen_.end();
             Seen &s = seen_[path];
-            const bool changed = isNew || s.size != size || s.mtime != mtime;
+            bool changed = isNew || s.size != size || s.mtime != mtime;
+            bool partsQuiet = true;
+            for (auto part = s.parts.cbegin(); part != s.parts.cend(); ++part) {
+                if (!localBtsPath(part.key())) {
+                    changed = true;
+                    continue;
+                }
+                const QFileInfo partInfo(part.key());
+                const qint64 partTime = partInfo.lastModified().toMSecsSinceEpoch();
+                partsQuiet &= partTime <= nowMs - 60000;
+                changed |= part.value() != qMakePair(partInfo.size(), partTime);
+            }
+            if (!partsQuiet) continue;
             if (isNew && first && o_.recentHours > 0 && nowMs - mtime > qint64(o_.recentHours) * 3600000) {
                 s.size = size, s.mtime = mtime, s.ignore = true;   // old: a test that is not running
                 continue;
@@ -375,26 +489,50 @@ void BtsFileHistory::poll(BtsListener &listener, std::mutex &mx, qint64 nowMs) {
                 if (s.failures > 0 && s.failures < 5) due = true;   // was being written: try again
                 if (s.pending && heard > s.recordsAtTry && nowMs - s.lastTry >= qint64(o_.retrySeconds) * 1000) due = true;
             }
-            if (changed) s.ignore = false, s.failures = 0;
+            if (changed) {
+                s.ignore = false;
+                s.failures = 0;
+                if (s.key) {
+                    {
+                        std::lock_guard<std::mutex> g(mx);
+                        listener.forgetFile(*s.key, path);
+                    }
+                    {
+                        std::lock_guard<std::mutex> g(notesMx_);
+                        notes_[*s.key].remove(path);
+                        problems_.remove(path);
+                        ++revision_;
+                    }
+                    s.key.reset();
+                }
+            }
             s.size = size;
             s.mtime = mtime;
             if (!due || s.ignore) continue;
             s.lastTry = nowMs;
             s.recordsAtTry = heard;
-            const QString ext = fi.suffix().toLower();
             if (ext == QLatin1String("ndc")) handleNdc(path, s, listener, mx);
             else if (ext == QLatin1String("ndax")) handleNdax(path, s, listener, mx);
             else handleRaw(path, s, listener, mx);
         }
     }
-    for (auto it = seen_.begin(); it != seen_.end();)   // deleted (BTS removes its temporary files)
-        it = present.contains(it->first) ? std::next(it) : seen_.erase(it);
+    for (auto it = seen_.begin(); it != seen_.end();) {
+        if (present.contains(it->first)) {
+            ++it;
+            continue;
+        }
+        {
+            std::lock_guard<std::mutex> g(notesMx_);
+            if (problems_.remove(it->first)) ++revision_;
+        }
+        it = seen_.erase(it);
+    }
 }
 
 bool BtsFileHistory::mergeMatched(const QString &path, Seen &s, const CyclerData &d, const NdcIdentity &id,
                                   BtsListener &l, std::mutex &mx) {
     std::lock_guard<std::mutex> g(mx);
-    std::optional<BtsTestKey> key = s.key;
+    std::optional<BtsTestKey> key;
     if (!key && id.testId) key = l.matchById(id.unit, id.channel, id.testId);
     if (!key) key = l.matchByContent(d);
     if (!key) {
@@ -404,6 +542,9 @@ bool BtsFileHistory::mergeMatched(const QString &path, Seen &s, const CyclerData
     CyclerData copy = d;
     copy.path = path;
     if (!l.mergeInto(*key, copy)) {
+        const auto duplicate = std::adjacent_find(copy.seq.cbegin(), copy.seq.cend());
+        if (duplicate != copy.seq.cend())
+            problem(path, QStringLiteral("%1 has duplicate record numbers and was kept separate.").arg(QFileInfo(path).fileName()));
         s.pending = true;
         return false;
     }
@@ -445,7 +586,7 @@ void BtsFileHistory::handleNdc(const QString &path, Seen &s, BtsListener &l, std
         QString runPath, stepPath;
         for (const QFileInfo &o : fi.dir().entryInfoList({QStringLiteral("*.ndc")}, QDir::Files, QDir::Name)) {
             if (o.absoluteFilePath() == fi.absoluteFilePath() ||
-                !o.completeBaseName().startsWith(stem, Qt::CaseInsensitive)) continue;
+                !o.completeBaseName().startsWith(stem + QLatin1Char('_'), Qt::CaseInsensitive)) continue;
             QByteArray h;
             int t = 0;
             if (!readFileShared(o.absoluteFilePath(), &h, &why, 4) || !ndcFileInfo(h, &t, nullptr)) continue;
@@ -453,11 +594,17 @@ void BtsFileHistory::handleNdc(const QString &path, Seen &s, BtsListener &l, std
             if (t == 7 && stepPath.isEmpty()) stepPath = o.absoluteFilePath();
         }
         if (runPath.isEmpty() || stepPath.isEmpty()) {
-            s.ignore = true;
+            ++s.failures;
+            s.pending = true;
             problem(path, QStringLiteral("BTS's file %1 (ndc version %2) has no step and runInfo parts beside it, "
                                          "a layout LibreCycler does not read yet; its history is not used. Listening "
                                          "goes on.").arg(name).arg(version));
             return;
+        }
+        s.parts.clear();
+        for (const auto &part : {runPath, stepPath}) {
+            const QFileInfo info(part);
+            s.parts.insert(part, qMakePair(info.size(), info.lastModified().toMSecsSinceEpoch()));
         }
         if (!readFileShared(runPath, &runInfo, &why) || !readFileShared(stepPath, &step, &why)) {
             ++s.failures;
@@ -527,17 +674,19 @@ void BtsFileHistory::handleRaw(const QString &path, Seen &s, BtsListener &l, std
     bool any = false;
     for (auto it = byTest.cbegin(); it != byTest.cend(); ++it) {
         const auto [unit, channel, testId] = it.key();
-        const CyclerData d = btsRecordsToData(it.value());
+        CyclerData d = btsRecordsToData(it.value());
+        d.path = path;
         std::optional<BtsTestKey> key = l.matchById(unit, channel, testId);
         if (!key) key = l.matchByContent(d);
         if (!key || key->ch.unit != unit || key->ch.channel != channel || key->testId != testId) continue;
-        if (!l.mergeInto(*key, d)) continue;   // no path: the temporary files are not listed as the test's files
+        if (!l.mergeInto(*key, d)) continue;
         any = true;
         std::lock_guard<std::mutex> n(notesMx_);
         RawRange &r = raw_[*key];
         const quint32 from = quint32(d.seq.first()), to = quint32(d.seq.last());
         r.from = r.from ? std::min(r.from, from) : from;
         r.to = std::max(r.to, to);
+        ++revision_;
     }
     s.pending = !any;
 }

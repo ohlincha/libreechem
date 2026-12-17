@@ -224,6 +224,29 @@ private slots:
         QVERIFY(rp.reportable() && !d.series[d.main].nType && std::abs(value(rp, "Flat-band") - 0.5) < 0.005);
     }
 
+    void flatMottSchottkyAndHighInitialCurrent() {
+        MsInput input;
+        EisData eis;
+        for (int k = 0; k < 15; ++k) {
+            eis.vdc << k * 0.04;
+            eis.s.freq << 1000;
+            eis.s.z << cplx(10, -400);
+        }
+        input.files << eis;
+        QVERIFY(!mottSchottky(input).reportable());
+        input.files[0].s.freq.fill(0);
+        QVERIFY(!mottSchottky(input).reportable());
+        CycPolInput cyclic;
+        cyclic.areaCm2 = 1;
+        for (int k = 0; k <= 60; ++k) {
+            cyclic.curve.t << k;
+            cyclic.curve.v << 0.001 * std::min(k, 60 - k);
+            cyclic.curve.i << 0.01;
+        }
+        QVERIFY(!cyclicPolarisation(cyclic).reportable());
+        QVERIFY(std::isnan(sternGeary(0.1, kNaN)));
+    }
+
     void exchangeCurrent() {
         // Randles: R0 10 Ω, Rct 100 Ω, Q 1e-5, n 0.9 on 0.5 cm²
         const Circuit c(QStringLiteral("R0-p(R1,Q1)"));
