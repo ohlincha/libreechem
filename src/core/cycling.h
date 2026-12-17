@@ -2,6 +2,7 @@
 // Analyses of battery cycling: capacity and efficiency per cycle, retention and fade, rate steps, interruptions,
 // voltage profiles and dQ/dV. Each comes with the checks that keep a misleading number from being reported.
 #include "core/cycler.h"
+#include "core/lsq.h"
 #include "core/methods.h"
 
 #include <QVector>
@@ -20,6 +21,9 @@ struct CycleRow {
     double iCharge = kNaN, iDischarge = kNaN;   // A, the constant-current part's current (median |I|)
     double cvShare = kNaN;      // fraction of the charge passed at constant voltage (CCCV charge)
     double retention = kNaN;    // the cycle's capacity over the reference cycle's
+    double rCharge = kNaN, rDischarge = kNaN;   // ohm: DC resistance from the voltage step when the current switches on
+    double rDelay = kNaN;       // s: how long after the switch the first record came (the resistance includes this much polarisation)
+    bool flagged = false;       // a data-quality check marks this cycle (see the findings)
     double tStart = 0, tEnd = 0;   // s
 };
 
@@ -28,6 +32,17 @@ struct CyclingInput {
     double massG = 0;           // active material, g (0: from the file, or none)
     int referenceCycle = 0;     // retention relative to this cycle (0: the first complete cycle)
     bool running = false;       // still being measured: the last cycle is not finished
+};
+
+// a model of capacity fade fitted to retention against cycle number
+struct FadeModel {
+    QString name;               // "linear", "square root", "power law", "exponential"
+    QString formula;            // e.g. "R = a − b·n"
+    LsqResult fit;
+    double n0 = 0;              // the first cycle fitted (n counts from there)
+    double dAic = 0;            // AIC above the best model (0: the best)
+    double cyclesTo80 = kNaN, cyclesTo80Err = 0;   // where the model crosses 80 % (NaN: not within reach)
+    double eval(double n) const;
 };
 
 struct CyclingDetail {
@@ -42,6 +57,9 @@ struct CyclingDetail {
     double fadeErr = 0;
     int cyclesTo80 = 0;         // the first cycle below 80 % retention (0: not reached)
     int cyclesTo80Extrapolated = 0;   // from the fade, when not reached and not too far ahead (0: none)
+    QVector<FadeModel> models;  // fitted fade models, best first
+    QVector<double> fitCycles, fitRetention;   // the points the models were fitted to
+    QVector<int> outliers;      // cycles whose retention lies far off the best model
 };
 
 Result cycling(const CyclingInput &in, CyclingDetail *detail = nullptr);

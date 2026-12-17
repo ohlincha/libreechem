@@ -39,8 +39,8 @@
 using namespace echem;
 
 namespace {
-enum View { VCapacity, VEfficiency, VProfiles, VDqdv, VTime, VCycles };
-const char *kViewNames[] = {"Capacity", "Efficiency", "Voltage profiles", "dQ/dV", "Voltage and current", "Cycles table"};
+enum View { VCapacity, VEfficiency, VFade, VResistance, VProfiles, VDqdv, VTime, VCycles };
+const char *kViewNames[] = {"Capacity", "Efficiency", "Fade fit", "Resistance", "Voltage profiles", "dQ/dV", "Voltage and current", "Cycles table"};
 
 QLabel *section(const QString &t, QWidget *p) {
     auto *l = new QLabel(t.toUpper(), p);
@@ -191,6 +191,8 @@ QWidget *CyclerWindow::buildLeft() {
     };
     page(nullptr);   // capacity
     page(nullptr);   // efficiency
+    page(nullptr);   // fade fit
+    page(nullptr);   // resistance
     {
         auto *p = new QWidget(viewSettings_);
         auto *f = new QFormLayout(p);
@@ -457,13 +459,52 @@ void CyclerWindow::redraw() {
     if (v == VCapacity) {
         Plot::Series ch{{}, t.series(1), false, true, QStringLiteral("Charge")}, dis{{}, t.series(0), false, true, QStringLiteral("Discharge")};
         for (const CycleRow &r : det_.rows) {
+            if (r.qDischarge > 0) dis.flagged << r.flagged;
+            if (r.qCharge > 0) ch.flagged << false;
             // the cycle being measured, or a last cycle that stopped part-way: not a cycle's capacity
             if (&r == &det_.rows.last() && (!r.complete || (running_ && !finished_))) break;
             if (r.qCharge > 0) ch.pts << QPointF(r.cycle, r.qCharge * qs);
             if (r.qDischarge > 0) dis.pts << QPointF(r.cycle, r.qDischarge * qs);
         }
+        ch.flagged.resize(ch.pts.size());
+        dis.flagged.resize(dis.pts.size());
         s << ch << dis;
         plot_->setLabels(QStringLiteral("Cycle"), QStringLiteral("Capacity (%1)").arg(qUnit));
+    } else if (v == VFade) {
+        // retention at the reference current, the fitted models (the best drawn strongest) and where they head
+        Plot::Series pts{{}, t.series(0), false, true, QStringLiteral("Retention")};
+        for (int k = 0; k < det_.fitCycles.size(); ++k) {
+            pts.pts << QPointF(det_.fitCycles[k], det_.fitRetention[k] * 100);
+            pts.flagged << det_.outliers.contains(int(det_.fitCycles[k]));
+        }
+        s << pts;
+        if (!det_.fitCycles.isEmpty()) {
+            const double a = det_.fitCycles.first(), b = det_.fitCycles.last();
+            const double end = b + (b - a);   // drawn as far again as measured
+            for (int m = int(det_.models.size()) - 1; m >= 0; --m) {   // the best drawn last, on top
+                const FadeModel &fm = det_.models[m];
+                Plot::Series c{{}, m == 0 ? t.series(1) : t.faint, true, false,
+                               m == 0 ? QStringLiteral("%1 (best)").arg(fm.name) : (fm.dAic < 2 ? fm.name : QString())};
+                for (int j = 0; j <= 200; ++j) {
+                    const double n = a + (end - a) * j / 200;
+                    c.pts << QPointF(n, fm.eval(n) * 100);
+                }
+                s << c;
+            }
+            Plot::Series line80{{QPointF(a, 80), QPointF(end, 80)}, t.bad, true, false, QStringLiteral("80 %")};
+            s << line80;
+        }
+        plot_->setLabels(QStringLiteral("Cycle"), QStringLiteral("Retention (%)"));
+        if (det_.fitCycles.isEmpty()) plot_->setPlaceholder(QStringLiteral("A fade fit needs eight or more cycles at one current."));
+    } else if (v == VResistance) {
+        Plot::Series rc{{}, t.series(1), false, true, QStringLiteral("At the start of charge")}, rd{{}, t.series(0), false, true, QStringLiteral("At the start of discharge")};
+        for (const CycleRow &r : det_.rows) {
+            if (std::isfinite(r.rCharge)) rc.pts << QPointF(r.cycle, r.rCharge);
+            if (std::isfinite(r.rDischarge)) rd.pts << QPointF(r.cycle, r.rDischarge);
+        }
+        s << rc << rd;
+        plot_->setLabels(QStringLiteral("Cycle"), QStringLiteral("DC resistance (Ω)"));
+        if (rc.pts.isEmpty() && rd.pts.isEmpty()) plot_->setPlaceholder(QStringLiteral("No rest before a charge or discharge: no resistance step."));
     } else if (v == VEfficiency) {
         Plot::Series ce{{}, t.series(0), false, true, QStringLiteral("Coulombic")}, ee{{}, t.series(1), false, true, QStringLiteral("Energy")};
         for (const CycleRow &r : det_.rows) {
