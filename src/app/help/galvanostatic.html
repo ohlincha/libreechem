@@ -1,0 +1,43 @@
+<h2>Galvanostatic cycling</h2>
+<p>Constant-current steps: plating and stripping in a symmetric metal cell (Na|Na, Li|Li), or current steps through
+a resistor or solid sample. Choose the cell on the page.</p>
+<h3>Measuring</h3>
+<ul>
+<li>Symmetric cell: repeating chronopotentiometry, +I then −I of equal size (e.g. 1 h each), many cycles. State the
+current density and the charge per step with the result.</li>
+<li>Sample period at most a twentieth of a step (e.g. 5 s for 10 min steps).</li>
+<li>Resistor or solid sample: two or more currents of both signs, so a voltage offset drops out; currents large
+enough for a voltage of a few mV.</li>
+</ul>
+<h3>Calculation (symmetric cell)</h3>
+<ul>
+<li>Steps are found where the current changes; in repeating chronopotentiometry also from the step times.</li>
+<li><b>Overpotential</b> per cycle: the mean |V| of its two steps (each step after its first tenth); also the
+larger |V| at the end of the steps. The mean over the cycles before any short is the main result (k = 1: standard
+error); the growth per cycle is the slope of a straight line through the cycles.</li>
+<li><b>Short circuit</b>: |V| collapses within a few points to below a fifth of its level over the preceding points
+and stays there, at constant current. The time to it and the cycles before it are given; later cycles are left out.
+A voltage that recovers afterwards marks soft shorts.</li>
+<li><b>Transition (Sand's time)</b>: within a step, |V| rises sharply (to at least twice its plateau) and stays up.
+τ is taken where |V| is halfway between plateau and end. For salt depletion at the electrode i·τ<sup>½</sup> is
+constant [1, 2]; in a symmetric cell the rise can also come from the stripping electrode's surface, so the
+program says which applies when several currents are present. A cell short-circuited by dendrites shows the
+mechanisms described in [3].</li>
+</ul>
+<h3>Calculation (resistor)</h3>
+<p>V = offset + R·I fitted through the steps (the second half of each); with one current only, R = V/I.</p>
+<h3>What is checked</h3>
+<ul>
+<li>Too few points per step; a current sweep instead of steps.</li>
+<li>Steps of the same sign (no stripping): not a plating–stripping test.</li>
+<li>Short circuits, soft shorts, overpotential growth, the voltage reaching its limit, a cell that looks shorted
+from the start.</li>
+<li>Resistor: the voltage not following the current, swapped leads, voltages below 1 mV, non-ohmic behaviour.</li>
+</ul>
+<h3>References</h3>
+<p>[1] H. J. S. Sand, On the concentration at the electrodes in a solution, with special reference to the liberation
+of hydrogen by electrolysis of a mixture of copper sulphate and sulphuric acid, <i>Philos. Mag.</i> (6) 1 (1901) 45.<br>
+[2] A. J. Bard, L. R. Faulkner, <i>Electrochemical Methods: Fundamentals and Applications</i>, 2nd ed., Wiley,
+2001, ch. 8.<br>
+[3] C. Brissot, M. Rosso, J.-N. Chazalviel, S. Lascaud, Dendritic growth mechanisms in lithium/polymer cells,
+<i>J. Power Sources</i> 81–82 (1999) 925.</p>
