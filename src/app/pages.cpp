@@ -1,3 +1,4 @@
+#include "circuitview.h"
 #include "app/pages.h"
 #include "core/cv.h"
 
@@ -342,6 +343,7 @@ public:
         step(QStringLiteral("Spectrum"), slot_);
         circuit_ = circuitCombo(this, "fit/circuit", "R0-p(R1,Q1)");
         step(QStringLiteral("Circuit"), circuit_);
+        form_->addRow(QString(), circuitTools(circuit_, this));
         use_ = new QLabel(this);
         use_->setWordWrap(true);
         form_->addRow(QString(), use_);
@@ -934,6 +936,7 @@ public:
         step(QStringLiteral("Spectrum after"), after_);
         circuit_ = circuitCombo(this, "bv/circuit", "R0-p(R1,Q1)");
         step(QStringLiteral("Circuit for the spectra"), circuit_);
+        form_->addRow(QString(), circuitTools(circuit_, this));
         dv_ = number("bv/dv", 0, 0, 100, 2, QStringLiteral(" mV"), QStringLiteral("From the file"));
         step(QStringLiteral("ΔV"), dv_);
         i0_ = new QComboBox(this);
