@@ -22,6 +22,9 @@
 #include <QDialogButtonBox>
 #include <QCloseEvent>
 #include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QHeaderView>
 #include <QPageLayout>
 #include <QPainter>
@@ -35,6 +38,7 @@
 #include <QRegularExpression>
 #include <QSaveFile>
 #include <QScrollArea>
+#include <QScreen>
 #include <QSet>
 #include <QSettings>
 #include <QSplitter>
@@ -50,7 +54,52 @@
 using namespace echem;
 
 namespace {
+// holds the method pages: as tall as the page shown needs at the width it has (wrapped notes included), so the panel
+// scrolls only when that page does not fit, never because another page is taller
+class StepsBox : public QWidget {
+public:
+    StepsBox(QStackedWidget *stack, QWidget *parent) : QWidget(parent), stack_(stack) {
+        auto *l = new QVBoxLayout(this);
+        l->setContentsMargins(0, 0, 0, 0);
+        l->setSizeConstraint(QLayout::SetNoConstraint);   // not the tallest page's minimum
+        l->addWidget(stack);
+    }
+    QSize minimumSizeHint() const override { return {0, need(width())}; }
+    QSize sizeHint() const override { return {400, need(width())}; }
+    int heightForWidth(int w) const override { return need(w); }
+
+private:
+    int need(int w) const {
+        QWidget *c = stack_->currentWidget();
+        if (!c || !c->layout()) return 0;
+        if (w <= 0) w = 400;
+        return c->layout()->hasHeightForWidth() ? c->layout()->totalHeightForWidth(w) : c->layout()->totalMinimumSize().height();
+    }
+    QStackedWidget *stack_;
+};
+
 QString esc(const QString &s) { return s.toHtmlEscaped(); }
+// the method's references, from its help page ("[1] A. Author, Title, J. 1 (2000) 1.")
+QStringList referencesFor(const QString &topic) {
+    QFile f(QStringLiteral(":/help/%1.html").arg(topic));
+    if (!f.open(QIODevice::ReadOnly)) return {};
+    QString html = QString::fromUtf8(f.readAll());
+    const int at = int(html.indexOf(QLatin1String("<h3>References</h3>")));
+    if (at < 0) return {};
+    html = html.mid(at + 19);
+    const int next = int(html.indexOf(QLatin1String("<h3>")));
+    if (next >= 0) html.truncate(next);
+    static const QRegularExpression tag(QStringLiteral("<[^>]*>")), space(QStringLiteral("\\s+")),
+        item(QStringLiteral("\\[\\d+\\]\\s"));
+    html.remove(tag);
+    html.replace(QLatin1String("&amp;"), QLatin1String("&")).replace(QLatin1String("&lt;"), QLatin1String("<")).replace(QLatin1String("&gt;"), QLatin1String(">"));
+    html.replace(space, QStringLiteral(" "));
+    QVector<int> starts;   // where each "[n] " begins
+    for (auto m = item.globalMatch(html); m.hasNext();) starts << int(m.next().capturedStart());
+    QStringList l;
+    for (int k = 0; k < starts.size(); ++k) l << html.mid(starts[k], k + 1 < starts.size() ? starts[k + 1] - starts[k] : -1).trimmed();
+    return l;
+}
 QColor levelColor(Finding::Level l) {
     switch (l) {
     case Finding::Stop: return Theme::current().bad;
@@ -92,8 +141,12 @@ MainWindow::MainWindow() {
     list_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     list_->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     list_->setSpacing(0);
-    const int rows = int((list_->count() + 1) / 2);
-    list_->setFixedHeight(list_->sizeHintForRow(0) * rows + 2 * list_->frameWidth() + 4);
+    left->setProperty("steps", true);
+    // its height once the style sheet's padding applies (when shown)
+    QTimer::singleShot(0, list_, [this] {
+        const int rows = int((list_->count() + 1) / 2);
+        list_->setFixedHeight(list_->sizeHintForRow(0) * rows + 2 * list_->frameWidth() + 4);
+    });
     lv->addWidget(list_);
     stack_ = new QStackedWidget(left);
     for (Page *p : pages_) {
@@ -104,7 +157,8 @@ MainWindow::MainWindow() {
         connect(p, &Page::helpRequested, this, [this](const QString &t) { HelpWindow::show(t, this); });
     }
     auto *scroll = new QScrollArea(left);
-    scroll->setWidget(stack_);
+    stepsBox_ = new StepsBox(stack_, scroll);
+    scroll->setWidget(stepsBox_);
     scroll->setWidgetResizable(true);
     scroll->setFrameShape(QFrame::NoFrame);
     lv->addWidget(scroll, 1);
@@ -166,6 +220,7 @@ MainWindow::MainWindow() {
     split->setChildrenCollapsible(false);
     left->setMinimumWidth(340);
     left->setObjectName(QStringLiteral("sidePanel"));
+    left->setProperty("steps", true);
 
     // the header: the program, the instrument, the three views
     auto *root = new QWidget(this);
@@ -274,6 +329,7 @@ MainWindow::MainWindow() {
     });
 
     auto *file = menuBar()->addMenu(QStringLiteral("&File"));
+    file->addAction(QStringLiteral("Open…"), QKeySequence::Open, this, &MainWindow::openDialog);
     QAction *rep = file->addAction(QStringLiteral("Save report…"), this, &MainWindow::saveReport);
     rep->setShortcut(QKeySequence::Save);
     file->addAction(QStringLiteral("Samples…"), this, &MainWindow::samplesDialog);
@@ -293,7 +349,10 @@ MainWindow::MainWindow() {
         if (rowToPage_[r] == std::clamp(start, 0, int(pages_.size()) - 1)) list_->setCurrentRow(r);
     showView(2);
     updateHeader();
-    resize(1229, 691);
+    // the window opens as large as the screen allows, up to 1600 × 1000: the steps of every method fit without scrolling
+    const QRect avail = screen() ? screen()->availableGeometry() : QRect(0, 0, 1536, 864);
+    resize(std::min(1600, avail.width()), std::min(1000, avail.height() - 32));   // 32: the title bar
+    split->setSizes({600, std::max(600, width() - 600)});   // the steps' width: no label or field squeezed
 }
 
 QString MainWindow::dataRoot() const {
@@ -351,6 +410,8 @@ void MainWindow::updateHeader() {
                                 : QStringLiteral("Saving to %1").arg(QDir::toNativeSeparators(dataRoot())));
 }
 
+void MainWindow::selectSetup(int entry) { setup_->selectMethod(entry); }
+
 void MainWindow::startRun() {
     if (!inst_ || (runner_ && runner_->running())) return;
     const echem::Sequence seq = setup_->sequence();
@@ -384,6 +445,7 @@ void MainWindow::runFinished(bool completed, const QString &error) {
         // a run's files replace whatever the page held: never mixed with an earlier run or cell
         pages_[seq.page]->clearData();
         pages_[seq.page]->setSample(runner_->cell().name);
+        pages_[seq.page]->setElectrodes(runner_->cell().electrodes);
         openFiles(seq.page, runner_->analysedFiles());
     }
     if (resultsWhenDone_) showView(2);
@@ -408,7 +470,11 @@ void MainWindow::closeEvent(QCloseEvent *e) {
 Page *MainWindow::page() const { return pages_.value(stack_->currentIndex()); }
 
 void MainWindow::showPage(int i) {
+    // the stack takes the height of the page shown, not of the tallest page (which would make every page scroll)
+    for (int k = 0; k < pages_.size(); ++k)
+        pages_[k]->setSizePolicy(k == i ? QSizePolicy::Preferred : QSizePolicy::Ignored, k == i ? QSizePolicy::Preferred : QSizePolicy::Ignored);
     stack_->setCurrentIndex(i);
+    stepsBox_->updateGeometry();
     QSettings().setValue("method", i);
     pages_[i]->shown();
     refresh();
@@ -419,6 +485,56 @@ void MainWindow::openFiles(int method, const QStringList &files) {
     for (int r = 0; r < rowToPage_.size(); ++r)
         if (rowToPage_[r] == method) list_->setCurrentRow(r);
     pages_[method]->openFiles(files);
+}
+
+void MainWindow::openDialog() {
+    QSettings s;
+    const QStringList ps = QFileDialog::getOpenFileNames(this, QStringLiteral("Open"), s.value("lastDir", dataRoot()).toString(),
+                                                         QStringLiteral("Measurements (*.DTA *.dta *.csv *.CSV *.txt *.TXT cell.json);;All files (*)"));
+    if (ps.isEmpty()) return;
+    s.setValue("lastDir", QFileInfo(ps.first()).absolutePath());
+    openAny(ps);
+}
+
+bool MainWindow::openRun(const QStringList &files) {
+    const QDir dir = QFileInfo(files.first()).absoluteDir();
+    QFile f(dir.filePath(QStringLiteral("cell.json")));
+    if (!f.open(QIODevice::ReadOnly)) return false;
+    const QJsonObject o = QJsonDocument::fromJson(f.readAll()).object();
+    const int pg = o.value(QStringLiteral("page")).toInt(-1);
+    QStringList analysed;
+    for (const QJsonValue &v : o.value(QStringLiteral("analysed")).toArray()) analysed << v.toString();
+    if (pg < 0 || pg >= pages_.size() || analysed.isEmpty()) return false;
+    bool mine = false;   // the record itself, or a file the run analysed
+    for (const QString &p : files)
+        mine |= QFileInfo(p).fileName() == QLatin1String("cell.json") || analysed.contains(QFileInfo(p).fileName());
+    if (!mine) return false;
+    QStringList paths;
+    for (const QString &a : analysed)
+        if (dir.exists(a)) paths << dir.filePath(a);
+    if (paths.isEmpty()) return false;
+    pages_[pg]->clearData();
+    pages_[pg]->setSample(o.value(QStringLiteral("cell")).toObject().value(QStringLiteral("name")).toString());
+    pages_[pg]->setElectrodes(o.value(QStringLiteral("cell")).toObject().value(QStringLiteral("electrodes")).toString());
+    openFiles(pg, paths);
+    showView(2);
+    return true;
+}
+
+void MainWindow::openAny(const QStringList &files) {
+    if (files.isEmpty() || openRun(files)) return;
+    const FileKind k = fileKind(files.first());
+    const int cur = stack_->currentIndex();
+    const int target = k.family.isEmpty() || page()->takes().contains(k.family) ? cur : pageForFamily(k.family);
+    if (target < 0) {
+        QMessageBox::information(this, QStringLiteral("Open"),
+                                 QStringLiteral("%1 is %2: it holds no current to analyse.").arg(QFileInfo(files.first()).fileName(), k.what));
+        return;
+    }
+    pages_[target]->clearData();   // as if just measured: nothing left from before
+    pages_[target]->setSample(QString());
+    openFiles(target, files);
+    showView(2);
 }
 
 void MainWindow::refresh() {
@@ -468,10 +584,11 @@ void MainWindow::refresh() {
 
     const Result r = p->result();
     const bool has = p->hasData();
+    const bool stopped = !has && blocks(r.findings);   // a file that could not be used (the wrong kind, unreadable)
     results_->setRowCount(0);
-    if (!has) {
+    if (!has && !stopped) {
         headline_->setText(QString());
-    } else if (r.values.isEmpty()) {
+    } else if (r.values.isEmpty() && !blocks(r.findings)) {
         headline_->setText(QStringLiteral("Incomplete"));
     } else if (!r.reportable() && !blocks(r.findings)) {
         headline_->setText(QStringLiteral("<span style='color:#be1e1e'>No result</span> "
@@ -497,7 +614,7 @@ void MainWindow::refresh() {
     results_->setVisible(has && r.reportable());
     QString html;
     // first the verdict in one line (usable or not), then each finding: what is wrong, then what to do
-    if (has) {
+    if (has || stopped) {
         int stops = 0, warns = 0;
         for (const Finding &f : r.findings) stops += f.level == Finding::Stop, warns += f.level == Finding::Warning;
         const Theme &th = Theme::current();
@@ -552,6 +669,11 @@ QString MainWindow::report() const {
             l << QStringLiteral("  [%1] %2").arg(levelName(lv), f.text);
             if (!f.advice.isEmpty()) l << QStringLiteral("      → %1").arg(f.advice);
         }
+    const QStringList refs = referencesFor(p->helpTopic());
+    if (!refs.isEmpty()) {
+        l << QString() << QStringLiteral("References");
+        for (const QString &x : refs) l << QStringLiteral("  ") + x;
+    }
     return l.join(QLatin1Char('\n')) + QLatin1Char('\n');
 }
 
@@ -825,6 +947,12 @@ bool MainWindow::writePdf(const QString &path) const {
     y += 6 * pt;
     text(QStringLiteral("Inputs"), 11, true);
     for (const QString &s : p->inputs()) text(s, 9);
+    const QStringList refs = referencesFor(p->helpTopic());
+    if (!refs.isEmpty()) {
+        y += 6 * pt;
+        text(QStringLiteral("References"), 11, true);
+        for (const QString &x : refs) text(x, 8);
+    }
     if (!g.end()) return false;
     return file.commit();
 }

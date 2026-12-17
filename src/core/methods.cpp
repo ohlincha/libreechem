@@ -1313,7 +1313,10 @@ Result stabilityWindow(const WindowInput &in, WindowDetail *detail) {
 Result resistorCheckDc(const Curve &c, double R, double tol, QVector<RangeCheck> *ranges) {
     Result r;
     r.findings << checkCurve(c);
-    if (!(R > 0)) r.findings << make(Finding::Stop, QStringLiteral("Enter the resistor's value, as measured with a multimeter."));
+    if (!(R > 0)) {
+        r.findings << make(Finding::Stop, QStringLiteral("Enter the resistor's value, as measured with a multimeter."));
+        return r;
+    }
     if (!(tol > 0)) tol = 0.01;
     QVector<double> v, i;
     QHash<int, QPair<QVector<double>, QVector<double>>> by;
@@ -1365,6 +1368,11 @@ Result resistorCheckDc(const Curve &c, double R, double tol, QVector<RangeCheck>
     if (ranges) *ranges = rc;
     if (R > 0 && std::isfinite(rMeas)) {
         const double dev = rMeas / R - 1;
+        // far off (more than ten times the tolerance and 10 %): not the resistor entered, or not connected as one
+        if (std::abs(dev) > std::max(10 * tol, 0.1))
+            r.findings << make(Finding::Stop,
+                               QStringLiteral("The measurement does not match a %1 Ω resistor (%2 Ω measured).").arg(R, 0, 'g', 5).arg(rMeas, 0, 'g', 5),
+                               QStringLiteral("Check the value entered, that the file is the resistor's, and the leads; then measure again."));
         r.findings << make(std::abs(dev) <= tol ? Finding::Note : Finding::Warning,
                            QStringLiteral("Overall: %1 Ω measured, %2 % from %3 Ω (tolerance %4 %).")
                                .arg(rMeas, 0, 'g', 5).arg(dev * 100, 0, 'f', 2).arg(R, 0, 'g', 5).arg(tol * 100, 0, 'g', 2));
@@ -1379,7 +1387,10 @@ Result resistorCheckDc(const Curve &c, double R, double tol, QVector<RangeCheck>
 
 Result resistorCheckAc(const EisData &e, double R, double tol) {
     Result r;
-    if (!(R > 0)) r.findings << make(Finding::Stop, QStringLiteral("Enter the resistor's value, as measured with a multimeter."));
+    if (!(R > 0)) {   // nothing to compare with: no verdict on the spectrum yet
+        r.findings << make(Finding::Stop, QStringLiteral("Enter the resistor's value, as measured with a multimeter."));
+        return r;
+    }
     if (!(tol > 0)) tol = 0.01;
     const Spectrum &s = e.s;
     QVector<int> idx(s.freq.size());

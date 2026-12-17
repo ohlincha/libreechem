@@ -27,11 +27,15 @@ class MainWindow : public QMainWindow {
 public:
     MainWindow();
     void openFiles(int method, const QStringList &files);   // command line: files into the method's inputs
+    // File > Open: a run of ours (its cell.json, or one of the files it analysed) into its method as just measured; other
+    // files into the method shown if it takes them, else into the method for their kind
+    void openAny(const QStringList &files);
     bool saveReportTo(const QString &path);                 // pdf or txt by the extension
     void showTab(int i);
     void showView(int v);              // 0 Set up, 1 Measure, 2 Results
     void connectSimulator();           // for screenshots and the menu
     void startRun();
+    void selectSetup(int entry);       // the Set up view's method (methodEntries() order)
     void showResultsWhenDone() { resultsWhenDone_ = true; }
 
 protected:
@@ -45,6 +49,8 @@ private:
     bool writePdf(const QString &path) const;
     QVector<View> allViews() const;   // the page's views and, for analyses, the comparison of samples
     void saveReport();
+    void openDialog();
+    bool openRun(const QStringList &files);
     void addToComparison();
     void samplesDialog();
     void copyResult();
@@ -52,6 +58,7 @@ private:
 
     QListWidget *list_;
     QStackedWidget *stack_;
+    QWidget *stepsBox_ = nullptr;
     QVector<Page *> pages_;
     QVector<int> rowToPage_;
     QTabWidget *tabs_;

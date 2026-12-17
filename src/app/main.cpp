@@ -3,6 +3,8 @@
 //   LIBREECHEM_SHOT=out.png,SECONDS[,TAB]   save a screenshot (of plot tab TAB) and quit
 //   LIBREECHEM_REPORT=out.pdf               also write the report (pdf or txt) before quitting
 //   LIBREECHEM_HELP=topic                   open that help page; the screenshot is of the help
+//   LIBREECHEM_MAXIMISE=1                   fill the screen
+//   LIBREECHEM_OPEN=FILE|FILE               open as File > Open does
 #include "circuitview.h"
 #include "app/helpwindow.h"
 #include "app/mainwindow.h"
@@ -11,6 +13,7 @@
 #include <QApplication>
 #include <QCheckBox>
 #include <QIcon>
+#include <QScreen>
 #include <QTimer>
 
 int main(int argc, char **argv) {
@@ -22,7 +25,12 @@ int main(int argc, char **argv) {
     QApplication::setWindowIcon(QIcon(QStringLiteral(":/icon.png")));
     Theme::apply(&app, qEnvironmentVariable("LIBREECHEM_THEME", QStringLiteral("dark")));
     MainWindow w;
-    w.show();
+    // on a small screen (a laptop at 1536 × 864) the window opens maximised
+    const QSize avail = w.screen() ? w.screen()->availableSize() : QSize(1536, 864);
+    if (avail.width() <= 1600 || avail.height() <= 1000) w.showMaximized();
+    else w.show();
+    // LIBREECHEM_MAXIMISE=1: the window fills the screen (screenshots at 1536×864 without a window manager)
+    if (qEnvironmentVariableIsSet("LIBREECHEM_MAXIMISE")) w.setGeometry(w.screen()->availableGeometry());
     QStringList args = app.arguments().mid(1);
     int method = 0;
     const int m = int(args.indexOf(QStringLiteral("--method")));
@@ -30,10 +38,14 @@ int main(int argc, char **argv) {
         method = args[m + 1].toInt();
         args.remove(m, 2);
     }
-    if (!args.isEmpty()) w.openFiles(method, args);
+    if (m >= 0 || !args.isEmpty()) w.openFiles(method, args);
+    // LIBREECHEM_OPEN=FILE[|FILE...]: as File > Open (a run of ours into its method, other files by their kind)
+    if (qEnvironmentVariableIsSet("LIBREECHEM_OPEN")) w.openAny(qEnvironmentVariable("LIBREECHEM_OPEN").split('|', Qt::SkipEmptyParts));
     // screenshots of acquisition: LIBREECHEM_VIEW=setup|measure|results, LIBREECHEM_RUN=1 connects the simulator and
     // starts the Set up view's method
     const QString view = qEnvironmentVariable("LIBREECHEM_VIEW");
+    // LIBREECHEM_SETUP=N: the Set up view's method N (its list's order: the analyses, then the single techniques)
+    if (qEnvironmentVariableIsSet("LIBREECHEM_SETUP")) w.selectSetup(qEnvironmentVariable("LIBREECHEM_SETUP").toInt());
     if (view == QLatin1String("setup")) w.showView(0);
     if (view == QLatin1String("measure")) w.showView(1);
     if (qEnvironmentVariableIsSet("LIBREECHEM_CONNECT") || qEnvironmentVariableIsSet("LIBREECHEM_RUN")) w.connectSimulator();

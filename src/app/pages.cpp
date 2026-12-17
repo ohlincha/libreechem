@@ -2,6 +2,7 @@
 #include "app/pages.h"
 #include "app/transientpages.h"
 #include "core/cv.h"
+#include "core/sequence.h"
 
 #include <QCheckBox>
 #include <QComboBox>
@@ -9,6 +10,7 @@
 #include <QDoubleSpinBox>
 #include <QDragEnterEvent>
 #include <QFileDialog>
+#include <QFile>
 #include <QFileInfo>
 #include <QFormLayout>
 #include <QHBoxLayout>
@@ -19,6 +21,7 @@
 #include <QPushButton>
 #include <QDir>
 #include <QFontInfo>
+#include <QSet>
 #include <QSettings>
 #include <QSpinBox>
 #include <QTableWidget>
@@ -56,7 +59,45 @@ QString displayName(const QString &path) { return QFileInfo(path).fileName(); }
 
 // ------------------------------------------------------------------ FileSlot
 
+FileKind fileKind(const QString &path) {
+    QFile f(path);
+    QString tag;
+    if (f.open(QIODevice::ReadOnly)) {
+        const QByteArray head = f.read(4096);
+        const int k = int(head.indexOf("\nTAG\t"));
+        if (head.startsWith("EXPLAIN") && k >= 0) {
+            const int e = int(head.indexOf('\n', k + 5));
+            tag = QString::fromLatin1(head.mid(k + 5, e < 0 ? -1 : e - k - 5)).trimmed().section('\t', 0, 0).toUpper();
+        }
+    }
+    if (tag.isEmpty()) return {};
+    if (tag.contains(QLatin1String("EIS"))) return {QStringLiteral("eis"), QStringLiteral("an impedance spectrum"), QStringLiteral("Impedance fit")};
+    if (tag == QLatin1String("CV")) return {QStringLiteral("cv"), QStringLiteral("a cyclic voltammogram"), QStringLiteral("Cyclic voltammetry")};
+    if (tag == QLatin1String("LSV")) return {QStringLiteral("lsv"), QStringLiteral("a linear sweep"), QStringLiteral("Stability window")};
+    if (tag == QLatin1String("CHRONOA")) return {QStringLiteral("ca"), QStringLiteral("a chronoamperometry record"), QStringLiteral("Chronoamperometry")};
+    if (tag.startsWith(QLatin1String("PWR800")))
+        return {QStringLiteral("gcd"), QStringLiteral("a charge–discharge record"), QStringLiteral("Charge–discharge")};
+    if (tag.contains(QLatin1String("CHRONOP")) || tag.contains(QLatin1String("GALVANO")))
+        return {QStringLiteral("cp"), QStringLiteral("a constant-current record"), QStringLiteral("Galvanostatic cycling")};
+    if (tag == QLatin1String("CORPOT")) return {QStringLiteral("ocp"), QStringLiteral("an open-circuit potential record"), QString()};
+    return {};
+}
+
+int pageForFamily(const QString &family) {
+    if (family == QLatin1String("eis")) return echem::PageImpedance;
+    if (family == QLatin1String("cv")) return echem::PageCv;
+    if (family == QLatin1String("lsv")) return echem::PageWindow;
+    if (family == QLatin1String("ca")) return echem::PageChrono;
+    if (family == QLatin1String("cp")) return echem::PageGalvanostatic;
+    if (family == QLatin1String("gcd")) return echem::PageChargeDischarge;
+    return -1;
+}
+
 FileSlot::FileSlot(Want want, QWidget *parent) : QWidget(parent), want_(want) {
+    if (want == Impedance) setFamilies({QStringLiteral("eis")}, QStringLiteral("an impedance spectrum"));
+    else if (want == Curve)
+        setFamilies({QStringLiteral("cv"), QStringLiteral("lsv"), QStringLiteral("ca"), QStringLiteral("cp"), QStringLiteral("gcd")},
+                    QStringLiteral("a current–time or current–potential record"));
     auto *l = new QHBoxLayout(this);
     l->setContentsMargins(0, 0, 0, 0);
     button_ = new QPushButton(QStringLiteral("Open…"), this);
@@ -103,6 +144,7 @@ Page::Page(QWidget *parent) : QWidget(parent) {
     form_ = new QFormLayout;
     form_->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
     form_->setRowWrapPolicy(QFormLayout::WrapLongRows);
+    form_->setVerticalSpacing(5);
     v->addLayout(form_);
     auto *help = new QLabel(QStringLiteral("<a href=\"help\">How to measure, what is checked, references</a>"), this);
     help->setContentsMargins(0, 8, 0, 0);
@@ -131,7 +173,10 @@ QString Page::firstFile() const {
 
 QString Page::sample() const {
     if (sample_ && !sample_->text().trimmed().isEmpty()) return sample_->text().trimmed();
-    return QFileInfo(firstFile()).completeBaseName();
+    // the file's name without its extension; names without one (Gamry files saved as "CV 0.1mV") stay whole
+    const QFileInfo fi(firstFile());
+    static const QStringList known{QStringLiteral("dta"), QStringLiteral("csv"), QStringLiteral("txt")};
+    return known.contains(fi.suffix().toLower()) ? fi.completeBaseName() : fi.fileName();
 }
 
 void Page::setSample(const QString &name) {
@@ -169,9 +214,40 @@ void Page::openFiles(const QStringList &files) {
     for (int k = 0; k < files.size() && k < fileSlots.size(); ++k) fileSlots[k]->setPath(files[k]);
 }
 
+QVector<Page::FileCheck> Page::filesToCheck() const {
+    QVector<FileCheck> v;
+    for (FileSlot *f : slots_())
+        if (!f->path().isEmpty()) v << FileCheck{f->path(), f->families(), f->need()};
+    return v;
+}
+
+QStringList Page::takes() const {
+    const QVector<FileSlot *> f = slots_();
+    return f.isEmpty() ? QStringList() : f.first()->families();
+}
+
 void Page::recompute() {
     result_ = Result();
     compute();
+    // a file of another kind in an input (a CV where a spectrum belongs): no result, and where it belongs
+    Findings wrong;
+    QSet<QString> seen;
+    for (const FileCheck &c : filesToCheck()) {
+        if (seen.contains(c.path)) continue;   // a file split by scan rate: one finding
+        seen << c.path;
+        const FileKind k = fileKind(c.path);
+        if (k.family.isEmpty() || c.families.isEmpty() || c.families.contains(k.family)) continue;
+        const QString name = QFileInfo(c.path).fileName();
+        wrong << Finding{Finding::Stop, QStringLiteral("%1 is %2, not %3.").arg(name, k.what, c.need),
+                         k.method.isEmpty() ? QStringLiteral("It holds no current to analyse; open the measurement that belongs here.")
+                                            : QStringLiteral("Open it under %1; here open %2.").arg(k.method, c.need)};
+    }
+    if (!wrong.isEmpty()) {
+        result_.values.clear();
+        for (const Finding &f : result_.findings)   // the loader's own message about the same file says less
+            if (f.text != error_) wrong << f;
+        result_.findings = wrong;
+    }
     emit updated();
 }
 
@@ -360,6 +436,7 @@ public:
             b->setRange(1e-5, 1e8);
             b->setDecimals(5);
             b->setSuffix(QStringLiteral(" Hz"));
+            b->setSpecialValueText(QStringLiteral("—"));   // no spectrum yet
             b->setKeyboardTracking(false);
             b->setEnabled(false);
         }
@@ -371,7 +448,7 @@ public:
         table_->setHorizontalHeaderLabels({QStringLiteral("Parameter"), QStringLiteral("Value"), QStringLiteral("±"), QStringLiteral("Fixed")});
         table_->verticalHeader()->hide();
         table_->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
-        table_->setMinimumHeight(170);
+        table_->setFixedHeight(150);   // a header and four parameters; more scroll inside the table
         form_->addRow(table_);
         note(QStringLiteral("Tick Fixed to keep a value; edit a value to fix it there."));
         connect(slot_, &FileSlot::changed, this, [this](const QString &path) {
@@ -384,10 +461,13 @@ public:
                 autoRange();
                 const Choice ch = chooseCircuit(e_.s, fmin_, fmax_);
                 if (!ch.circuit.isEmpty()) {
-                    QSignalBlocker block(circuit_);
-                    const int i = circuit_->findData(ch.circuit);
-                    if (i >= 0) circuit_->setCurrentIndex(i);
-                    else circuit_->setEditText(ch.circuit);
+                    {
+                        QSignalBlocker block(circuit_);
+                        const int i = circuit_->findData(ch.circuit);
+                        if (i >= 0) circuit_->setCurrentIndex(i);
+                        else circuit_->setEditText(ch.circuit);
+                    }
+                    emit circuit_->currentTextChanged(circuit_->currentText());   // the drawing follows
                     lastCircuit_ = circuitText(circuit_);
                     shapeNote_ = QStringLiteral("Circuit chosen as the simplest of %1 that describes the data; change it "
                                                 "if the system calls for another.").arg(ch.tried);
@@ -717,7 +797,7 @@ public:
         table_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
         table_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
         table_->setSelectionBehavior(QAbstractItemView::SelectRows);
-        table_->setMinimumHeight(140);
+        table_->setFixedHeight(124);   // a header and three rows; more scroll inside the table
         auto *box = new QWidget(this);
         auto *bl = new QVBoxLayout(box);
         bl->setContentsMargins(0, 0, 0, 0);
@@ -772,6 +852,12 @@ public:
         connect(table_, &QTableWidget::itemSelectionChanged, this, [this] { remove_->setEnabled(!table_->selectedItems().isEmpty()); });
     }
     QString title() const override { return QStringLiteral("MacMullin number"); }
+    QStringList takes() const override { return {QStringLiteral("eis")}; }
+    QVector<FileCheck> filesToCheck() const override {
+        QVector<FileCheck> v;
+        for (const Layered &l : data_) v << FileCheck{l.data.meta.path, {QStringLiteral("eis")}, QStringLiteral("an impedance spectrum")};
+        return v;
+    }
     bool hasData() const override { return !data_.isEmpty(); }
     void clearData() override {
         table_->setRowCount(0);
@@ -932,6 +1018,7 @@ public:
         before_ = new FileSlot(FileSlot::Impedance, this);
         step(QStringLiteral("Spectrum before"), before_);
         curve_ = new FileSlot(FileSlot::Curve, this);
+        curve_->setFamilies({QStringLiteral("ca")}, QStringLiteral("the polarisation (a chronoamperometry record)"));
         step(QStringLiteral("Polarisation (current–time)"), curve_);
         after_ = new FileSlot(FileSlot::Impedance, this);
         step(QStringLiteral("Spectrum after"), after_);
@@ -979,6 +1066,12 @@ public:
         if (circuit_->lineEdit()) connect(circuit_->lineEdit(), &QLineEdit::editingFinished, this, circuitChanged);
         lastCircuit_ = circuitText(circuit_);
         connect(i0_, &QComboBox::currentIndexChanged, this, &Page::recompute);
+    }
+    void setElectrodes(const QString &e) override {
+        const QString m = e.trimmed().left(2);
+        if (m != QLatin1String("Na") && m != QLatin1String("Li")) return;
+        metal_->setCurrentIndex(m == QLatin1String("Li") ? 1 : 0);
+        cell_->setChecked(e.count(m) == 2);   // Na | Na: symmetric, as recorded in Set up
     }
     QString title() const override { return QStringLiteral("Transference number (Bruce–Vincent)"); }
     bool hasData() const override { return okB_ || okA_ || okC_; }
@@ -1119,6 +1212,7 @@ public:
     explicit WindowPage(QWidget *p) : Page(p) {
         sampleStep();
         slot_ = new FileSlot(FileSlot::Curve, this);
+        slot_->setFamilies({QStringLiteral("lsv"), QStringLiteral("cv")}, QStringLiteral("a linear sweep"));
         step(QStringLiteral("Linear sweep"), slot_);
         area_ = number("esw/area", 0, 0, 1000, 4, QStringLiteral(" cm²"), QStringLiteral("From the file"));
         step(QStringLiteral("Working electrode area"), area_);
@@ -1135,6 +1229,10 @@ public:
             loaded_ = tryLoad(path, &c_, &error_);
             recompute();
         });
+    }
+    void setElectrodes(const QString &e) override {   // the counter and reference metal
+        if (e.trimmed().startsWith(QLatin1String("Li"))) metal_->setCurrentIndex(1);
+        else if (e.trimmed().startsWith(QLatin1String("Na"))) metal_->setCurrentIndex(0);
     }
     QString title() const override { return QStringLiteral("Stability window"); }
     bool hasData() const override { return loaded_; }
@@ -1221,9 +1319,10 @@ public:
         table_->setTextElideMode(Qt::ElideMiddle);
         table_->verticalHeader()->hide();
         table_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
-        table_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
+        table_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Fixed);   // as wide as its field (set when a file is added)
+        table_->setColumnWidth(1, 150);
         table_->setSelectionBehavior(QAbstractItemView::SelectRows);
-        table_->setMinimumHeight(140);
+        table_->setFixedHeight(124);   // a header and three rows; more scroll inside the table
         auto *box = new QWidget(this);
         auto *bl = new QVBoxLayout(box);
         bl->setContentsMargins(0, 0, 0, 0);
@@ -1277,6 +1376,12 @@ public:
         connect(table_, &QTableWidget::itemSelectionChanged, this, [this] { remove_->setEnabled(!table_->selectedItems().isEmpty()); });
     }
     QString title() const override { return QStringLiteral("Cyclic voltammetry"); }
+    QStringList takes() const override { return {QStringLiteral("cv")}; }
+    QVector<FileCheck> filesToCheck() const override {
+        QVector<FileCheck> v;
+        for (const Curve &c : data_) v << FileCheck{c.meta.path, {QStringLiteral("cv")}, QStringLiteral("a cyclic voltammogram")};
+        return v;
+    }
     bool hasData() const override { return !data_.isEmpty(); }
     void clearData() override {
         table_->setRowCount(0);
@@ -1445,10 +1550,12 @@ private:
         const bool known = std::isfinite(fromFile) && fromFile > 0;
         sp->setSpecialValueText(known ? QStringLiteral("%1 mV/s").arg(fromFile * 1e3, 0, 'g', 4) : QStringLiteral("— enter"));
         sp->setToolTip(known ? QStringLiteral("From the file; type another value to override") : QStringLiteral("Not in the file: enter it"));
-        sp->setMinimumWidth(sp->fontMetrics().horizontalAdvance(QStringLiteral("1000 mV/s")) + 30);
+        sp->ensurePolished();   // the style sheet's font, so the width fits the text
+        sp->setMinimumWidth(sp->fontMetrics().horizontalAdvance(QStringLiteral("1000.000 mV/s")) + 36);
         sp->setValue(0);
         connect(sp, &QDoubleSpinBox::valueChanged, this, &Page::recompute);
         table_->setCellWidget(row, 1, sp);
+        table_->setColumnWidth(1, sp->minimumWidth());
         data_ << c;
     }
     QTableWidget *table_;
@@ -1567,6 +1674,7 @@ public:
         tol_ = number("chk/tol", 0.5, 0.01, 20, 2, QStringLiteral(" %"));
         step(QStringLiteral("Tolerance"), tol_);
         slot_ = new FileSlot(FileSlot::Any, this);
+        slot_->setFamilies({QStringLiteral("cv"), QStringLiteral("lsv"), QStringLiteral("eis")}, QStringLiteral("a sweep or an impedance spectrum"));
         step(QStringLiteral("Measurement on the resistor"), slot_);
         note(QStringLiteral("A CV or linear sweep (e.g. −1 to +1 V) checks every current range the instrument uses; an "
                             "impedance spectrum shows up to which frequency it measures correctly at this |Z|. Use resistors "

@@ -1,8 +1,19 @@
 <h2>Getting started</h2>
-<p>LibreEchem works out results from electrochemical measurements (Gamry .DTA files or CSV) and checks, step by
-step, whether the result can be reported.</p>
+<p>LibreEchem measures with the potentiostat, works out results from electrochemical measurements (its own files,
+Gamry .DTA files or CSV) and checks, step by step, whether the result can be reported.</p>
+<h3>Measuring</h3>
 <ol>
-<li>Pick a method on the left.</li>
+<li><b>Set up</b>: pick a method (its steps are filled in) or a single technique, check the steps' settings and
+enter the cell.</li>
+<li>Choose the instrument (or <b>Simulator</b>, to practise every method without one) and <b>Connect</b>; then
+<b>Start</b>.</li>
+<li><b>Measure</b> shows the run. <b>Finish step now</b> ends the current step and goes on; <b>Stop</b> ends the
+run. The data are saved as they come in, one folder per run.</li>
+<li>When the run ends, <b>Results</b> opens its method with the files filled in.</li>
+</ol>
+<h3>Analysing files</h3>
+<ol>
+<li>In <b>Results</b>, pick a method on the left.</li>
 <li>Follow its numbered steps: give the sample a name, open the files (or drop them on the buttons) and enter the
 numbers.</li>
 <li>The result, the plots and the findings update at once.</li>
@@ -27,7 +38,9 @@ that method with their uncertainties; File → Samples… lists them, removes th
 <p><b>Save report…</b> writes a PDF with the result, every plot and table, all findings and the inputs (file names,
 numbers). Keep it with the raw data.</p>
 <h3>Files</h3>
-<p>Gamry .DTA files are read directly. CSV files need a header row; columns are recognised by name (frequency,
+<p><b>File → Open…</b> opens a run saved by LibreEchem (its cell.json, or the file it analysed) in its method as if
+just measured; another file opens in the method shown if that method takes it, otherwise in the method for its
+kind. Gamry .DTA files are read directly. CSV files need a header row; columns are recognised by name (frequency,
 Z', Z'' or −Z'', time, potential, current) and units in the header (Hz, kHz; Ω, kΩ; A, mA, µA; s, min, h; V, mV).
 Decimal commas are accepted.</p>
 <h3>References</h3>

@@ -97,6 +97,7 @@ public:
     explicit ChronoamperometryPage(QWidget *p) : TransientPage(p) {
         sampleStep();
         addFileStep(QStringLiteral("Current–time file"));
+        slot_->setFamilies({QStringLiteral("ca")}, QStringLiteral("a chronoamperometry record"));
         area_ = number("ca/area", 0, 0, 1000, 4, QStringLiteral(" cm²"), QStringLiteral("From the file"));
         step(QStringLiteral("Electrode area"), area_);
         n_ = new QSpinBox(this);
@@ -221,6 +222,7 @@ public:
         cell_->setCurrentIndex(std::clamp(QSettings().value("cp/cell", 0).toInt(), 0, 2));
         step(QStringLiteral("Cell"), cell_);
         addFileStep(QStringLiteral("Potential–time file"));
+        slot_->setFamilies({QStringLiteral("cp")}, QStringLiteral("a constant-current record"));
         area_ = number("cp/area", 0, 0, 1000, 4, QStringLiteral(" cm²"), QStringLiteral("From the file"));
         step(QStringLiteral("Electrode area"), area_);
         note(QStringLiteral("+I, −I repeated (plating–stripping), or current steps through a sample."));
@@ -228,6 +230,11 @@ public:
             QSettings().setValue("cp/cell", i);
             recompute();
         });
+    }
+    void setElectrodes(const QString &e) override {
+        const QString t = e.trimmed();
+        if (t.startsWith(QLatin1String("Na")) && t.count(QLatin1String("Na")) == 2) cell_->setCurrentIndex(0);
+        else if (t.startsWith(QLatin1String("Li")) && t.count(QLatin1String("Li")) == 2) cell_->setCurrentIndex(1);
     }
     QString title() const override { return QStringLiteral("Galvanostatic cycling"); }
     QStringList inputs() const override {
@@ -356,6 +363,7 @@ public:
     explicit ChargeDischargePage(QWidget *p) : TransientPage(p) {
         sampleStep();
         addFileStep(QStringLiteral("Charge–discharge file"));
+        slot_->setFamilies({QStringLiteral("cp"), QStringLiteral("gcd")}, QStringLiteral("a charge–discharge record"));
         mass_ = number("gcd/mass", 0, 0, 100000, 3, QStringLiteral(" mg"), QStringLiteral("— (optional)"));
         mass_->setToolTip(QStringLiteral("Active material of both electrodes"));
         step(QStringLiteral("Active mass"), mass_);

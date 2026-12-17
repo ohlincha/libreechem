@@ -28,6 +28,10 @@ constexpr double kE0 = 0.40, kDiff = 2.4e-5, kConc = 1e-6 /* mol/cm³ = 1 mM */,
 constexpr double kF = 96485.33212, kRT = 8.314462618 * 298.15;
 // test cell
 constexpr double kR0 = 100, kR1 = 1000, kC1 = 1e-6;
+// capacitor
+constexpr double kCap = 0.5, kEsr = 2.0, kLeak = 5e4;
+// resistor
+constexpr double kRes = 1000, kStray = 20e-12;
 }  // namespace
 
 SimInstrument::SimInstrument(Cell cell, double speed) : m_cell(cell), m_speed(speed) {}
@@ -38,6 +42,8 @@ QString SimInstrument::name() const {
     case BlockingCell: return QStringLiteral("Simulator: blocking cell");
     case SodiumCell: return QStringLiteral("Simulator: sodium cell");
     case RedoxCell: return QStringLiteral("Simulator: redox couple (1 mM, 3 mm disc)");
+    case CapacitorCell: return QStringLiteral("Simulator: capacitor (0.5 F)");
+    case ResistorCell: return QStringLiteral("Simulator: resistor (1 kΩ)");
     }
     return {};
 }
@@ -56,6 +62,8 @@ double SimInstrument::ocpNow() const {
     case BlockingCell: return kOcpBlock - 0.05 * std::exp(-m_age / 1800);
     case SodiumCell: return 0.0015 * std::exp(-m_age / 1800);   // two sodium electrodes: near zero, settling after assembly
     case RedoxCell: return kOcpRedox;
+    case CapacitorCell: return m_vc;
+    case ResistorCell: return 0;
     }
     return 0;
 }
@@ -67,6 +75,8 @@ cd SimInstrument::impedance(double f) const {
     case TestCell:
     case RedoxCell: return kR0 + 1.0 / (1.0 / kR1 + jw * kC1);
     case BlockingCell: return jw * kLeads + kRbBlock + 1.0 / (kQb * std::pow(jw, kNb));
+    case CapacitorCell: return kEsr + 1.0 / (jw * kCap + 1.0 / kLeak);
+    case ResistorCell: return 1.0 / (1.0 / kRes + jw * kStray);
     case SodiumCell: {
         const cd zq = 1.0 / (kQi * std::pow(jw, kNi));
         return kRb + 1.0 / (1.0 / interfaceR() + 1.0 / zq) + kSigmaW * cd(1, -1) / std::sqrt(w);
@@ -84,6 +94,7 @@ void SimInstrument::wait(double simSeconds, const std::atomic_bool &stop) {
     if (m_cell == SodiumCell)
         m_film += (kFilm + kFresh * std::exp(-m_age / kFreshAge) * std::exp(-m_charge / kFreshCharge)) * simSeconds / 3600;
     m_charge += std::abs(m_current) * simSeconds;
+    if (m_cell == CapacitorCell && m_current == 0) m_vc -= m_vc / kLeak * simSeconds / kCap;   // at rest: the leak
     m_age += simSeconds;
     double ms = simSeconds * 1000 / std::max(1.0, m_speed);
     if (ms < 1) return;   // fast-forwarded: no sleep (a zero sleep still costs a scheduler round)
@@ -149,13 +160,29 @@ bool SimInstrument::run(const Step &s, double ocp, const std::function<void(cons
         while (t <= s.t0 + s.duration && !stop) {
             double i = 0;
             switch (m_cell) {
-            case TestCell:
-            case RedoxCell: {
+            case TestCell: {
                 const double tau = kR0 * kR1 * kC1 / (kR0 + kR1);
                 i = dv / (kR0 + kR1) + (dv / kR0 - dv / (kR0 + kR1)) * std::exp(-t / tau);
                 break;
             }
+            case RedoxCell: {
+                // a step from rest to E: the reduced form oxidised at the surface as far as the Nernst equation allows, its
+                // supply by diffusion falling as 1/sqrt(t) (Cottrell), and the double layer charging through Ru
+                const double e = s.vsOcp ? ocp + s.value : s.value, area = s.areaCm2 > 0 ? s.areaCm2 : 1;
+                const double te = std::max(t, s.interval / 2);
+                const double share = 1 / (1 + std::exp(-kF * (e - kE0) / kRT));
+                i = kF * area * kConc * std::sqrt(kDiff / (3.14159265358979323846 * te)) * share +
+                    (e - ocpNow()) / kRu * std::exp(-te / (kRu * kCdl * area));
+                break;
+            }
             case BlockingCell: i = dv / kRbBlock * std::exp(-t / (kRbBlock * 1e-5)) + dv / 2e7; break;
+            case ResistorCell: i = dv / kRes; break;
+            case CapacitorCell: {   // charging through the series resistance (exact over the interval)
+                const double v = s.vsOcp ? ocp + s.value : s.value;
+                i = (v - m_vc) / kEsr;
+                m_vc = v - (v - m_vc) * std::exp(-s.interval / (kEsr * kCap));
+                break;
+            }
             case SodiumCell: {
                 // steady: the electrolyte's resistance raised by concentration polarisation, Rb/t+; relaxing from
                 // dV/(Rb+Ri) with the separator's diffusion time; the interface keeps growing
@@ -181,13 +208,19 @@ bool SimInstrument::run(const Step &s, double ocp, const std::function<void(cons
         const double total = s.reverseS > 0 ? 2 * s.reverseS * s.cycles : s.duration;
         while (t <= total && !stop) {
             // plating/stripping: the current reverses every reverseS; each half starts its own polarisation
-            const int half = s.reverseS > 0 ? int(t / s.reverseS) : 0;
+            // (the point at the very end belongs to the last half, not to a half of its own)
+            const int half = s.reverseS > 0 ? std::min(int(t / s.reverseS), 2 * s.cycles - 1) : 0;
             const double i = (half % 2 ? -1 : 1) * s.value, tl = s.reverseS > 0 ? t - half * s.reverseS : t;
             double v = ocpNow();
             switch (m_cell) {
             case TestCell:
             case RedoxCell: v += i * (kR0 + kR1 * (1 - std::exp(-tl / (kR1 * kC1)))); break;
             case BlockingCell: v += i * kRbBlock + i * tl / 1e-5; break;   // charging the double layer
+            case ResistorCell: v += i * kRes; break;
+            case CapacitorCell:   // sampled at the end of each interval: the charge it brought, and the series R
+                if (t > 0) m_vc += (i - m_vc / kLeak) * s.interval / kCap;
+                v = m_vc + i * kEsr;
+                break;
             case SodiumCell: v += i * (kRb + interfaceR()) + i * kRb * (1 / m_tPlus - 1) * (1 - std::exp(-tl / kTau)); break;
             }
             Point p;
@@ -280,9 +313,14 @@ bool SimInstrument::run(const Step &s, double ocp, const std::function<void(cons
                     case BlockingCell:
                         // vs sodium: double-layer charging, oxidation of the electrolyte above ~4.6 V, a little reduction
                         // near 0.5 V
-                        i = area * (2e-5 * rate * dir + 2e-6 * std::exp((e - 4.6) / 0.06) - 1e-6 * std::exp(-(e - 0.5) / 0.08));
+                        {   // the oxidation levels off near 20 mA/cm² (supply of the electrolyte to the surface)
+                            const double ox = 2e-6 * std::exp((e - 4.6) / 0.06);
+                            i = area * (2e-5 * rate * dir + ox / (1 + ox / 2e-2) - 1e-6 * std::exp(-(e - 0.5) / 0.08));
+                        }
                         break;
                     case SodiumCell: i = (e - ocpNow()) / (kRb + interfaceR()) + 5e-6 * rate * dir; break;
+                    case CapacitorCell: i = kCap * rate * dir + e / kLeak; m_vc = e; break;
+                    case ResistorCell: i = e / kRes; break;
                     case RedoxCell: {
                         // the electrode sees e less the iR drop of this current: the diffusion step is linear in the
                         // surface concentration, so solve for surface held empty and full, then find the surface
