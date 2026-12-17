@@ -53,6 +53,10 @@ QString stepSummary(const SequenceStep &q) {
                    ? QStringLiteral("until the drift is below %1 mV/min · at most %2").arg(s.settleMvPerMin).arg(duration(s.duration))
                    : duration(s.duration);
     case Technique::Eis:
+        if (std::isfinite(s.msTo))   // Mott-Schottky: the DC potential steps
+            return mv(s.vdc) + QStringLiteral(" → ") + mv(s.msTo) + vs(s) + QStringLiteral(" in ") + mv(s.msStep) + dot +
+                   engineering(s.fStart, QStringLiteral("Hz")) + QStringLiteral(" → ") + engineering(s.fEnd, QStringLiteral("Hz")) + dot +
+                   QStringLiteral("%1 mV rms").arg(s.vacMv);
         return engineering(s.fStart, QStringLiteral("Hz")) + QStringLiteral(" → ") + engineering(s.fEnd, QStringLiteral("Hz")) + dot +
                QStringLiteral("%1 points/decade").arg(s.perDecade) + dot + QStringLiteral("%1 mV rms").arg(s.vacMv) + dot +
                (s.vdc == 0 && s.vsOcp ? QStringLiteral("at OCP") : QStringLiteral("at ") + mv(s.vdc) + vs(s));
@@ -76,7 +80,11 @@ QString stepSummary(const SequenceStep &q) {
                duration(s.interval);
     case Technique::Sweep:
         if (s.lsv)
-            return mv(s.vInit) + QStringLiteral(" → ") + mv(s.v1) + vs(s) + dot + engineering(s.rate, QStringLiteral("V/s"));
+            return mv(s.vInit) + QStringLiteral(" → ") + mv(s.v1) + vs(s) + dot + engineering(s.rate, QStringLiteral("V/s")) +
+                   (s.rpm > 0 ? dot + QStringLiteral("%1 rpm").arg(s.rpm) : QString());
+        if (s.apexI > 0)   // cyclic polarisation: up until the apex current, back
+            return mv(s.vInit) + QStringLiteral(" → ") + mv(s.v1) + QStringLiteral(" or ") + engineering(s.apexI, QStringLiteral("A")) +
+                   QStringLiteral(" → ") + mv(s.v2) + vs(s) + dot + engineering(s.rate, QStringLiteral("V/s"));
     {
         QStringList rs;
         for (double r : sweepRates(s)) rs << QString::number(r * 1e3, 'g', 4);
@@ -97,6 +105,7 @@ static double stepSeconds(const SequenceStep &q) {
         const int n = std::max(2, int(std::round(std::abs(std::log10(s.fStart / s.fEnd)) * s.perDecade)) + 1);
         double t = 0;
         for (int k = 0; k < n; ++k) t += std::max(1.0, 3.0 / (s.fStart * std::pow(s.fEnd / s.fStart, double(k) / (n - 1))));
+        if (std::isfinite(s.msTo) && s.msStep > 0) t *= int(std::abs(s.msTo - s.vdc) / s.msStep + 1e-6) + 1;   // Mott-Schottky
         return t;
     }
     case Technique::Sweep: {

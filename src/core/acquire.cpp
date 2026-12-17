@@ -150,7 +150,7 @@ bool writeDta(const QString &path, const Step &s, const QVector<Point> &pts, con
                       : s.kind == Technique::Current ? "CHRONOP"
                       : s.lsv                        ? "LSV"
                                                      : "CV";
-    o << "EXPLAIN\r\nTAG\t" << tag << "\r\n";
+    o << "EXPLAIN\r\nTAG\t" << (s.tag.isEmpty() ? QString::fromLatin1(tag) : s.tag) << "\r\n";
     o << "TITLE\tLABEL\t" << title << "\tTest &Identifier\r\n";
     o << "DATE\tLABEL\t" << now.toString(QStringLiteral("yyyy-MM-dd")) << "\tDate\r\n";
     o << "TIME\tLABEL\t" << now.toString(QStringLiteral("H:mm:ss")) << "\tTime\r\n";
@@ -166,6 +166,10 @@ bool writeDta(const QString &path, const Step &s, const QVector<Point> &pts, con
         o << "PTSPERDEC\tQUANT\t" << num(s.perDecade) << "\tPoints/&decade\r\n";
         o << "VAC\tQUANT\t" << num(s.vacMv) << "\tAC &Voltage (mV rms)\r\n";
         if (s.t0 > 0) o << "TPOL\tQUANT\t" << num(s.t0) << "\tPolarisation time (s)\r\n";   // a spectrum during a hold
+        if (std::isfinite(s.msTo)) {   // a Mott-Schottky series: the DC potential steps (the Vdc column per point)
+            o << "VFINAL\tPOTEN\t" << num(s.msTo) << "\t" << (s.vsOcp ? "T" : "F") << "\tFinal DC Voltage (V)\r\n";
+            o << "VSTEP\tQUANT\t" << num(s.msStep) << "\tVoltage Step (V)\r\n";
+        }
         break;
     case Technique::Hold:
         o << "VSTEP1\tPOTEN\t" << num(s.value) << "\t" << (s.vsOcp ? "T" : "F") << "\tStep 1 V (V)\r\n";
@@ -203,6 +207,8 @@ bool writeDta(const QString &path, const Step &s, const QVector<Point> &pts, con
             }
         }
         o << "STEPSIZE\tQUANT\t" << num(s.vStep * 1e3) << "\tStep &Size (mV)\r\n";
+        if (s.rpm > 0) o << "ROTATION\tQUANT\t" << num(s.rpm) << "\tRotation Speed (rpm)\r\n";
+        if (s.apexI > 0) o << "APEXI\tQUANT\t" << num(s.apexI * 1e3) << "\tApex I (mA)\r\n";
         break;
     }
     // notes: what wrote the file and the cell, as Gamry keeps free text
