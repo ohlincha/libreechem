@@ -21,7 +21,8 @@
 //   echemcheck --rde [--electrons N --conc MM | --d CM2S --conc MM] FILE...   Levich and Koutecký–Levich
 //   echemcheck --mott-schottky [--eps E] FILE...       flat-band potential, carrier density
 //   echemcheck --kinetics [--corroding --b MV] FILE    exchange current (or icorr) from the charge-transfer resistance
-//   echemcheck --simulate tafel|lpr|cycpol|corpot|rde|mottschottky|kinetics DIR   the simulator's run, written to DIR
+//   echemcheck --simulate KEY DIR   the simulator's run of a Set up sequence, written to DIR: tafel, lpr, cycpol, corpot,
+//                                 rde, mottschottky, kinetics, or an analysis page's help topic (drt, cdl, pulse, gitt, ...)
 //   --drt, --cdl, --electron-transfer, --anson, --pulse, --gitt, --arrhenius: see checkextra.cpp
 //   Exit status: 0 done; 1 a file could not be read; 2 usage; 3 a result is not reportable (its values are withheld)
 #include "core/checks.h"
@@ -126,9 +127,14 @@ int main(int argc, char **argv) {
     if (const int st = extraModes(args, out); st >= 0) return st;   // --drt, --cdl, --electron-transfer, ... (checkextra.cpp)
     // corrosion and electrode kinetics (core/corrosion.h)
     if (!args.isEmpty() && args[0] == QLatin1String("--simulate") && args.size() == 3) {   // a kinetics sequence on the simulator
-        const Sequence seq = kineticsSequence(args[1]);
+        // a corrosion / kinetics key, or the help topic of an analysis page (drt, cdl, electrontransfer, pulse, ...)
+        Sequence seq = kineticsSequence(args[1]);
+        if (seq.steps.isEmpty() && pageOfTopic(args[1]) >= 0) seq = defaultSequence(pageOfTopic(args[1]));
         if (seq.steps.isEmpty()) {
-            out << "unknown sequence " << args[1] << " (" << kineticsKeys().join(", ") << ")\n";
+            QStringList topics;
+            for (int p = 0; p < PageCount; ++p)
+                if (p < PageCorrosion || p > PageChargeTransfer) topics << pageTopic(p);
+            out << "unknown sequence " << args[1] << " (" << kineticsKeys().join(", ") << ", " << topics.join(", ") << ")\n";
             return 2;
         }
         SimInstrument sim(seq.simCell, 1e12);
@@ -138,14 +144,24 @@ int main(int argc, char **argv) {
             const SequenceStep &q = seq.steps[k];
             QVector<Point> pts;
             QString err;
-            if (!sim.run(q.step, ocp, [&](const Point &p) { pts << p; }, stop, &err)) {
+            Step w = q.step;
+            if (q.step.kind == Technique::Sweep && q.step.pulse == Step::NoPulse && sweepRates(q.step).size() > 1) {
+                RateRun rr;   // several scan rates, one after the other into one table, as the runner does
+                if (!runSweepRates(sim, q.step, ocp, [](const Point &) {}, stop, &rr, &err)) {
+                    out << err << "\n";
+                    return 1;
+                }
+                pts = rr.pts;
+                if (!rr.done.isEmpty()) w.rate = rr.done.first();
+                w.rates = rr.done.size() > 1 ? rr.done : QVector<double>{};
+            } else if (!sim.run(q.step, ocp, [&](const Point &p) { pts << p; }, stop, &err)) {
                 out << err << "\n";
                 return 1;
             }
             if (q.step.kind == Technique::Ocp && !pts.isEmpty()) ocp = pts.last().v;
             if (!q.analysed) continue;
             const QString path = args[2] + QLatin1Char('/') + stepFileName(k, q);
-            if (!writeDta(path, q.step, pts, q.step.name, ocp, QString(), sim.name(), &err)) {
+            if (!writeDta(path, w, pts, q.step.name, ocp, QString(), sim.name(), &err)) {
                 out << err << "\n";
                 return 1;
             }
@@ -311,7 +327,7 @@ int main(int argc, char **argv) {
                "       echemcheck --corrosion [--ru OHM] [--ba MV --bc MV | --b MV] FILE...\n"
                "       echemcheck --rde [--electrons N --conc MM | --d CM2S --conc MM] FILE...\n"
                "       echemcheck --mott-schottky [--eps E] FILE...\n       echemcheck --kinetics [--corroding --b MV] FILE\n"
-               "       echemcheck --simulate tafel|lpr|cycpol|corpot|rde|mottschottky|kinetics DIR\n";
+               "       echemcheck --simulate KEY DIR   (tafel, lpr, cycpol, corpot, rde, mottschottky, kinetics, or a page topic)\n";
         return 2;
     }
     for (const QString &path : args) {

@@ -540,6 +540,11 @@ private slots:
             const Result r = electronTransfer(in, &d);
             QVERIFY2(r.reportable(), qPrintable(dump(r)));
             qInfo().noquote() << dump(r);
+            // with the cell's 50 Ω entered the separation no longer grows: the couple is reversible, k0 only a bound
+            in.ruOhm = 50;
+            EtDetail d2;
+            electronTransfer(in, &d2);
+            QVERIFY2(std::isnan(d2.k0Mean) && d2.k0Lower > 0.05, qPrintable(dump(electronTransfer(in))));
         }
         {   // DRT of the sodium cell's spectrum: a peak for the interface
             SimInstrument sim(SimInstrument::SodiumCell, 1e12);
