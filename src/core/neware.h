@@ -11,4 +11,12 @@ namespace echem {
 // way NewareNDA's default does: a new cycle starts at a charge step that follows a discharge.
 bool readNeware(const QString &path, CyclerData *out, QString *error);
 
+// Neware's step-type codes (the "status" of a record: 1 CC charge, 2 CC discharge, 4 rest, 7 CCCV charge, ...), as
+// in the files and on the network
+CycStep newareStep(int code);
+bool newareKnownStep(int code);
+int newareCode(CycStep kind);   // the inverse, for the simulated cycler (0: none)
+// the current-range setting of a record -> mA per raw unit (NaN: not known)
+double newareRangeMa(qint32 range);
+
 }  // namespace echem

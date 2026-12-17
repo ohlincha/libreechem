@@ -1,0 +1,585 @@
+// Listening to a Neware cycler: frames, records, status, TCP reassembly, pcap/pcapng files, the listener and the
+// simulated cycler, all on synthetic data made here. BTS_CAPTURE=path runs a real capture (private; skipped if unset).
+#include "core/btslive.h"
+#include "core/cycling.h"
+#include "core/neware.h"
+#include "core/pcapfile.h"
+#include "core/pcaplive.h"
+
+#include <QFile>
+#include <QTemporaryDir>
+#include <QtEndian>
+#include <QtTest>
+#include <cstring>
+#include <thread>
+#ifdef __linux__
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#endif
+
+using namespace echem;
+
+namespace {
+template <typename T>
+void put(QByteArray &b, int at, T v) {
+    v = qToLittleEndian(v);
+    std::memcpy(b.data() + at, &v, sizeof(T));
+}
+QByteArray recordsPayload(quint32 id, const QVector<QByteArray> &recs) {
+    QByteArray p(6, '\0');
+    p[1] = char(recs.size());
+    put<quint32>(p, 2, id);
+    for (const QByteArray &r : recs) p += r;
+    return p;
+}
+BtsRecord rec(int ch, quint32 test, quint32 seq, double t) {
+    BtsRecord r;
+    r.unit = 1;
+    r.channel = ch;
+    r.testId = test;
+    r.seq = seq;
+    r.cycle = 3;
+    r.step = 2;
+    r.stepCode = 7;
+    r.stepTime = t - 1000;
+    r.testTime = t;
+    r.v = 3.7 + seq * 1e-4;
+    r.i = 0.0013;
+    r.qCharge = 1e-4 * seq;
+    r.eCharge = 3.7e-4 * seq;
+    r.at = QDateTime(QDate(2026, 12, 17), QTime(14, 0, 0)).addSecs(qint64(t));
+    return r;
+}
+// a listener fed one direction's bytes as TCP segments of the given size, in order
+void feed(BtsListener &l, const QByteArray &bytes, int segSize, quint32 seq0 = 1000, bool fromPc = false) {
+    for (int o = 0; o < bytes.size(); o += segSize) {
+        TcpSegment s;
+        s.srcIp = fromPc ? 0xC0A801FA : 0xC0A80125;
+        s.dstIp = fromPc ? 0xC0A80125 : 0xC0A801FA;
+        s.srcPort = fromPc ? 8001 : 50002;
+        s.dstPort = fromPc ? 50002 : 8001;
+        s.seq = seq0 + quint32(o);
+        s.flags = TcpAck;
+        s.payload = bytes.mid(o, segSize);
+        l.add(s);
+    }
+}
+}  // namespace
+
+class TestBtsLive : public QObject {
+    Q_OBJECT
+private slots:
+    void frames() {
+        const QByteArray pl = QByteArray::fromHex("000101010100");
+        const QByteArray f = makeBtsFrame(0x25, 0xfe, 0x7F41, pl);
+        QCOMPARE(f.size(), 22);
+        QCOMPARE(f.left(8), QByteArray(8, char(0xff)));
+        QCOMPARE(uchar(f[8]), uchar(0x25));
+        QCOMPARE(qFromLittleEndian<quint16>(f.constData() + 10), quint16(22));
+        QCOMPARE(uchar(f[12]), uchar(0x7f));
+        QCOMPARE(uchar(f.back()), uchar(0x5a));
+        quint8 s = 0;
+        for (int k = 8; k < f.size() - 2; ++k) s = quint8(s + uchar(f[k]));
+        QCOMPARE(uchar(f[f.size() - 2]), s);
+
+        // junk before, two frames merged, a frame with a bad sum between, fed one byte at a time
+        QByteArray bad = makeBtsFrame(0x25, 1, 0x7F27, QByteArray(25, 'x'));
+        bad[20] = char(bad[20] ^ 0x01);
+        const QByteArray f2 = makeBtsFrame(0x18, 0, 0xFF00, QByteArray::fromHex("4b80bcfbae92"));
+        const QByteArray stream = QByteArray("\x01\x02\xff\xff", 4) + f + bad + f2;
+        BtsFramer fr;
+        QVector<BtsFrame> got;
+        for (char c : stream) {
+            fr.feed(QByteArray(1, c));
+            BtsFrame x;
+            while (fr.next(&x)) got << x;
+        }
+        QCOMPARE(got.size(), 2);
+        QCOMPARE(got[0].type, quint16(0x7F41));
+        QCOMPARE(got[0].payload, pl);
+        QCOMPARE(got[1].version, quint8(0x18));
+        QCOMPARE(got[1].type, quint16(0xFF00));
+        QVERIFY(fr.badFrames() >= 1);
+    }
+
+    void recordLayout() {
+        // built byte by byte from the documented offsets (not with the encoder)
+        QByteArray b(94, '\0');
+        b[0] = char(0x55);
+        b[1] = 1;
+        put<quint16>(b, 2, 8);
+        put<quint32>(b, 4, 220);
+        put<quint32>(b, 8, 63339);
+        put<quint32>(b, 12, 18);
+        b[16] = 4;
+        b[17] = 7;
+        put<quint64>(b, 23, 9090000);
+        put<qint32>(b, 31, 4943);
+        put<qint32>(b, 35, 13000);
+        put<qint64>(b, 43, 118168088);
+        put<qint64>(b, 59, 32431318);
+        put<quint16>(b, 75, 2026);
+        b[77] = 12, b[78] = 17, b[79] = 14, b[80] = 32, b[81] = 13;
+        put<qint32>(b, 82, -1);
+        put<quint64>(b, 86, 1897948300);
+        BtsRecord r;
+        QVERIFY(decodeRecordA(b.constData(), 94, &r));
+        QCOMPARE(r.channel, 8);
+        QCOMPARE(r.testId, 220u);
+        QCOMPARE(r.seq, 63339u);
+        QCOMPARE(r.cycle, 19);
+        QCOMPARE(r.step, 4);
+        QCOMPARE(newareStep(r.stepCode), CycStep::CccvCharge);
+        QCOMPARE(r.stepTime, 9090.0);
+        QCOMPARE(r.v, 0.4943);
+        QVERIFY(qAbs(r.i - 0.13e-3) < 1e-12);
+        QVERIFY(qAbs(r.qCharge - 0.000328245) < 1e-8);   // 0.00033 Ah on the BTS screen
+        QVERIFY(qAbs(r.eCharge - 0.0000900870) < 1e-9);  // 0.00009 Wh
+        QCOMPARE(r.at, QDateTime(QDate(2026, 12, 17), QTime(14, 32, 13)));
+        QCOMPARE(r.testTime, 1897948.3);
+        // discharge: negative current, the capacity in the second field
+        put<qint32>(b, 35, -5236);
+        put<qint64>(b, 43, 0);
+        put<qint64>(b, 51, 5236LL * 3600);
+        b[17] = 2;
+        QVERIFY(decodeRecordA(b.constData(), 94, &r));
+        QVERIFY(r.i < 0);
+        QCOMPARE(newareStep(r.stepCode), CycStep::CcDischarge);
+        QCOMPARE(r.qCharge, 0.0);
+        QVERIFY(qAbs(r.qDischarge - 5.236e-5) < 1e-12);
+        // round trip through the encoder
+        BtsRecord r2;
+        QVERIFY(decodeRecordA(encodeRecordA(r).constData(), 94, &r2));
+        QCOMPARE(r2.seq, r.seq);
+        QCOMPARE(r2.v, r.v);
+        QVERIFY(qAbs(r2.i - r.i) < 1e-12);
+        QVERIFY(qAbs(r2.qDischarge - r.qDischarge) < 1e-12);
+        QCOMPARE(r2.at, r.at);
+        b[0] = 0x54;
+        QVERIFY(!decodeRecordA(b.constData(), 94, &r));
+    }
+
+    void recordLayoutB() {
+        QByteArray b(113, '\0');
+        b[0] = char(0x55);
+        b[1] = 2;
+        put<quint16>(b, 2, 8);
+        put<quint32>(b, 4, 293);
+        put<quint32>(b, 8, 179690);
+        put<quint32>(b, 12, 86);
+        put<quint16>(b, 16, 2);
+        b[18] = 1;
+        put<quint64>(b, 24, 22619000);
+        float v = 33962.48f, i = 0.0300148f;
+        std::memcpy(b.data() + 32, &v, 4);
+        std::memcpy(b.data() + 36, &i, 4);
+        double q = 678.94, e = 2297.92;
+        std::memcpy(b.data() + 44, &q, 8);
+        std::memcpy(b.data() + 60, &e, 8);
+        put<quint16>(b, 76, 2026);
+        b[78] = 12, b[79] = 17, b[80] = 15, b[81] = 39, b[82] = 30;
+        put<quint64>(b, 87, 5378561264ULL);
+        BtsRecord r;
+        QVERIFY(decodeRecordB(b.constData(), 113, &r));
+        QCOMPARE(r.unit, 2);
+        QCOMPARE(r.channel, 8);
+        QCOMPARE(r.testId, 293u);
+        QCOMPARE(r.cycle, 87);
+        QCOMPARE(newareStep(r.stepCode), CycStep::CcCharge);
+        QVERIFY(qAbs(r.v - 3.396248) < 1e-5);
+        QVERIFY(qAbs(r.i - 3.00148e-5) < 1e-10);
+        QVERIFY(qAbs(r.qCharge - 678.94 / 3.6e6) < 1e-12);
+        QCOMPARE(r.at, QDateTime(QDate(2026, 12, 17), QTime(15, 39, 30)));
+    }
+
+    void statusLayout() {
+        BtsStatus s;
+        s.channel = 8;
+        s.testId = 220;
+        s.state = BtsRunning;
+        s.cycle = 19;
+        s.step = 4;
+        s.stepCode = 7;
+        s.stepTime = 9088;
+        s.testTime = 1897946.3;
+        s.v = 0.4942;
+        s.i = 0.13e-3;
+        s.qCharge = 0.000328;
+        const QByteArray b = encodeStatusA(s);
+        QCOMPARE(b.size(), 100);
+        // the documented offsets
+        QCOMPARE(uchar(b[1]), uchar(8));
+        QCOMPARE(qFromLittleEndian<quint32>(b.constData() + 3), 18u);
+        QCOMPARE(uchar(b[9]), uchar(16));
+        QCOMPARE(qFromLittleEndian<qint32>(b.constData() + 21), 4942);
+        QCOMPARE(qFromLittleEndian<qint32>(b.constData() + 25), 13000);
+        QCOMPARE(qFromLittleEndian<quint32>(b.constData() + 89), 220u);
+        BtsStatus d;
+        QVERIFY(decodeStatusA(b.constData(), 100, &d));
+        QCOMPARE(d.testId, 220u);
+        QCOMPARE(d.cycle, 19);
+        QCOMPARE(d.state, int(BtsRunning));
+        QCOMPARE(d.v, 0.4942);
+        QVERIFY(qAbs(d.qCharge - 0.000328) < 1e-9);
+        QCOMPARE(d.testTime, 1897946.3);
+        QCOMPARE(btsStateName(32), QStringLiteral("Stopped"));
+    }
+
+    void tcpReassembly() {
+        const QByteArray data = "0123456789abcdefghijklmnopqrstuvwxyz";
+        // out of order, a retransmission overlapping, a duplicate; across the 2^32 wrap
+        const quint32 s0 = 0xfffffff0;
+        TcpStream t;
+        QByteArray got;
+        bool hole = false;
+        got += t.add(s0 - 1, TcpSyn, {}, &hole);
+        got += t.add(s0, TcpAck, data.mid(0, 10), &hole);
+        got += t.add(s0 + 20, TcpAck, data.mid(20, 10), &hole);   // early
+        QCOMPARE(got, data.left(10));
+        got += t.add(s0 + 5, TcpAck, data.mid(5, 10), &hole);     // overlaps: 10..14 new
+        got += t.add(s0 + 15, TcpAck, data.mid(15, 5), &hole);    // fills the hole, releases 20..29
+        got += t.add(s0 + 15, TcpAck, data.mid(15, 5), &hole);    // duplicate
+        got += t.add(s0 + 30, TcpAck, data.mid(30), &hole);
+        QCOMPARE(got, data);
+        QCOMPARE(t.lostBytes(), 0);
+        QVERIFY(!hole);
+
+        // a segment never captured: given up once enough waits behind it
+        TcpStream u;
+        QByteArray out;
+        out += u.add(100, TcpAck, QByteArray(1000, 'a'), &hole);
+        const QByteArray big(1400, 'b');
+        bool sawHole = false;
+        for (int k = 1; k < 400 && !sawHole; ++k) {   // 1000..2399 missing
+            out += u.add(100 + 1000 + 1400 * quint32(k), TcpAck, big, &hole);
+            sawHole |= hole;
+        }
+        QVERIFY(sawHole);
+        QCOMPARE(u.lostBytes(), 1400);
+        QCOMPARE(u.holes(), 1);
+        QVERIFY(out.startsWith(QByteArray(1000, 'a') + big));
+    }
+
+    void listenerRecordsAndGaps() {
+        BtsListener l;
+        // test 220 on channel 1-8: records 5..20 with 10..12 missing; two records per frame for some
+        QByteArray unit;
+        quint32 id = 0x6cc2dd46;
+        for (quint32 s = 5; s <= 20; ++s) {
+            if (s >= 10 && s <= 12) continue;
+            QVector<QByteArray> recs{encodeRecordA(rec(8, 220, s, 1000 + 30.0 * s))};
+            if (s == 7) {
+                ++s;
+                recs << encodeRecordA(rec(8, 220, s, 1000 + 30.0 * s));
+            }
+            unit += makeBtsFrame(0x25, 0xfe, BtsRecordsA, recordsPayload(id, recs));
+            id += 94 * quint32(recs.size());
+        }
+        unit += makeBtsFrame(0x25, 0xfe, BtsRecordsA, recordsPayload(id, {encodeRecordA(rec(8, 220, 6, 1180))}));   // resent
+        BtsStatus st;
+        st.channel = 8, st.testId = 220, st.state = BtsRunning, st.cycle = 3, st.v = 3.71;
+        QByteArray stp(6, '\0');
+        stp[1] = 1, stp[5] = 1;
+        stp += encodeStatusA(st);
+        unit += makeBtsFrame(0x25, 1, BtsStatusA, stp);
+        unit += makeBtsFrame(0x25, 0xfe, 0x7F99, QByteArray(10, '\0'));   // a type not known
+        feed(l, unit, 37);   // segments cut across frames
+        feed(l, makeBtsFrame(0x25, 0, BtsAck, QByteArray::fromHex("158046ddc26c")), 100, 5000, true);
+
+        const QVector<BtsChannelInfo> ch = l.channels();
+        QCOMPARE(ch.size(), 1);
+        QCOMPARE(btsChannelName(ch[0].key), QStringLiteral("37-1-8"));
+        QCOMPARE(ch[0].testId, 220u);
+        QCOMPARE(ch[0].records, 13);
+        QVERIFY(ch[0].hasStatus);
+        QCOMPARE(ch[0].status.v, 3.71);
+        const BtsTestKey k{ch[0].key, 220};
+        const CyclerData d = l.data(k);
+        QCOMPARE(d.size(), 13);
+        QCOMPARE(d.seq.first(), 5);
+        QCOMPARE(d.seq.last(), 20);
+        QCOMPARE(d.channel, QStringLiteral("Unit 37 · channel 1-8"));
+        QCOMPARE(d.cycle.first(), 3);
+        QCOMPARE(d.kind.first(), CycStep::CccvCharge);
+        QCOMPARE(d.t.first(), 1150.0);
+        QVERIFY(qAbs(d.i.first() - 0.0013) < 1e-9);
+        QCOMPARE(d.started, QDateTime(QDate(2026, 12, 17), QTime(14, 0, 0)));
+        const QVector<BtsGap> g = l.gaps(k);
+        QCOMPARE(g.size(), 2);
+        QVERIFY(g[0].beforeListening);
+        QCOMPARE(g[0].from, 1u);
+        QCOMPARE(g[0].to, 4u);
+        QCOMPARE(g[1].from, 10u);
+        QCOMPARE(g[1].to, 12u);
+        const BtsStats s = l.stats();
+        QCOMPARE(s.duplicates, 1);
+        QCOMPARE(s.badFrames, 0);
+        QCOMPARE(s.unknown.size(), 1);
+        QCOMPARE(s.unknown[0].type, quint16(0x7F99));
+
+        // the test's file fills the gaps by record number
+        CyclerData f;
+        f.path = QStringLiteral("/x/cell.ndax");
+        f.testId = 220;
+        f.channel = QStringLiteral("Unit 37 · channel 1-8");
+        for (int q = 1; q <= 15; ++q) {
+            const BtsRecord r = rec(8, 220, quint32(q), 1000 + 30.0 * q);
+            f.seq << q, f.cycle << 3, f.step << 2, f.stepCount << 1, f.kind << CycStep::CccvCharge, f.t << r.testTime;
+            f.stepT << r.stepTime, f.v << r.v, f.i << r.i, f.qCharge << r.qCharge, f.qDischarge << 0, f.eCharge << r.eCharge, f.eDischarge << 0;
+        }
+        const quint64 v0 = l.version(k);
+        BtsTestKey m;
+        QVERIFY(l.merge(f, &m));
+        QVERIFY(m == k);
+        QVERIFY(l.version(k) > v0);
+        QCOMPARE(l.data(k).size(), 20);
+        QVERIFY(l.gaps(k).isEmpty());
+        QCOMPARE(l.mergedFiles(k), QStringList{f.path});
+        f.testId = 221;
+        QVERIFY(!l.merge(f));
+    }
+
+    void pcapFiles() {
+        // the simulated cycler's capture, read back through the pcapng reader into the listener
+        BtsSimOptions o;
+        o.channels = 4;
+        o.cycles = 4;
+        o.start = 1.8e9;
+        const QByteArray cap = simulatedBtsCapture(o);
+        PcapReader rd;
+        QString err;
+        QVERIFY2(rd.openData(cap, &err), qPrintable(err));
+        BtsListener l;
+        CapturedPacket p;
+        int n = 0;
+        double t0 = 0;
+        while (rd.next(&p)) {
+            if (n++ == 0) t0 = p.time;
+            l.add(p);
+        }
+        QVERIFY(rd.error().isEmpty());
+        QCOMPARE(t0, 1.8e9);
+        const BtsStats s = l.stats();
+        QCOMPARE(s.badFrames, 0);
+        QCOMPARE(s.holes, 0);
+        QVERIFY(s.unknown.isEmpty());
+        const QVector<BtsChannelInfo> ch = l.channels();
+        QCOMPARE(ch.size(), 4);
+        QCOMPARE(ch[0].status.state, int(BtsUserStop));   // channel 1 stopped
+        QCOMPARE(ch[0].records, 0);
+        // channel 2 began 2.5 h before the capture: its first records are missing, the rest analyses as usual
+        const BtsTestKey k{ch[1].key, 202};
+        const CyclerData d = l.data(k);
+        QVERIFY(d.size() > 100);
+        const QVector<BtsGap> g = l.gaps(k);
+        QCOMPARE(g.size(), 1);
+        QVERIFY(g[0].beforeListening);
+        CyclingInput in;
+        in.data = d;
+        CyclingDetail det;
+        cycling(in, &det);
+        QVERIFY(det.rows.size() >= 3);
+        // channel 3: charge and discharge records with the right signs
+        const CyclerData d3 = l.data(BtsTestKey{ch[2].key, 203});
+        bool chg = false, dis = false;
+        for (int k2 = 0; k2 < d3.size(); ++k2) {
+            if (d3.kind[k2] == CycStep::CcDischarge) dis |= d3.i[k2] < 0 && d3.qDischarge[k2] >= 0;
+            if (d3.kind[k2] == CycStep::CccvCharge) chg |= d3.i[k2] > 0;
+        }
+        QVERIFY(chg && dis);
+
+        // pcapng written and read back from a file; classic pcap read
+        QTemporaryDir dir;
+        PcapngWriter w;
+        QVERIFY(w.open(dir.filePath(QStringLiteral("a.pcapng")), LinkEthernet, &err));
+        CapturedPacket q;
+        q.time = 1797518368.25;
+        q.data = makeTcpFrame(0xC0A80125, 50002, 0xC0A801FA, 8001, 7, 9, TcpAck | TcpPsh,
+                              makeBtsFrame(0x25, 0xfe, BtsHeartbeat, QByteArray::fromHex("000101010100")));
+        QVERIFY(w.write(q));
+        w.close();
+        PcapReader r2;
+        QVERIFY(r2.open(dir.filePath(QStringLiteral("a.pcapng")), &err));
+        CapturedPacket q2;
+        QVERIFY(r2.next(&q2));
+        QCOMPARE(q2.data, q.data);
+        QVERIFY(qAbs(q2.time - q.time) < 1e-6);
+        QVERIFY(!r2.next(&q2));
+        TcpSegment seg;
+        QVERIFY(parseTcp(q2, &seg));
+        QCOMPARE(seg.srcPort, quint16(50002));
+        QCOMPARE(seg.seq, 7u);
+        QCOMPARE(ipText(seg.dstIp), QStringLiteral("192.168.1.250"));
+
+        QByteArray classic(24, '\0');
+        put<quint32>(classic, 0, 0xa1b2c3d4);
+        put<quint16>(classic, 4, 2);
+        put<quint16>(classic, 6, 4);
+        put<quint32>(classic, 16, 65535);
+        put<quint32>(classic, 20, 1);
+        QByteArray rh(16, '\0');
+        put<quint32>(rh, 0, 1797518368);
+        put<quint32>(rh, 4, 250000);
+        put<quint32>(rh, 8, quint32(q.data.size()));
+        put<quint32>(rh, 12, quint32(q.data.size()));
+        classic += rh + q.data;
+        PcapReader r3;
+        QVERIFY(r3.openData(classic, &err));
+        QVERIFY(r3.next(&q2));
+        QCOMPARE(q2.data, q.data);
+        QCOMPARE(q2.time, 1797518368.25);
+        QVERIFY(!r3.openData(QByteArray("hello world, not a capture"), &err));
+    }
+
+    void captureRing() {
+        QTemporaryDir dir;
+        CaptureRing ring(dir.path(), 4000, 3);
+        CapturedPacket p;
+        p.data = QByteArray(900, 'z');
+        QString err;
+        for (int k = 0; k < 40; ++k) {
+            p.time = 1.8e9 + k;
+            QVERIFY(ring.write(p, &err));
+        }
+        ring.close();
+        const QStringList files = QDir(dir.path()).entryList({QStringLiteral("bts-*.pcapng")}, QDir::Files);
+        QVERIFY(files.size() <= 3);
+        QVERIFY(!files.isEmpty());
+        PcapReader r;
+        QVERIFY(r.open(ring.currentFile(), &err));
+        CapturedPacket q;
+        int n = 0;
+        while (r.next(&q)) ++n;
+        QVERIFY(n >= 1);
+    }
+
+    void nothingSends() {
+        // the live capture never looks up a function that sends
+        QFile f(QStringLiteral(TEST_DATA "/../../src/core/pcaplive.cpp"));
+        QVERIFY(f.open(QIODevice::ReadOnly));
+        const QByteArray src = f.readAll();
+        QVERIFY(!src.contains("\"pcap_sendpacket\""));
+        QVERIFY(!src.contains("\"pcap_inject\""));
+        QVERIFY(!src.contains("sendqueue"));
+        QVERIFY(src.contains("\"pcap_open_live\""));
+    }
+
+    // live capture on the loopback interface, with a real TCP connection carrying the simulated cycler's frames.
+    // Needs the capture permission: run in a user and network namespace, e.g.
+    //   BTS_LIVE_LO=1 unshare -rn sh -c 'ip link set lo up; ./test_btslive liveLoopback'
+    void liveLoopback() {
+#ifdef __linux__
+        if (!qEnvironmentVariableIsSet("BTS_LIVE_LO")) QSKIP("BTS_LIVE_LO not set");
+        QString err;
+        QVERIFY2(LiveCapture::available(&err), qPrintable(err));
+        bool haveLo = false;
+        for (const CaptureInterface &c : LiveCapture::interfaces(&err)) haveLo |= c.name == QLatin1String("lo");
+        QVERIFY(haveLo);
+        LiveCapture cap;
+        QVERIFY2(cap.open(QStringLiteral("lo"), 8001, &err), qPrintable(err));
+        // what the unit sends: the payloads of the simulated capture's unit-to-PC segments
+        BtsSimOptions o;
+        o.channels = 3;
+        o.cycles = 2;
+        o.start = 1.8e9;
+        PcapReader rd;
+        QVERIFY(rd.openData(simulatedBtsCapture(o), &err));
+        QByteArray unitBytes;
+        int sent = 0;
+        CapturedPacket p;
+        while (rd.next(&p)) {
+            TcpSegment s;
+            if (parseTcp(p, &s) && s.dstPort == 8001) unitBytes += s.payload;
+        }
+        BtsListener ref;
+        feed(ref, unitBytes, 1400);
+        const qint64 want = ref.stats().records;
+        std::thread peer([&] {
+            const int srv = socket(AF_INET, SOCK_STREAM, 0);
+            int one = 1;
+            setsockopt(srv, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+            sockaddr_in a{};
+            a.sin_family = AF_INET;
+            a.sin_port = htons(8001);
+            a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+            ::bind(srv, reinterpret_cast<sockaddr *>(&a), sizeof a);
+            ::listen(srv, 1);
+            const int cli = socket(AF_INET, SOCK_STREAM, 0);
+            ::connect(cli, reinterpret_cast<sockaddr *>(&a), sizeof a);
+            const int acc = accept(srv, nullptr, nullptr);
+            for (int off = 0; off < unitBytes.size(); off += 1000) {   // the unit pushes, the PC reads
+                const int n = int(std::min<qsizetype>(1000, unitBytes.size() - off));
+                sent += int(::send(cli, unitBytes.constData() + off, size_t(n), 0));
+                char buf[4096];
+                (void)recv(acc, buf, sizeof buf, MSG_DONTWAIT);
+                std::this_thread::sleep_for(std::chrono::microseconds(200));
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(300));
+            ::close(cli);
+            ::close(acc);
+            ::close(srv);
+        });
+        BtsListener l;
+        QElapsedTimer t;
+        t.start();
+        while (t.elapsed() < 8000 && l.stats().records < want) {
+            CapturedPacket q;
+            const int r = cap.next(&q);
+            QVERIFY2(r >= 0, qPrintable(cap.error()));
+            if (r == 1) l.add(q);
+        }
+        peer.join();
+        qInfo() << "records" << l.stats().records << "of" << want << "bytes sent" << sent << "dropped" << cap.dropped();
+        QCOMPARE(l.stats().records, want);
+        QCOMPARE(l.stats().badFrames, 0);
+        QCOMPARE(l.channels().size(), 3);
+#else
+        QSKIP("Linux only");
+#endif
+    }
+
+    // the real captures (private): BTS_CAPTURE=a.pcapng[,b.pcapng]
+    void realCapture() {
+        const QString env = qEnvironmentVariable("BTS_CAPTURE");
+        if (env.isEmpty()) QSKIP("BTS_CAPTURE not set");
+        for (const QString &path : env.split(QLatin1Char(','))) {
+            PcapReader r;
+            QString err;
+            QVERIFY2(r.open(path, &err), qPrintable(err));
+            BtsListener l;
+            CapturedPacket p;
+            while (r.next(&p)) l.add(p);
+            const BtsStats s = l.stats();
+            qInfo().noquote() << path << "packets" << s.packets << "frames" << s.frames << "records" << s.records
+                              << "duplicates" << s.duplicates << "bad" << s.badFrames << "holes" << s.holes << "lost" << s.lostBytes;
+            for (const BtsUnknown &u : s.unknown)
+                qInfo().noquote() << QStringLiteral("  unknown %1 type %2 len %3 fromPc %4 count %5")
+                                         .arg(u.version, 2, 16).arg(u.type, 4, 16).arg(u.length).arg(u.fromPc).arg(u.count);
+            QCOMPARE(s.badFrames, 0);
+            for (const BtsChannelInfo &c : l.channels()) {
+                const BtsTestKey k{c.key, c.testId};
+                const CyclerData d = l.data(k);
+                QString line = QStringLiteral("  %1 test %2 %3 cycle %4 step %5 (%6) %7 V %8 mA records %9")
+                                   .arg(btsChannelName(c.key)).arg(c.testId).arg(btsStateName(c.status.state))
+                                   .arg(c.status.cycle).arg(c.status.step).arg(stepName(newareStep(c.status.stepCode)))
+                                   .arg(c.status.v, 0, 'f', 4).arg(c.status.i * 1e3, 0, 'f', 4).arg(c.records);
+                if (!d.isEmpty()) {
+                    const int n = d.size() - 1;
+                    line += QStringLiteral(" | first seq %1 %2 V %3 mA %4 mAh | last seq %5 %6 V t %7 s started %8 | gaps %9")
+                                .arg(d.seq[0]).arg(d.v[0], 0, 'f', 4).arg(d.i[0] * 1e3, 0, 'f', 4)
+                                .arg((d.qCharge[0] + d.qDischarge[0]) * 1e3, 0, 'f', 5).arg(d.seq[n]).arg(d.v[n], 0, 'f', 4)
+                                .arg(d.t[n], 0, 'f', 1).arg(d.started.toString(Qt::ISODate)).arg(l.gaps(k).size());
+                    // the status agrees with the latest record
+                    QVERIFY(c.status.testId == 0 || c.status.testId == c.testId);
+                    if (c.status.state == BtsRunning) QVERIFY(qAbs(c.status.v - d.v[n]) < 0.5);
+                }
+                qInfo().noquote() << line;
+            }
+        }
+    }
+};
+
+QTEST_GUILESS_MAIN(TestBtsLive)
+#include "test_btslive.moc"

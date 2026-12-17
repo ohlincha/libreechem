@@ -1,0 +1,144 @@
+# Neware cycler ↔ BTS: network messages (as heard)
+
+Our own description of the TCP traffic between a Neware cycler unit and the BTS software on its PC, worked out from
+passive captures of the lab's two setups (December 2026; BTS 8.0, two firmware generations). It is what LibreCycler's
+Listen mode decodes (`src/core/btslive.*`). No vendor code or files were used. Fields marked "?" are not understood.
+
+## Connection
+
+- The **cycler unit is the TCP client**: unit (e.g. 192.168.1.24, 192.168.1.37) → BTS PC (192.168.1.250), **port
+  8001**. The unit's address is set on the unit together with the "server" (PC) address.
+- The unit pushes everything; in hours of capture the PC only acknowledged. Start, stop and continue of a test have
+  not been seen yet (LibreCycler records all traffic while listening, so they will be).
+- Listening is passive (a packet capture on the PC); nothing in this document requires sending anything.
+
+## Frame
+
+```
+FF FF FF FF FF FF FF FF | ver | addr | len u16 LE | type (1 or 2 bytes) | payload | sum8 | 5A
+```
+
+- `len`: the whole frame, from the first FF to the 5A.
+- `sum8`: the low byte of the sum of all bytes from `ver` to the last payload byte.
+- `ver`: 0x25 (unit 240037, 8 channels) and 0x18 (unit 250024, 24 channels); the layout of records and status
+  differs between the two (A and B below).
+- `addr`: the sub-unit (1–3) in status frames, 0xFE in other frames from the unit, 0 from the PC.
+- The shortest frame (15 bytes) has a one-byte type (0x30) and no payload; the others a two-byte type (written here
+  big end first, e.g. 7F15 = bytes 7F 15).
+
+## Message types
+
+| Type | From | Length | Meaning |
+|---|---|---|---|
+| 7F39 | unit | 822 | status of a sub-unit's channels, layout A (every 2–4 s) |
+| 7F4C | unit | 830 | status, layout B (one frame per sub-unit) |
+| 7F15 | unit | 116, 210 | data records, layout A |
+| 7F4B | unit | 151 | data records, layout B |
+| 7F41 | unit | 22 | every 5 s, payload 00 01 01 01 01 00 |
+| 7F27 | unit | 41 | every 60 s, a counter |
+| 30 | unit | 15 | every 17 s, no payload |
+| FF00 | PC | 22 | acknowledgement of a record frame: `<type low byte> 80 <id u32>` |
+
+A record frame the PC has not acknowledged is held by the unit and sent again (the resume mechanism after the PC was
+away); duplicates are recognised by the record number.
+
+## Record frames (7F15, 7F4B)
+
+Payload: `00 | n | id u32 | n × record`. `id` grows by 94 per record in layout A (a byte position in the unit's
+store). In layout B each record is preceded by 16 bytes (?).
+
+### Record, layout A (94 bytes, little-endian; the same layout as the records of .ndc version 2 files)
+
+| Offset | Type | Field |
+|---|---|---|
+| 0 | u8 | 0x55 |
+| 1 | u8 | sub-unit |
+| 2 | u16 | channel |
+| 4 | u32 | test ID |
+| 8 | u32 | record number in the test (from 1) |
+| 12 | u32 | cycle (from 0) |
+| 16 | u8 | step number in the schedule |
+| 17 | u8 | step type (Neware's codes: 1 CC charge, 2 CC discharge, 3 CV charge, 4 rest, 7 CCCV charge, 20 CCCV discharge, …) |
+| 18 | 5 bytes | ? (constant per channel) |
+| 23 | u64 | step time, ms |
+| 31 | s32 | voltage, 0.1 mV |
+| 35 | s32 | current, in units of the range at 82 (−1: 10 nA); negative in discharge |
+| 43 | s64 | charge capacity in the step, current unit × s |
+| 51 | s64 | discharge capacity in the step |
+| 59 | s64 | charge energy, (current unit × V) × s |
+| 67 | s64 | discharge energy |
+| 75 | u16, 5 × u8 | the unit's clock: year, month, day, hour, minute, second (local time) |
+| 82 | s32 | current range (−1 seen: 10 nA per unit) |
+| 86 | u64 | test time, ms |
+
+Checked against the BTS screen for one channel (0.4943 V, 0.1300 mA, CCCV charge step 4, cycle 19, 0.00032 Ah,
+0.00009 Wh) and against the status frames of all channels of the 8-channel unit. Discharge (negative current, the
+second capacity) and the step types were checked on .ndc v5 records of the same unit, which share the layout from
+offset 8.
+
+### Record, layout B (113 bytes after the 16-byte prefix)
+
+| Offset | Type | Field |
+|---|---|---|
+| 0 | u8 | 0x55 |
+| 1 | u8 | sub-unit |
+| 2 | u16 | channel |
+| 4 | u32 | test ID |
+| 8 | u32 | record number |
+| 12 | u32 | cycle (from 0) |
+| 16 | u16 | step number |
+| 18 | u8 | step type |
+| 19 | 5 bytes | ? |
+| 24 | u64 | step time, ms |
+| 32 | f32 | voltage, 0.1 mV |
+| 36 | f32 | current, mA |
+| 40 | 4 bytes | ? (0) |
+| 44 | f64 | charge capacity, mA·s |
+| 52 | f64 | discharge capacity, mA·s |
+| 60 | f64 | charge energy, mW·s |
+| 68 | f64 | discharge energy, mW·s |
+| 76 | u16, 5 × u8 | clock |
+| 83 | f32 | ? (1.0) |
+| 87 | u64 | test time, ms |
+
+From two records only (one charge, one discharge); capacity / current × step time agreed for both.
+
+## Status frames (7F39, 7F4C)
+
+Payload: `00 | 01 | 00 00 00 | n` and `n` blocks, one per channel (`n` = 8). The frame's `addr` is the sub-unit.
+
+### Status block, layout A (100 bytes)
+
+| Offset | Type | Field |
+|---|---|---|
+| 0 | u8 | 0x55 |
+| 1 | u8 | channel |
+| 3 | u32 | cycle (from 0) |
+| 7 | u8 | step number |
+| 8 | u8 | step type |
+| 9 | u8 | work state: 16 running, 32 stopped by the user (BTS logs also show 255, protection) |
+| 13 | u64 | step time, ms |
+| 21 | s32 | voltage, 0.1 mV |
+| 25 | s32 | current (range at 65) |
+| 31 | u8 | step number again |
+| 33, 41, 49, 57 | s64 | charge / discharge capacity, charge / discharge energy (as in the records) |
+| 65 | s32 | current range |
+| 73 | u64 | test time, ms |
+| 89 | u32 | test ID |
+
+### Status block, layout B (101 bytes)
+
+As A with the step number widened to u16 at 7: step type 9, state 10, step time 14, voltage f32 22 (0.1 mV),
+current f32 26 (mA), capacities and energies f64 at 34, 42, 50, 58 (mA·s, mW·s), test time u64 70 (?), test ID u32 90.
+
+## Naming
+
+LibreCycler names a channel `<unit address, last number>-<sub-unit>-<channel>`, e.g. 37-1-8, and labels the test
+"Unit 37 · channel 1-8" as the .ndax files do (DevID equals the last number of the unit's address in both setups).
+Cycle numbers are shown from 1 (the field + 1), as LibreCycler counts cycles in the test's .ndax file.
+
+## Open
+
+- Start, stop, continue and schedule download (needed for Drive mode): not yet captured.
+- Meaning of 7F27, 7F41, the one-byte 30 frame; the 16-byte prefix of layout B records; offset 18 of layout A.
+- Status states other than 16 and 32 (finished, paused, protection) to be seen in recordings.

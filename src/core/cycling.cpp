@@ -885,6 +885,7 @@ CyclerData joinRuns(QVector<CyclerData> parts) {
         o.assumptions << QStringLiteral("Joined: %1 continues from cycle %2.").arg(x.path.section(QLatin1Char('/'), -1)).arg(cOff + (x.cycle.isEmpty() ? 1 : x.cycle.first()));
     }
     if (o.temp.size() != o.size()) o.temp.clear();
+    if (parts.size() > 1) o.seq.clear();   // record numbers of different runs do not continue
     return o;
 }
 

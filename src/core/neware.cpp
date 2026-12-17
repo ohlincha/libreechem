@@ -671,6 +671,7 @@ bool readNdax(const QString &path, CyclerData *out, QVector<Rec> *recsOut, QStri
     out->remarks = attr(ti, "Remark");
     if (out->remarks.isEmpty()) out->remarks = info.headRemark;
     const QString dev = attr(ti, "DevID"), unit = attr(ti, "UnitID"), chl = attr(ti, "ChlID");
+    out->testId = attr(ti, "TestID").toLongLong();
     if (!dev.isEmpty() && !chl.isEmpty())
         out->channel = unit.isEmpty() || unit == QLatin1String("0")
                            ? QStringLiteral("Unit %1 · channel %2").arg(dev, chl)
@@ -868,6 +869,7 @@ void fill(QVector<Rec> &r, bool timeIsStep, CyclerData *out) {
     const QVector<int> cyc = cycleNumbers(r);
     const int n = r.size();
     out->cycle = cyc;
+    out->seq.resize(n);
     out->step.resize(n);
     out->stepCount.resize(n);
     out->kind.resize(n);
@@ -888,6 +890,7 @@ void fill(QVector<Rec> &r, bool timeIsStep, CyclerData *out) {
     for (int k = 0; k < n; ++k) {
         const Rec &x = r[k];
         const bool newStep = k > 0 && x.stepCount != r[k - 1].stepCount;
+        out->seq[k] = x.index;
         out->step[k] = x.stepIndex;
         out->stepCount[k] = x.stepCount;
         out->kind[k] = stepOf(x.status);
@@ -919,6 +922,31 @@ void fill(QVector<Rec> &r, bool timeIsStep, CyclerData *out) {
 }
 
 }  // namespace
+
+CycStep newareStep(int code) { return stepOf(code); }
+bool newareKnownStep(int code) { return knownStatus(code); }
+int newareCode(CycStep kind) {
+    switch (kind) {
+    case CycStep::CcCharge: return CC_Chg;
+    case CycStep::CcDischarge: return CC_DChg;
+    case CycStep::CvCharge: return CV_Chg;
+    case CycStep::Rest: return Rest;
+    case CycStep::CccvCharge: return CCCV_Chg;
+    case CycStep::CpDischarge: return CP_DChg;
+    case CycStep::CpCharge: return CP_Chg;
+    case CycStep::CrDischarge: return CR_DChg;
+    case CycStep::Pause: return PauseSt;
+    case CycStep::Pulse: return PulseSt;
+    case CycStep::CvDischarge: return CV_DChg;
+    case CycStep::CccvDischarge: return CCCV_DChg;
+    case CycStep::Ocv: return OCV;
+    default: return 0;
+    }
+}
+double newareRangeMa(qint32 range) {
+    const auto m = rangeMultiplier(range);
+    return m ? *m : kNaN;
+}
 
 bool readNeware(const QString &path, CyclerData *out, QString *error) {
     *out = CyclerData();

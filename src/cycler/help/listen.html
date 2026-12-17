@@ -1,0 +1,49 @@
+<html><body>
+<h2>Listening to the cycler</h2>
+<p>In <b>Listen</b> mode LibreCycler overhears the messages a Neware cycler unit sends to the BTS software over the
+network and shows the running tests live, while BTS keeps running them. LibreCycler sends nothing: no connection,
+no reply, no packet. Tests are never disturbed. (<b>Drive</b>, control of the cycler by LibreCycler, is not
+available in this version.)</p>
+
+<h3>Steps</h3>
+<ol>
+<li>Run LibreCycler on the BTS PC.</li>
+<li>Under Source (right) choose <b>Cycler on the network</b> and press <b>Start live session…</b>.</li>
+<li>Choose <b>Listen</b>. The interface on which the cycler's traffic (port 8001) is seen is chosen for you when it
+can be found within a few seconds; otherwise choose the network card the cycler is connected to.</li>
+<li>Press <b>Start listening</b>. The channel table above the plot fills within a few seconds: test, state, step,
+cycle, voltage and current of every channel, and the time of the last data record.</li>
+<li>Select a channel: its test is shown in the views on the left as it runs (the last cycle counts as unfinished).</li>
+<li><b>Stop</b> ends listening; the tests go on in BTS. <b>Clear</b> empties the view.</li>
+</ol>
+
+<h3>Records before listening and missed records</h3>
+<p>Only the records sent while LibreCycler listens are heard. The records made earlier (and any missed while the PC
+was off or LibreCycler closed) are listed in the findings by record number. Export the test from BTS as .ndax and
+open it with File ▸ Open while the session is shown: its records fill the gaps, matched by record number, and the
+test is analysed from its start.</p>
+<p>Cycle numbers are the cycler's own (counted from 1). They are the same as LibreCycler gives when it reads the test's
+.ndax file; BTS's data view may number the cycles of a schedule that begins with a discharge differently.</p>
+
+<h3>Recording</h3>
+<p>While listening, everything heard on the port is kept in the recording folder (Documents/LibreCycler/capture
+unless changed in the Live session dialog) as pcapng files of up to 100 MB; the last 50 files are kept. The files
+open in Wireshark, and in LibreCycler with File ▸ Replay a capture. Message types LibreCycler does not know are
+counted in unknown-messages.csv in the same folder.</p>
+
+<h3>Offline</h3>
+<p><b>File ▸ Replay a capture…</b> plays a recording (or a Wireshark capture of the cycler's traffic) as if
+listening, in real time or faster. <b>Simulated cycler (offline)</b> in the Live session dialog plays a simulated
+unit with eight channels.</p>
+
+<h3>Permission to capture</h3>
+<ul>
+<li><b>Windows:</b> Npcap must be installed (npcap.com; the Wireshark installer includes it). If Npcap was installed
+with "Restrict driver access to Administrators", run LibreCycler as administrator.</li>
+<li><b>Linux:</b> libpcap (package libpcap0.8) and the capture permission, given once after each install or update:
+<br><code>sudo setcap cap_net_raw,cap_net_admin=eip /usr/bin/LibreCycler</code></li>
+<li><b>macOS:</b> read access to /dev/bpf* (Wireshark's ChmodBPF helper gives it), or run with sudo.</li>
+</ul>
+<p>The network card is opened without promiscuous mode, so its settings are not changed and the cycler's connection
+is not interrupted.</p>
+</body></html>
