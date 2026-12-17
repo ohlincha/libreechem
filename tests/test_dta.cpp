@@ -5,6 +5,7 @@
 
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QTemporaryDir>
 #include <QTest>
 
@@ -281,6 +282,29 @@ private slots:
         }
         QCOMPARE(QDir(out.path()).entryList(QDir::Files, QDir::Name), (QStringList{"EIS.xlsx", "day2_EIS.xlsx"}));
         for (const Target &t : plan(files)) QCOMPARE(t.base, QStringLiteral("EIS"));   // beside each file: same name
+    }
+    void renamedGamryFiles() {
+        // Gamry files renamed by users ("NAME.DTA 0.5 mV") are found by their content in a folder and keep their whole
+        // name in the results; other files there are left alone
+        QTemporaryDir dir;
+        QVERIFY(QFile::copy(data("cv_data.dta"), dir.filePath("cv.DTA 0.5 mV")));
+        QFile t(dir.filePath("notes.txt"));
+        QVERIFY(t.open(QIODevice::WriteOnly));
+        t.write("EXPLAIN is a word\nnothing else\n");
+        t.close();
+        QFile c(dir.filePath("data.csv"));
+        QVERIFY(c.open(QIODevice::WriteOnly));
+        c.write("Time (s),E (V),I (mA)\n0,0.1,0.2\n");
+        c.close();
+        QVERIFY(isDta(dir.filePath("cv.DTA 0.5 mV")));
+        QVERIFY(!isDta(dir.filePath("notes.txt")));
+        QVERIFY(!isDta(dir.filePath("data.csv")));
+        QCOMPARE(expand({dir.path()}), QStringList{dir.filePath("cv.DTA 0.5 mV")});
+        const auto p = plan({dir.filePath("cv.DTA 0.5 mV")});
+        QCOMPARE(p.value(dir.filePath("cv.DTA 0.5 mV")).base, QStringLiteral("cv.DTA 0.5 mV"));
+        const Result r = convertFile(dir.filePath("cv.DTA 0.5 mV"), dir.path());
+        QVERIFY2(r.error.isEmpty(), qPrintable(r.error));
+        QVERIFY(QFileInfo::exists(dir.filePath("cv.DTA 0.5 mV.xlsx")));
     }
     void sheetAndCellNames() {
         QSet<QString> used{"settings"};

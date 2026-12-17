@@ -8,9 +8,11 @@
 #include "core/measure.h"
 #include "core/methods.h"
 
+#include <QFile>
 #include <QTemporaryDir>
 #include <QTest>
 #include <cmath>
+#include <functional>
 #include <random>
 
 using namespace echem;
@@ -44,6 +46,67 @@ bool has(const Findings &f, Finding::Level l, const QString &part) {
     for (const Finding &x : f)
         if (x.level == l && x.text.contains(part)) return true;
     return false;
+}
+
+// a Gamry CV file as the lab's look: VINIT inside the window, CURVE1 VINIT -> low -> high, CURVE2.. full cycles
+// starting at the high limit (down, then up), the last CURVE the return from the high limit to VINIT (short of the
+// low limit). i(E, anodic, curve) in A; autoranging current ranges with Gamry's flags at each range switch.
+struct GamryCv {
+    double vInit = 0.1, lo = 0.0, hi = 1.0, step = 0.002, rate = 0.01;   // V, V/s
+    int cycles = 2;              // full cycles (CURVE2..)
+    bool autoRange = true;
+    double maxCurrentMa = 0.01;  // IRANGE: far below the currents (it only limits a fixed range)
+    std::function<double(double, bool, int)> i;
+    QString write(const QString &path) const {
+        QString o;
+        o += QStringLiteral("EXPLAIN\r\nTAG\tCV\r\nTITLE\tLABEL\tCyclic Voltammetry\tTest &Identifier\r\n");
+        o += QStringLiteral("VINIT\tPOTEN\t%1\tF\tInitial &E (V)\r\n").arg(vInit);
+        o += QStringLiteral("VLIMIT1\tPOTEN\t%1\tF\tScan Limit &1 (V)\r\n").arg(lo);
+        o += QStringLiteral("VLIMIT2\tPOTEN\t%1\tF\tScan Limit &2 (V)\r\n").arg(hi);
+        o += QStringLiteral("SCANRATE\tQUANT\t%1\t&Scan Rate (mV/s)\r\n").arg(rate * 1e3);
+        o += QStringLiteral("CYCLES\tIQUANT\t%1\tC&ycles (#)\r\n").arg(cycles);
+        o += QStringLiteral("IRANGE\tQUANT\t%1\t&Max Current (mA)\r\n").arg(maxCurrentMa);
+        o += QStringLiteral("IERANGEMODE\tTOGGLE\t%1\tI/E AutoRange\r\n").arg(autoRange ? 'T' : 'F');
+        o += QStringLiteral("IERANGE\tIQUANT\t%1\tI/E Range\r\n").arg(autoRange ? 5 : 7);
+        QVector<QVector<double>> legs;   // per CURVE: the turning potentials
+        legs << QVector<double>{vInit, lo, hi};
+        for (int c = 0; c < cycles; ++c) legs << QVector<double>{hi, lo, hi};
+        legs << QVector<double>{hi, vInit};
+        double t = 0;
+        int prevRange = -1;
+        for (int c = 0; c < legs.size(); ++c) {
+            o += QStringLiteral("CURVE%1\tTABLE\r\n\tPt\tT\tVf\tIm\tIERange\tOver\r\n\t#\ts\tV vs. Ref.\tA\t#\tbits\r\n").arg(c + 1);
+            int pt = 0;
+            for (int g = 0; g + 1 < legs[c].size(); ++g) {
+                const double a = legs[c][g], b = legs[c][g + 1];
+                const int n = int(std::round(std::abs(b - a) / step));
+                for (int k = (g == 0 ? 0 : 1); k <= n; ++k) {
+                    const double e = a + (b - a) * k / n;
+                    const double cur = i(e, b > a, c + 1);
+                    int range = std::max(4, int(std::ceil(std::log10(std::max(1e-15, std::abs(cur)) / 1.05))) + 12);
+                    if (!autoRange) range = 7;
+                    const bool sw = prevRange >= 0 && range != prevRange;
+                    prevRange = range;
+                    o += QStringLiteral("\t%1\t%2\t%3\t%4\t%5\t%6\r\n").arg(pt++).arg(t).arg(e, 0, 'g', 8).arg(cur, 0, 'g', 8).arg(range)
+                             .arg(sw ? QStringLiteral("....ih..i..") : QStringLiteral("..........."));
+                    t += step / rate;
+                }
+            }
+        }
+        QFile f(path);
+        if (!f.open(QIODevice::WriteOnly)) return {};
+        f.write(o.toLatin1());
+        return path;
+    }
+};
+
+// a peak shape: a diffusion peak at x = 0 (x in the sweep's direction) with its tail
+double peakShape(double x, double w = 0.03) { return x < 0 ? std::exp(-x * x / (w * w)) : 0.6 + 0.4 * std::exp(-x * x / (w * w)); }
+
+const Quantity *value(const Result &r, const QString &name) {
+    for (const Quantity &q : r.values)
+        if (q.name == name) return &q;
+    return nullptr;
 }
 }  // namespace
 
@@ -84,6 +147,20 @@ private slots:
         QVERIFY(r.meanError < 0.01);
         QVERIFY(r.params[1].error > 0);
         QVERIFY(!blocks(checkFit(c, r)));
+    }
+
+    // an exponent started at its bound (n = 1) must still find its value (the logistic's derivative vanishes there)
+    void fitExponentFromBound() {
+        const QVector<double> truth{5, 40, 1e-5, 0.9, 200, 1e-3, 0.8};
+        const EisData e = synth(QStringLiteral("R0-p(R1,Q1)-p(R2,Q2)"), truth, 1e5, 0.01, 0.001);
+        const Circuit c(QStringLiteral("R0-p(R1,Q1)-p(R2,Q2)"));
+        QVector<Parameter> start = c.parameters();
+        for (int k = 0; k < start.size(); ++k) start[k].value = truth[k];
+        start[6].value = 1.0;   // n2 at its upper bound
+        const FitResult r = fit(c, e.s, start);
+        QVERIFY2(r.ok, qPrintable(r.message));
+        QVERIFY2(std::abs(r.params[6].value - 0.8) < 0.02, qPrintable(QString::number(r.params[6].value)));
+        QVERIFY(r.unique);   // the two arcs swapping labels is not another solution
     }
 
     void shapes() {
@@ -586,6 +663,157 @@ private slots:
         QCOMPARE(rr.pts.size(), 300);
         QCOMPARE(rr.pts.last().cycle, 6);  // cycles run on across rates
         QVERIFY(rr.pts[100].t > rr.pts[99].t);
+    }
+    // ---- CV on Gamry-like files (the lab's layout): bugs found by the independent check of 2026-12-17
+    void cvRenamedGamryFile() {
+        // users rename Gamry files ("NAME.DTA 0.5 mV"): read by content, not taken for CSV
+        QTemporaryDir dir;
+        GamryCv g;
+        g.i = [](double e, bool up, int) { return up ? 5e-6 + 5e-5 * peakShape(e - 0.53) : -5e-6 - 5e-5 * peakShape(0.47 - e); };
+        const QString p = g.write(dir.filePath(QStringLiteral("NANiGCO2.DTA 0.5 mv 1.5 to 4V")));
+        QVERIFY(!p.isEmpty());
+        QCOMPARE(kindOf(p), Kind::Curve);
+        const Curve c = loadCurve(p);
+        QVERIFY(c.meta.gamry);
+        QVERIFY(c.autoRange);
+        QVERIFY(!(c.maxCurrent > 0));   // autoranging: "max current" limits nothing
+        QVERIFY(c.cycle.size() == c.v.size());
+    }
+    void cvAutorangeNoFalseLimit() {
+        // max current 0.01 mA, peaks of 55 µA: with autoranging no "current limit"; the range switches carry Gamry's
+        // overload flags, which are transients, not an overloaded peak
+        QTemporaryDir dir;
+        GamryCv g;
+        g.i = [](double e, bool up, int) { return up ? 5e-6 + 5e-5 * peakShape(e - 0.53) : -5e-6 - 5e-5 * peakShape(0.47 - e); };
+        Curve c = loadCurve(g.write(dir.filePath(QStringLiteral("auto.DTA"))));
+        QVERIFY(c.overloaded() > 0);
+        CvInput in;
+        in.curves = {c};
+        CvDetail d;
+        Result r = echem::cyclicVoltammetry(in, &d);
+        QVERIFY2(r.reportable(), qPrintable(r.findings.isEmpty() ? QString() : r.findings.first().text));
+        QVERIFY(!has(r.findings, Finding::Stop, QStringLiteral("current limit")));
+        QVERIFY(std::abs(d.curves[0].anodic.ep - 0.53) < 0.006);
+        QVERIFY(std::abs(d.curves[0].cathodic.ep - 0.47) < 0.006);
+        // a range switch right at the peak: its one flagged point is left out, the peak stands
+        int kp = -1;
+        for (int k = d.curves[0].sweeps.last().first; k <= d.curves[0].sweeps.last().last; ++k)
+            if (d.curves[0].sweeps.last().anodic && std::abs(c.v[k] - 0.53) < 0.0011) kp = k;
+        QVERIFY(kp > 0);
+        Curve sw = c;
+        sw.range[kp] = sw.range[kp - 1] + 1;
+        sw.over[kp] = QStringLiteral("....ih..i..");
+        sw.i[kp] = 1e-5;   // the clipped reading while switching
+        in.curves = {sw};
+        r = echem::cyclicVoltammetry(in, &d);
+        QVERIFY(r.reportable());
+        QVERIFY(!d.curves[0].anodic.overloaded);
+        QVERIFY(std::abs(d.curves[0].anodic.ep - 0.53) < 0.006);
+        // a flag on a steady range at the peak: overloaded, not reportable
+        Curve st = c;
+        st.over[kp] = QStringLiteral("....i......");
+        in.curves = {st};
+        r = echem::cyclicVoltammetry(in, &d);
+        QVERIFY(!r.reportable());
+        QVERIFY(has(r.findings, Finding::Stop, QStringLiteral("overloaded")));
+        // the same file on a fixed range with max current 0.01 mA: the peaks are beyond it
+        g.autoRange = false;
+        const Curve fx = loadCurve(g.write(dir.filePath(QStringLiteral("fixed.DTA"))));
+        QVERIFY(std::abs(fx.maxCurrent - 1e-5) < 1e-12);
+        in.curves = {fx};
+        r = echem::cyclicVoltammetry(in, &d);
+        QVERIFY(has(r.findings, Finding::Stop, QStringLiteral("current limit")));
+    }
+    void cvGamryCycles() {
+        // cycles as the file numbers them (CURVE2, CURVE3 full; CURVE1 from VINIT, CURVE4 the return to VINIT); the
+        // truncated return sweep (here with a much larger peak) is never used
+        QTemporaryDir dir;
+        GamryCv g;
+        g.i = [](double e, bool up, int curve) {
+            const double big = curve == 4 ? 2.0 : 1.0;
+            return up ? 5e-6 + 5e-5 * peakShape(e - 0.53) : -5e-6 - big * 5e-5 * peakShape(0.47 - e);
+        };
+        CvInput in;
+        in.curves = {loadCurve(g.write(dir.filePath(QStringLiteral("cycles.DTA"))))};
+        CvDetail d;
+        const Result r = echem::cyclicVoltammetry(in, &d);
+        QVERIFY(r.reportable());
+        QCOMPARE(d.curves[0].cycles, 2);
+        QCOMPARE(d.curves[0].cycle, 3);
+        QVERIFY(std::abs(d.curves[0].cathodic.iRaw + 5.5e-5) < 2e-6);   // not the 105 µA of CURVE4
+        QVERIFY(has(r.findings, Finding::Note, QStringLiteral("Cycle 3 used")));
+    }
+    void cvShoulderBaseline() {
+        // the cathodic sweep starts in a steep decaying anodic tail (battery CVs): the peak must be found, over a
+        // baseline below the curve, and no "No peak" note
+        QTemporaryDir dir;
+        GamryCv g;
+        g.i = [](double e, bool up, int) {
+            if (up) return 5e-6 + 4e-5 * peakShape(e - 0.65);
+            return 3e-4 * std::exp(-(1.0 - e) / 0.06) - 5e-6 - 4e-5 * peakShape(0.6 - e);
+        };
+        CvInput in;
+        in.curves = {loadCurve(g.write(dir.filePath(QStringLiteral("tail.DTA"))))};
+        CvDetail d;
+        const Result r = echem::cyclicVoltammetry(in, &d);
+        const CvPeak &pc = d.curves[0].cathodic;
+        QVERIFY(pc.found);
+        QVERIFY2(std::abs(pc.ep - 0.6) < 0.01, qPrintable(QString::number(pc.ep)));
+        QVERIFY(pc.ip > 0 && pc.ip < 6e-5);
+        QVERIFY(!has(r.findings, Finding::Note, QStringLiteral("No peak")));
+    }
+    void cvMultiCouple() {
+        // two couples, A at 0.30 V (small) and B at 0.70 V (large): paired by potential, each reported
+        QTemporaryDir dir;
+        GamryCv g;
+        auto make = [](double a1, double a2) {   // a1, a2: anodic heights of A and B; cathodic heights swapped if crossed
+            return [a1, a2](double e, bool up, int) {
+                if (up) return 3e-6 + a1 * peakShape(e - 0.33) + a2 * peakShape(e - 0.74);
+                return -3e-6 - (a1 == a2 ? a1 : 2e-5) * peakShape(0.27 - e) - (a1 > a2 ? 6e-5 : a2) * peakShape(0.66 - e);
+            };
+        };
+        g.i = make(2e-5, 6e-5);
+        CvInput in;
+        in.curves = {loadCurve(g.write(dir.filePath(QStringLiteral("two.DTA"))))};
+        CvDetail d;
+        Result r = echem::cyclicVoltammetry(in, &d);
+        QVERIFY(r.reportable());
+        const CvCurveDetail &cd = d.curves[0];
+        QCOMPARE(cd.couples.size(), 2);
+        QVERIFY(std::abs(cd.anodic.ep - 0.74) < 0.006);
+        QVERIFY(std::abs(cd.cathodic.ep - 0.66) < 0.006);
+        for (const CvCouple &k : cd.couples) QVERIFY(cd.peaksA[k.a].ep > cd.peaksC[k.c].ep);
+        const Quantity *s1 = value(r, QStringLiteral("Couple 1: peak separation")), *s2 = value(r, QStringLiteral("Couple 2: peak separation"));
+        QVERIFY(s1 && s2);
+        QVERIFY2(std::abs(s1->value - 80) < 6, qPrintable(QString::number(s1->value)));
+        QVERIFY2(std::abs(s2->value - 60) < 6, qPrintable(QString::number(s2->value)));
+        QVERIFY(has(r.findings, Finding::Note, QStringLiteral("Several peaks")));
+        // crossed: the largest anodic peak (A, 0.33 V) lies below the largest cathodic (B, 0.66 V): warned, never a
+        // negative separation, the couples still paired by potential
+        g.i = make(6e-5, 2e-5);
+        in.curves = {loadCurve(g.write(dir.filePath(QStringLiteral("crossed.DTA"))))};
+        r = echem::cyclicVoltammetry(in, &d);
+        QVERIFY(has(r.findings, Finding::Warning, QStringLiteral("lies below the largest cathodic")));
+        QVERIFY(!value(r, QStringLiteral("Peak separation")));
+        for (const Quantity &q : r.values)
+            if (q.name.contains(QStringLiteral("separation"))) QVERIFY2(q.value > 0, qPrintable(q.name));
+        QCOMPARE(d.curves[0].couples.size(), 2);
+    }
+    void cvWeakBump() {
+        // a bump of 1 % of the sweep's current range on a sloping background is not a peak
+        QTemporaryDir dir;
+        GamryCv g;
+        g.i = [](double e, bool up, int) {
+            const double bg = 1e-4 * (e - 0.5);
+            return up ? 2e-6 + bg + 1e-6 * std::exp(-std::pow((e - 0.5) / 0.02, 2)) : -2e-6 + bg;
+        };
+        CvInput in;
+        in.curves = {loadCurve(g.write(dir.filePath(QStringLiteral("bump.DTA"))))};
+        CvDetail d;
+        const Result r = echem::cyclicVoltammetry(in, &d);
+        QVERIFY(!d.curves[0].anodic.found);
+        QVERIFY(d.curves[0].peaksA.isEmpty());
+        QVERIFY(has(r.findings, Finding::Note, QStringLiteral("No peak")));
     }
     void simulatorBruceVincent() { bruceVincentRun(true); }
     void simulatorBruceVincentUnconditioned() { bruceVincentRun(false); }

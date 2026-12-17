@@ -91,6 +91,6 @@ QString decode(const QByteArray &data);
 Value number(const QString &s);             // a number where it is one (decimal comma too), else the text
 DtaFile parse(const QString &text, const QString &path = QString());
 DtaFile read(const QString &path);          // throws DtaError
-bool isDta(const QString &path);
+bool isDta(const QString &path);   // by suffix (.DTA) or content (EXPLAIN, TAG)
 
 }  // namespace echem

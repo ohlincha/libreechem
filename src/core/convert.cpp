@@ -14,11 +14,16 @@ static QString key(const QString &path) {   // file names compare as the system 
 #endif
 }
 
+// the name the results get: without .DTA; a renamed Gamry file ("NAME.DTA 0.5 mV") keeps its whole name
+static QString stemOf(const QFileInfo &fi) {
+    return fi.suffix().compare(QLatin1String("dta"), Qt::CaseInsensitive) == 0 ? fi.completeBaseName() : fi.fileName();
+}
+
 static void walk(const QString &dir, QStringList &out) {
     QDir d(dir);
     const QStringList files = d.entryList(QDir::Files, QDir::Name);   // (not hidden: no macOS "._" copies, no .git)
     for (const QString &f : files)
-        if (isDta(f) && !f.startsWith(QLatin1String("._"))) out << d.filePath(f);
+        if (!f.startsWith(QLatin1String("._")) && isDta(d.filePath(f))) out << d.filePath(f);
     const QStringList dirs = d.entryList(QDir::Dirs | QDir::NoDotAndDotDot | QDir::NoSymLinks, QDir::Name);
     for (const QString &s : dirs) walk(d.filePath(s), out);
 }
@@ -45,7 +50,7 @@ QHash<QString, Target> plan(const QStringList &files, const QString &outDir) {
     for (const QString &p : files) {
         const QFileInfo fi(p);
         const QString folder = outDir.isEmpty() ? fi.absolutePath() : outDir;
-        const QString stem = fi.completeBaseName();
+        const QString stem = stemOf(fi);
         QString base = stem;
         auto k = [&folder](const QString &b) { return key(QDir(folder).filePath(b)); };
         if (used.contains(k(base))) {
@@ -103,7 +108,7 @@ Result convertFile(const QString &path, const QString &folder, const QString &ba
 
 Result convertFile(const QString &path, const QString &outDir, const Options &o) {
     const QFileInfo fi(path);
-    return convertFile(path, outDir.isEmpty() ? fi.absolutePath() : outDir, fi.completeBaseName(), o);
+    return convertFile(path, outDir.isEmpty() ? fi.absolutePath() : outDir, stemOf(fi), o);
 }
 
 }  // namespace echem

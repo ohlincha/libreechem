@@ -18,7 +18,7 @@ struct Result {
 
 struct Target { QString folder, base; };
 
-// Files as given; folders: every .DTA file in them and their subfolders (sorted). Each file once.
+// Files as given; folders: every Gamry file in them (.DTA, or a renamed one found by its content) and their subfolders (sorted). Each file once.
 QStringList expand(const QStringList &paths);
 // Where each file's results go. Into one folder, files of the same name (from different folders) get their folder's
 // name in front (day1/EIS, day2/EIS -> EIS, day2_EIS), and a number if that is not enough.

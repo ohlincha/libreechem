@@ -15,8 +15,14 @@ struct CvPeak {
     double baseA = kNaN, baseB = kNaN;   // baseline: i = baseA + baseB·E
     double eBase0 = kNaN, eBase1 = kNaN; // the potentials the baseline was fitted over
     bool flatBaseline = false; // too little charging current before the peak: a level baseline
-    bool overloaded = false;   // an overload flag at the peak
+    double prominence = kNaN;  // A, how far the current falls on either side before rising past the peak again
+    bool overloaded = false;   // an overload flag at the peak (not a range switch's one-point transient)
     bool clipped = false;      // at the current limit
+};
+
+struct CvCouple {              // an anodic and a cathodic peak paired by potential (Epa >= Epc)
+    int a = -1, c = -1;        // indices into CvCurveDetail::peaksA / peaksC
+    bool ambiguous = false;    // another partner lay nearly as close
 };
 
 struct CvSweep {
@@ -27,9 +33,11 @@ struct CvSweep {
 struct CvCurveDetail {
     double rate = kNaN;             // V/s
     QVector<CvSweep> sweeps;        // of the cycle used
-    int cycle = 0;                  // the cycle used (1-based), 0: none complete
-    int cycles = 0;                 // complete cycles in the file
-    CvPeak anodic, cathodic;        // the main peaks of the cycle used
+    int cycle = 0;                  // the cycle used, numbered as in the file (Gamry's CURVEn), 0: none complete
+    int cycles = 0;                 // complete cycles (a full sweep each way) in the file
+    CvPeak anodic, cathodic;        // the main peaks of the cycle used: the largest current in each sweep
+    QVector<CvPeak> peaksA, peaksC; // every clear peak of the cycle used, by potential
+    QVector<CvCouple> couples;      // the peaks paired into redox couples, the main one first
     QVector<double> cycleIpa, cycleIpc;   // per complete cycle (NaN: no peak)
     bool excluded = false;          // one of several rates, overloaded at a peak: left out of every result
 };

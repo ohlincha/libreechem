@@ -48,88 +48,134 @@ double spanOf(const Curve &c, int a, int b) {
     return hi > lo ? hi - lo : 0;
 }
 
-// the main peak of one sweep: local maxima of the current (in the sweep's direction), each over a baseline fitted to
-// the flattest stretch before it (the charging current), kept when it is wide, clear of the noise and falls again
-CvPeak findPeak(const Curve &c, const CvSweep &sw) {
+// every clear peak of one sweep. The current is smoothed with a running median (overload flags left out); a peak is
+// a local maximum in the sweep's direction that stands out (prominence: the fall on either side before the current
+// rises past it again) by 3 % of the sweep's current range and five times the noise, and is wide. Its baseline is a
+// tangent from below: the edge of the lower convex hull of the current before the peak that is closest to level,
+// so it lies below the curve up to the peak (never through the peak's own shoulder).
+QVector<CvPeak> findPeaks(const Curve &c, const CvSweep &sw) {
     const int n = sw.last - sw.first + 1;
     if (n < 12) return {};
     const double s = sw.anodic ? 1 : -1;
-    const int w = std::max(0, n / 100);   // moving-average half width
+    const int w = std::max(0, n / 100);   // running-median half width
+    auto flagged = [&](int k) { return c.overloadedAt(sw.first + k); };
     QVector<double> y(n), ism(n), e(n);
     double noise = 0;
-    int nn = 0;
     QVector<double> win;
     for (int k = 0; k < n; ++k) {
         win.clear();
         for (int j = std::max(0, k - w); j <= std::min(n - 1, k + w); ++j)
-            if (std::isfinite(c.i[sw.first + j])) win << c.i[sw.first + j];
+            if (std::isfinite(c.i[sw.first + j]) && !flagged(j)) win << c.i[sw.first + j];
         if (!win.isEmpty()) std::nth_element(win.begin(), win.begin() + win.size() / 2, win.end());
         ism[k] = win.isEmpty() ? kNaN : win[win.size() / 2];
         y[k] = s * ism[k];
         e[k] = c.v[sw.first + k];
-        if (std::isfinite(c.i[sw.first + k]) && std::isfinite(ism[k])) noise += std::pow(c.i[sw.first + k] - ism[k], 2), ++nn;
     }
-    noise = nn ? std::sqrt(noise / nn) : 0;
-    double yMax = 0;
-    for (double v : ism)
-        if (std::isfinite(v)) yMax = std::max(yMax, std::abs(v));
-    const int s0 = std::max(2, int(n * 0.03)), e0 = n - 1 - std::max(1, int(n * 0.01));
-    const int half = std::max(3, n / 50), m = std::max(2, n / 40), L = std::max(8, n / 10);
-    // local slope of y against E (per volt, in the sweep's direction)
-    QVector<double> g(n, kNaN);
-    for (int k = s0 + m; k + m < n; ++k) {
-        const double de = e[k + m] - e[k - m];
-        if (std::abs(de) > 0) g[k] = (y[k + m] - y[k - m]) / std::abs(de);
+    const int s0 = std::max(2, int(n * 0.03)), e0 = n - 1 - std::max(1, int(n * 0.02));
+    // noise: the median absolute scatter of the raw current about the running median (robust to spikes and to the
+    // steps of a range switch), as a standard deviation
+    {
+        QVector<double> dev;
+        for (int k = s0; k <= e0; ++k)
+            if (std::isfinite(c.i[sw.first + k]) && std::isfinite(ism[k]) && !flagged(k)) dev << std::abs(c.i[sw.first + k] - ism[k]);
+        if (!dev.isEmpty()) {
+            double mean = 0;
+            for (double x : dev) mean += x;
+            mean /= dev.size();
+            std::nth_element(dev.begin(), dev.begin() + dev.size() / 2, dev.end());
+            noise = 1.4826 * dev[dev.size() / 2];
+            if (!(noise > 0)) noise = 1.2533 * mean;   // a coarsely stepped current: most points on the median itself
+        }
     }
-    CvPeak best;
+    const int half = std::max(2, w);   // a local maximum over the smoothing width; the prominence says whether it counts
+    double lo = INFINITY, hi = -INFINITY;
+    for (int k = s0; k <= e0; ++k)   // the switching transient at the start and the vertex left out
+        if (std::isfinite(y[k])) lo = std::min(lo, y[k]), hi = std::max(hi, y[k]);
+    if (!(hi > lo)) return {};
+    const double minProm = std::max(5 * noise, 0.03 * (hi - lo));
+    QVector<CvPeak> out;
     for (int k = s0 + 1; k < e0; ++k) {
         if (!std::isfinite(y[k])) continue;
         bool top = true;
         for (int j = std::max(s0, k - half); j <= std::min(e0, k + half) && top; ++j)
-            if (j != k && std::isfinite(y[j]) && y[j] > y[k]) top = false;
+            if (j != k && std::isfinite(y[j]) && (y[j] > y[k] || (j < k && y[j] == y[k]))) top = false;
         if (!top) continue;
-        // baseline: the flattest stretch before the peak's rise
-        int js = -1;
-        for (int j = s0 + m; j <= k - 2 * m; ++j)
-            if (std::isfinite(g[j]) && (js < 0 || std::abs(g[j]) < std::abs(g[js]))) js = j;
+        // prominence (over the whole sweep: a peak just before the vertex still falls into it)
+        double minL = y[k], minR = y[k];
+        for (int j = k - 1; j >= 0; --j) {
+            if (!std::isfinite(y[j])) continue;
+            if (y[j] > y[k]) break;
+            minL = std::min(minL, y[j]);
+        }
+        for (int j = k + 1; j < n; ++j) {
+            if (!std::isfinite(y[j])) continue;
+            if (y[j] > y[k]) break;
+            minR = std::min(minR, y[j]);
+        }
+        const double prom = y[k] - std::max(minL, minR);
+        if (!(prom >= minProm)) continue;
+        // baseline: lower convex hull of (s·E, y) over the start of the sweep up to the peak
+        QVector<int> idx;
+        for (int j = s0; j <= k; ++j)
+            if (std::isfinite(y[j]) && std::isfinite(e[j])) idx << j;
+        std::stable_sort(idx.begin(), idx.end(), [&](int a, int b) { return s * e[a] < s * e[b]; });
+        QVector<int> hull;
+        for (int j : idx) {
+            while (hull.size() >= 2) {
+                const int a = hull[hull.size() - 2], b = hull.last();
+                const double cr = (s * e[b] - s * e[a]) * (y[j] - y[a]) - (y[b] - y[a]) * (s * e[j] - s * e[a]);
+                if (cr <= 0) hull.removeLast();
+                else break;
+            }
+            hull << j;
+        }
         CvPeak p;
         p.anodic = sw.anodic;
-        QVector<double> be, bi;
-        if (js >= 0) {
-            const int a0 = std::max(s0, js - L / 2), a1 = std::min(k - m, js + L / 2);
-            for (int j = a0; j <= a1; ++j)
-                if (std::isfinite(ism[j])) be << e[j], bi << ism[j];
+        p.prominence = prom;
+        int ea = -1;   // the hull edge (hull[ea], hull[ea+1]) closest to level, left of the edge into the peak
+        for (int q = 0; q + 2 < hull.size(); ++q) {
+            const double dx = s * (e[hull[q + 1]] - e[hull[q]]);
+            if (!(dx > 0)) continue;
+            const double sl = std::abs((y[hull[q + 1]] - y[hull[q]]) / dx);
+            if (ea < 0 || sl < std::abs((y[hull[ea + 1]] - y[hull[ea]]) / (s * (e[hull[ea + 1]] - e[hull[ea]])))) ea = q;
         }
-        const Fit1 b = be.size() >= 5 ? line(be, bi) : Fit1{};
-        if (std::isfinite(b.slope)) {
-            p.baseA = b.intercept, p.baseB = b.slope;
-            p.eBase0 = std::min(be.first(), be.last()), p.eBase1 = std::max(be.first(), be.last());
-        } else {
+        if (ea >= 0) {
+            const int a = hull[ea], b = hull[ea + 1];
+            p.baseB = (ism[b] - ism[a]) / (e[b] - e[a]);
+            p.baseA = ism[a] - p.baseB * e[a];
+            p.eBase0 = std::min(e[a], e[b]), p.eBase1 = std::max(e[a], e[b]);
+        } else {   // the current rises from the start of the sweep into the peak: a level line under it, at zero
+                   // current when the sweep starts in the other direction's current (a decaying tail after the vertex)
             int kl = s0;
             for (int j = s0; j <= k; ++j)
-                if (y[j] < y[kl]) kl = j;
-            p.baseA = ism[kl], p.baseB = 0;
+                if (std::isfinite(y[j]) && y[j] < y[kl]) kl = j;
+            p.baseA = y[kl] > 0 ? ism[kl] : 0.0, p.baseB = 0;
             p.eBase0 = p.eBase1 = e[kl];
             p.flatBaseline = true;
         }
         auto base = [&](int j) { return s * (p.baseA + p.baseB * e[j]); };
-        const double ip = y[k] - base(k);
-        if (!(ip > 5 * noise) || !(ip > 0.01 * yMax)) continue;
-        // it falls again by a tenth of its height before the vertex
-        double after = y[k];
-        for (int j = k; j < n; ++j)
-            if (std::isfinite(y[j])) after = std::min(after, y[j] - base(j) + base(k));
-        if (y[k] - after < 0.1 * ip) continue;
-        // and is wide: half its height held over several points (not a spike)
+        const double ipk = y[k] - base(k);
+        if (!(ipk > 0)) continue;
+        // wide: half its height held over several points (not a spike)
         int wide = 1;
-        for (int j = k - 1; j >= 0 && std::isfinite(y[j]) && y[j] - base(j) > ip / 2; --j) ++wide;
-        for (int j = k + 1; j < n && std::isfinite(y[j]) && y[j] - base(j) > ip / 2; ++j) ++wide;
+        for (int j = k - 1; j >= 0 && std::isfinite(y[j]) && y[j] - base(j) > ipk / 2; --j) ++wide;
+        for (int j = k + 1; j < n && std::isfinite(y[j]) && y[j] - base(j) > ipk / 2; ++j) ++wide;
         if (wide < std::max(5, n / 200)) continue;
-        // the peak itself: a parabola through the raw currents around the smoothed maximum (smoothing flattens it)
+        // the peak itself: a parabola through the raw currents around the smoothed maximum (smoothing flattens it);
+        // flagged points (a range switch's transient) left out
         const int kk0 = sw.first + k, h = std::max(2, w + 1);
         QVector<double> pe, pi;
-        for (int j = std::max(sw.first, kk0 - h); j <= std::min(sw.last, kk0 + h); ++j)
+        int inWin = 0, flags = 0;
+        for (int j = std::max(sw.first, kk0 - h); j <= std::min(sw.last, kk0 + h); ++j) {
+            ++inWin;
+            if (c.overloadedAt(j)) {
+                ++flags;
+                if (!c.rangeSwitchAt(j)) p.overloaded = true;   // beyond the range it was on: not measured
+                continue;
+            }
             if (std::isfinite(c.i[j])) pe << c.v[j] - c.v[kk0], pi << c.i[j];
+        }
+        if (3 * flags > inWin) p.overloaded = true;   // switching back and forth at the top: no reading to trust
         double ePk = c.v[kk0], iPk = ism[k];
         if (pe.size() >= 5) {   // least squares i = a + b·x + c·x²
             double S[5] = {0, 0, 0, 0, 0}, T3[3] = {0, 0, 0};
@@ -163,27 +209,71 @@ CvPeak findPeak(const Curve &c, const CvSweep &sw) {
         p.ep = ePk;
         p.iRaw = iPk;
         p.ip = s * (iPk - (p.baseA + p.baseB * p.ep));
-        if (!(p.ip > 0)) continue;
+        if (!(p.ip > 0) || !(s * iPk > 0)) continue;   // a bump in the other direction's current is no peak of this sweep
         p.found = true;
-        // overloads anywhere in the points the peak and its baseline were read from
-        for (int j = std::max(sw.first, kk0 - h - w); j <= std::min(sw.last, kk0 + h + w); ++j)
-            if (c.overloadedAt(j)) p.overloaded = true;
-        if (js >= 0)
-            for (int j = std::max(s0, js - L / 2); j <= std::min(k - m, js + L / 2); ++j)
-                if (c.overloadedAt(sw.first + j)) p.overloaded = true;
-        // at the current limit: the peak's current within 2 % of the largest the instrument was set to measure
+        // at the current limit: on a fixed range, within 2 % of the largest current it was set to measure
         if (c.maxCurrent > 0 && std::abs(p.iRaw) >= 0.98 * c.maxCurrent) p.clipped = true;
+        // autoranging: the reading at its ceiling on the range in use (about 1.09 × the range's full scale) without
+        // the range moving up
+        if (c.autoRange && kk0 < c.range.size() && c.range[kk0] >= 0 && !c.rangeSwitchAt(kk0)
+            && std::abs(c.i[kk0]) >= 1.07 * gamryRangeFullScale(c.range[kk0]))
+            p.clipped = true;
         // or a flat top: the raw current pinned at its extreme for five points or more
         {
             int pinned = 0;
             const double ext = s * iPk;
             for (int j = std::max(sw.first, kk0 - 3 * h); j <= std::min(sw.last, kk0 + 3 * h); ++j)
-                if (std::isfinite(c.i[j]) && std::abs(s * c.i[j] - ext) <= 1e-9 * std::max(1e-12, std::abs(ext)) + 0.0005 * std::abs(ext)) ++pinned;
+                if (std::isfinite(c.i[j]) && !c.overloadedAt(j)
+                    && std::abs(s * c.i[j] - ext) <= 1e-9 * std::max(1e-12, std::abs(ext)) + 0.0005 * std::abs(ext))
+                    ++pinned;
             if (pinned >= 5 && pinned >= (6 * h + 1) / 2) p.clipped = true;
         }
-        if (!best.found || p.ip > best.ip) best = p;
+        out << p;
     }
-    return best;
+    return out;
+}
+
+// the main peak of a sweep: the largest current in the sweep's direction
+int mainPeak(const QVector<CvPeak> &ps) {
+    int b = -1;
+    for (int q = 0; q < ps.size(); ++q)
+        if (b < 0 || (ps[q].anodic ? ps[q].iRaw > ps[b].iRaw : ps[q].iRaw < ps[b].iRaw)) b = q;
+    return b;
+}
+
+// anodic and cathodic peaks into couples: the two main peaks together when the anodic lies above the cathodic; the
+// rest largest first, each with the nearest unpaired partner on the right side (Epa >= Epc)
+QVector<CvCouple> pairPeaks(const QVector<CvPeak> &pa, const QVector<CvPeak> &pc, int ma, int mc) {
+    QVector<CvCouple> out;
+    QVector<bool> usedA(pa.size(), false), usedC(pc.size(), false);
+    if (ma >= 0 && mc >= 0 && pa[ma].ep >= pc[mc].ep) {
+        out << CvCouple{ma, mc, false};
+        usedA[ma] = usedC[mc] = true;
+    }
+    struct P { bool an; int k; double ip; };
+    QVector<P> order;
+    for (int q = 0; q < pa.size(); ++q) order << P{true, q, pa[q].ip};
+    for (int q = 0; q < pc.size(); ++q) order << P{false, q, pc[q].ip};
+    std::stable_sort(order.begin(), order.end(), [](const P &a, const P &b) { return a.ip > b.ip; });
+    for (const P &x : order) {
+        if (x.an ? usedA[x.k] : usedC[x.k]) continue;
+        const double ex = x.an ? pa[x.k].ep : pc[x.k].ep;
+        int best = -1;
+        double d1 = INFINITY, d2 = INFINITY;
+        const QVector<CvPeak> &other = x.an ? pc : pa;
+        for (int q = 0; q < other.size(); ++q) {
+            if (x.an ? usedC[q] : usedA[q]) continue;
+            const double sep = x.an ? ex - other[q].ep : other[q].ep - ex;
+            if (!(sep >= 0)) continue;
+            if (sep < d1) d2 = d1, d1 = sep, best = q;
+            else d2 = std::min(d2, sep);
+        }
+        if (best < 0) continue;
+        const bool amb = std::isfinite(d2) && d2 < 1.5 * d1 + 0.02;
+        if (x.an) out << CvCouple{x.k, best, amb}, usedA[x.k] = usedC[best] = true;
+        else out << CvCouple{best, x.k, amb}, usedC[x.k] = usedA[best] = true;
+    }
+    return out;
 }
 
 // linear interpolation of i(E) over a sweep (sorted by E)
@@ -233,6 +323,7 @@ Curve cvPart(const Curve &c, int a, int b, double rate) {
     Curve p;
     p.meta = c.meta;
     p.maxCurrent = c.maxCurrent;
+    p.autoRange = c.autoRange;
     auto slice = [&](const auto &src, auto &dst) {
         if (src.size() == n) dst = src.mid(a, b - a + 1);
     };
@@ -397,43 +488,116 @@ Result cyclicVoltammetry(const CvInput &in, CvDetail *detail) {
             continue;
         }
         const QVector<CvSweep> all = splitSweeps(c, 0, n - 1);
-        const double span = spanOf(c, 0, n - 1);
-        auto full = [&](const CvSweep &s) { return std::abs(c.v[s.last] - c.v[s.first]) >= 0.8 * span; };
-        QVector<QPair<CvSweep, CvSweep>> cycles;
-        for (int j = 0; j + 1 < all.size();) {
-            if (full(all[j]) && full(all[j + 1])) {
-                cycles << qMakePair(all[j], all[j + 1]);
-                j += 2;
-            } else {
-                ++j;
+        double vlo = INFINITY, vhi = -INFINITY;
+        for (double v : c.v)
+            if (std::isfinite(v)) vlo = std::min(vlo, v), vhi = std::max(vhi, v);
+        const double span = vhi - vlo, tol = 0.03 * span;
+        // a full sweep runs from one end of the potential range to the other (the final return to the initial
+        // potential, short of the limit, is not one)
+        auto full = [&](const CvSweep &s) {
+            const double a = c.v[s.first], b = c.v[s.last];
+            return std::min(a, b) <= vlo + tol && std::max(a, b) >= vhi - tol;
+        };
+        struct Cyc { int number; CvSweep an, ca; };
+        QVector<Cyc> cycles;
+        // the file's own cycles (Gamry's CURVEn, joined with a Cycle column): those holding a full sweep each way,
+        // numbered as the file numbers them
+        if (c.cycle.size() == n) {
+            for (int a = 0; a < n;) {
+                int b = a;
+                while (b + 1 < n && c.cycle[b + 1] == c.cycle[a]) ++b;
+                const CvSweep *an = nullptr, *ca = nullptr;
+                const QVector<CvSweep> sw = splitSweeps(c, a, b);
+                for (const CvSweep &s : sw)
+                    if (full(s)) (s.anodic ? an : ca) = &s;
+                if (an && ca) cycles << Cyc{c.cycle[a], *an, *ca};
+                a = b + 1;
             }
         }
+        // otherwise consecutive pairs of full sweeps (numbered by the cycle column where there is one)
+        if (cycles.isEmpty())
+            for (int j = 0; j + 1 < all.size();) {
+                if (full(all[j]) && full(all[j + 1])) {
+                    const CvSweep &x = all[j], &y = all[j + 1];
+                    const int num = c.cycle.size() == n ? c.cycle[x.last] : int(cycles.size()) + 1;
+                    cycles << Cyc{num, x.anodic ? x : y, x.anodic ? y : x};
+                    j += 2;
+                } else {
+                    ++j;
+                }
+            }
         cd.cycles = int(cycles.size());
-        for (const auto &cy : cycles) {
-            const CvPeak a = findPeak(c, cy.first.anodic ? cy.first : cy.second);
-            const CvPeak b = findPeak(c, cy.first.anodic ? cy.second : cy.first);
-            cd.cycleIpa << (a.found ? a.ip : kNaN);
-            cd.cycleIpc << (b.found ? b.ip : kNaN);
+        for (const Cyc &cy : cycles) {
+            const QVector<CvPeak> pa = findPeaks(c, cy.an), pc = findPeaks(c, cy.ca);
+            const int ma = mainPeak(pa), mc = mainPeak(pc);
+            cd.cycleIpa << (ma >= 0 ? pa[ma].ip : kNaN);
+            cd.cycleIpc << (mc >= 0 ? pc[mc].ip : kNaN);
         }
+        CvSweep useA{-1, -1, true}, useC{-1, -1, false};
         if (!cycles.isEmpty()) {
-            cd.cycle = int(cycles.size());
-            cd.sweeps = {cycles.last().first, cycles.last().second};
+            cd.cycle = cycles.last().number;
+            useA = cycles.last().an, useC = cycles.last().ca;
+            cd.sweeps = useA.first < useC.first ? QVector<CvSweep>{useA, useC} : QVector<CvSweep>{useC, useA};
         } else {
             for (const CvSweep &s : all)
-                if (full(s)) cd.sweeps << s;
-            if (cd.sweeps.isEmpty()) {
+                if (full(s)) (s.anodic ? useA : useC) = s;
+            if (useA.first < 0 && useC.first < 0) {
                 r.findings << make(Finding::Stop, tag(c, QStringLiteral("No complete sweep: the potential turns back before "
                                                                        "covering its range.")));
                 d.curves << cd;
                 continue;
             }
+            for (const CvSweep &s : {useA, useC})
+                if (s.first >= 0) cd.sweeps << s;
+            std::sort(cd.sweeps.begin(), cd.sweeps.end(), [](const CvSweep &a, const CvSweep &b) { return a.first < b.first; });
             r.findings << make(Finding::Note, tag(c, QStringLiteral("No complete cycle: the peaks are read from single sweeps.")));
         }
-        for (const CvSweep &s : cd.sweeps) {
-            const CvPeak p = findPeak(c, s);
-            if (!p.found) continue;
-            CvPeak &slot = s.anodic ? cd.anodic : cd.cathodic;
-            if (!slot.found || p.ip > slot.ip) slot = p;
+        if (useA.first >= 0) cd.peaksA = findPeaks(c, useA);
+        if (useC.first >= 0) cd.peaksC = findPeaks(c, useC);
+        auto byE = [](const CvPeak &a, const CvPeak &b) { return a.ep < b.ep; };
+        std::sort(cd.peaksA.begin(), cd.peaksA.end(), byE);
+        std::sort(cd.peaksC.begin(), cd.peaksC.end(), byE);
+        const int ma = mainPeak(cd.peaksA), mc = mainPeak(cd.peaksC);
+        if (ma >= 0) cd.anodic = cd.peaksA[ma];
+        if (mc >= 0) cd.cathodic = cd.peaksC[mc];
+        cd.couples = pairPeaks(cd.peaksA, cd.peaksC, ma, mc);
+        {
+            auto list = [](const QVector<CvPeak> &ps) {
+                QStringList t;
+                for (const CvPeak &p : ps) t << QString::number(p.ep, 'f', 3);
+                return t.join(QStringLiteral(", "));
+            };
+            if (cd.peaksA.size() > 1 || cd.peaksC.size() > 1)
+                r.findings << make(Finding::Note,
+                                   tag(c, QStringLiteral("Several peaks: anodic at %1 V, cathodic at %2 V. The largest in each "
+                                                         "sweep is reported as the anodic and cathodic peak.")
+                                              .arg(cd.peaksA.isEmpty() ? QStringLiteral("—") : list(cd.peaksA),
+                                                   cd.peaksC.isEmpty() ? QStringLiteral("—") : list(cd.peaksC))));
+            if (ma >= 0 && mc >= 0 && cd.peaksA[ma].ep < cd.peaksC[mc].ep)
+                r.findings << make(Finding::Warning,
+                                   tag(c, QStringLiteral("The largest anodic peak (%1 V) lies below the largest cathodic peak (%2 V): "
+                                                         "they belong to different redox couples, so no peak separation is "
+                                                         "given for them.")
+                                              .arg(cd.peaksA[ma].ep, 0, 'f', 3).arg(cd.peaksC[mc].ep, 0, 'f', 3)),
+                                   QStringLiteral("Look at the plot: pick the couple that matters and read it from the couples "
+                                                  "listed, or narrow the potential range to one couple."));
+            bool amb = false;
+            for (const CvCouple &k : cd.couples) {
+                amb = amb || k.ambiguous;
+                const double sep = cd.peaksA[k.a].ep - cd.peaksC[k.c].ep;
+                if (sep > 0.5)
+                    r.findings << make(Finding::Warning,
+                                       tag(c, QStringLiteral("The peaks at %1 V (anodic) and %2 V (cathodic) are %3 mV apart: wide for "
+                                                             "one couple, they may be different processes.")
+                                                  .arg(cd.peaksA[k.a].ep, 0, 'f', 3).arg(cd.peaksC[k.c].ep, 0, 'f', 3)
+                                                  .arg(sep * 1e3, 0, 'f', 0)),
+                                       QStringLiteral("Check on the plot that they are one couple before reporting the separation."));
+            }
+            if (amb)
+                r.findings << make(Finding::Warning,
+                                   tag(c, QStringLiteral("The peaks pair into couples in more than one way: the couples are paired "
+                                                         "by nearest potential, which may not be the chemistry.")),
+                                   QStringLiteral("Check each couple on the plot before reporting its separation."));
         }
         // settled from cycle to cycle?
         if (cd.cycles >= 2) {
@@ -448,11 +612,12 @@ Result cyclicVoltammetry(const CvInput &in, CvDetail *detail) {
                                                          "electrode has not settled.").arg(std::round(ch * 100))),
                                    QStringLiteral("Run more cycles, until two in a row agree within a few per cent, and use the last."));
             else
-                r.findings << make(Finding::Note, tag(c, QStringLiteral("Cycle %1 of %2 used; the last two cycles agree within 5 %.")
+                r.findings << make(Finding::Note, tag(c, QStringLiteral("Cycle %1 used (numbered as in the file), the last of %2 "
+                                                                       "complete cycles; the last two agree within 5 %.")
                                                              .arg(cd.cycle).arg(cd.cycles)));
         } else if (cd.cycles == 1) {
-            r.findings << make(Finding::Note, tag(c, QStringLiteral("One complete cycle: whether the electrode has settled cannot be "
-                                                                   "checked.")),
+            r.findings << make(Finding::Note, tag(c, QStringLiteral("One complete cycle (cycle %1 as the file numbers it): whether "
+                                                                   "the electrode has settled cannot be checked.").arg(cd.cycle)),
                                QStringLiteral("The first cycle often differs (surface films, wetting); run three or more."));
         }
         // one of several rates overloaded at a peak: the whole rate is left out (both peaks, the capacitive share, the
@@ -468,6 +633,7 @@ Result cyclicVoltammetry(const CvInput &in, CvDetail *detail) {
                                QStringLiteral("For this rate, measure again with a higher current range (or a smaller electrode)."));
             cd.excluded = true;
             cd.anodic.found = cd.cathodic.found = false;
+            cd.peaksA.clear(), cd.peaksC.clear(), cd.couples.clear();
             d.curves << cd;
             continue;
         }
@@ -486,7 +652,8 @@ Result cyclicVoltammetry(const CvInput &in, CvDetail *detail) {
                                    QStringLiteral("Start the sweep further from the peak."));
         }
         if (!cd.anodic.found && !cd.cathodic.found)
-            r.findings << make(Finding::Note, tag(c, QStringLiteral("No peak: the current rises to the vertex or has no maximum.")));
+            r.findings << make(Finding::Note, tag(c, QStringLiteral("No peak: the current has no maximum that stands out from the "
+                                                                   "curve (by 3 % of its current range) before the vertex.")));
         d.curves << cd;
     }
 
@@ -725,13 +892,28 @@ Result cyclicVoltammetry(const CvInput &in, CvDetail *detail) {
     if (slow.cathodic.found)
         peaks << Quantity{QStringLiteral("Cathodic peak potential") + at, QStringLiteral("V"), slow.cathodic.ep, 0}
               << Quantity{QStringLiteral("Cathodic peak current") + at, QStringLiteral("mA"), slow.cathodic.ip * 1e3, 0};
-    if (slow.anodic.found && slow.cathodic.found) {
-        peaks << Quantity{QStringLiteral("Peak separation") + at, QStringLiteral("mV"), (slow.anodic.ep - slow.cathodic.ep) * 1e3, 0}
-              << Quantity{QStringLiteral("Midpoint potential E½") + at, QStringLiteral("V"), (slow.anodic.ep + slow.cathodic.ep) / 2, 0}
-              << Quantity{QStringLiteral("Peak current ratio ipa/ipc") + at, QString(), slow.anodic.ip / slow.cathodic.ip, 0};
-        if (area > 0)
-            peaks << Quantity{QStringLiteral("Anodic peak current density") + at, QStringLiteral("mA/cm²"), slow.anodic.ip * 1e3 / area, 0};
+    // couples (Epa >= Epc by construction: never a negative separation); one couple of the two main peaks keeps the
+    // plain names
+    QVector<CvCouple> good;
+    for (const CvCouple &k : slow.couples) {
+        const CvPeak &a = slow.peaksA[k.a], &b = slow.peaksC[k.c];
+        if (!(a.overloaded || a.clipped || b.overloaded || b.clipped)) good << k;
     }
+    const bool plain = good.size() == 1 && slow.anodic.found && slow.cathodic.found
+                       && slow.peaksA[good[0].a].ep == slow.anodic.ep && slow.peaksC[good[0].c].ep == slow.cathodic.ep;
+    for (int q = 0; q < good.size(); ++q) {
+        const CvPeak &a = slow.peaksA[good[q].a], &b = slow.peaksC[good[q].c];
+        const QString pre = plain ? QString() : QStringLiteral("Couple %1: ").arg(q + 1);
+        auto cap = [&](const QString &t) { return plain ? t : t.left(1).toLower() + t.mid(1); };
+        if (!plain)
+            peaks << Quantity{pre + QStringLiteral("anodic peak potential") + at, QStringLiteral("V"), a.ep, 0}
+                  << Quantity{pre + QStringLiteral("cathodic peak potential") + at, QStringLiteral("V"), b.ep, 0};
+        peaks << Quantity{pre + cap(QStringLiteral("Peak separation")) + at, QStringLiteral("mV"), (a.ep - b.ep) * 1e3, 0}
+              << Quantity{pre + cap(QStringLiteral("Midpoint potential E½")) + at, QStringLiteral("V"), (a.ep + b.ep) / 2, 0}
+              << Quantity{pre + cap(QStringLiteral("Peak current ratio ipa/ipc")) + at, QString(), a.ip / b.ip, 0};
+    }
+    if (slow.anodic.found && area > 0)
+        peaks << Quantity{QStringLiteral("Anodic peak current density") + at, QStringLiteral("mA/cm²"), slow.anodic.ip * 1e3 / area, 0};
     QVector<Quantity> shares;
     for (int j : order)
         if (std::isfinite(d.capShare[j]))
