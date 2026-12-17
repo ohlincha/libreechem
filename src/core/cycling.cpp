@@ -2,6 +2,7 @@
 
 #include <QMap>
 #include <algorithm>
+#include <functional>
 #include <cmath>
 
 namespace echem {
@@ -288,6 +289,265 @@ Result cycling(const CyclingInput &in, CyclingDetail *detail) {
         }
     }
 
+    // ---- fade models: retention against cycle number at the reference current (formation cycle left out), four
+    // shapes compared by AIC; the best gives cycles to 80 % with its uncertainty. The shape says something: √n is
+    // typical of surface-layer (SEI) growth, an accelerating power law (z > 1) of a "knee" coming
+    {
+        QVector<double> x, y;
+        for (int j = 0; j < complete.size(); ++j) {
+            const CycleRow &row = det.rows[complete[j]];
+            if (j == 0 && complete.size() > 6) continue;   // the formation cycle
+            if (std::isfinite(row.retention)) x << row.cycle, y << row.retention;
+        }
+        if (x.size() >= 8) {
+            const double n0 = x.first();
+            struct Def { const char *name, *formula; std::function<double(const QVector<double> &, double)> f; QVector<double> p0, lo, hi; };
+            const QVector<Def> defs = {
+                {"linear", "R = a − b·n", [n0](const QVector<double> &p, double n) { return p[0] - p[1] * (n - n0); }, {1, 0.001}, {}, {}},
+                {"square root", "R = a − b·√n", [n0](const QVector<double> &p, double n) { return p[0] - p[1] * std::sqrt(std::max(0.0, n - n0)); },
+                 {1, 0.01}, {}, {}},
+                {"power law", "R = a − b·nᶻ", [n0](const QVector<double> &p, double n) { return p[0] - p[1] * std::pow(std::max(0.0, n - n0), p[2]); },
+                 {1, 0.001, 1}, {-INFINITY, -INFINITY, 0.2}, {INFINITY, INFINITY, 3}},
+                {"exponential", "R = a·e^(−b·n)", [n0](const QVector<double> &p, double n) { return p[0] * std::exp(-p[1] * (n - n0)); }, {1, 0.001}, {}, {}}};
+            const double span = x.last() - x.first();
+            for (const Def &df : defs) {
+                FadeModel m;
+                m.name = QString::fromUtf8(df.name);
+                m.formula = QString::fromUtf8(df.formula);
+                m.n0 = n0;
+                m.fit = lsqFit(df.f, x, y, df.p0, df.lo, df.hi);
+                if (!m.fit.ok) continue;
+                // where it crosses 80 %: searched up to twice the cycles measured beyond the last (no further: the
+                // shape is not known beyond the data)
+                auto cross = [&](const QVector<double> &p) {
+                    if (df.f(p, x.last()) < 0.8) {
+                        for (double n = x.first(); n <= x.last(); n += 0.25)
+                            if (df.f(p, n) < 0.8) return n;
+                    }
+                    for (double n = x.last(); n <= x.last() + 2 * span; n += 0.25)
+                        if (df.f(p, n) < 0.8) return n;
+                    return kNaN;
+                };
+                m.cyclesTo80 = cross(m.fit.p);
+                if (std::isfinite(m.cyclesTo80)) {   // uncertainty: the crossing with each parameter moved by its error
+                    double var = 0;
+                    for (int j = 0; j < m.fit.p.size(); ++j) {
+                        QVector<double> q = m.fit.p;
+                        q[j] += m.fit.err[j];
+                        const double c2 = cross(q);
+                        var += std::pow(std::isfinite(c2) ? c2 - m.cyclesTo80 : 2 * span, 2);
+                    }
+                    m.cyclesTo80Err = std::sqrt(var);
+                }
+                det.models << m;
+            }
+            std::sort(det.models.begin(), det.models.end(), [](const FadeModel &a, const FadeModel &b) { return a.fit.aic() < b.fit.aic(); });
+            for (FadeModel &m : det.models) m.dAic = m.fit.aic() - det.models.first().fit.aic();
+            det.fitCycles = x, det.fitRetention = y;
+            if (!det.models.isEmpty()) {
+                const FadeModel &b = det.models.first();
+                // outliers: residual beyond 4 robust standard deviations (median absolute deviation)
+                QVector<double> res;
+                for (int k = 0; k < x.size(); ++k) res << std::abs(y[k] - b.eval(x[k]));
+                const double mad = median(res) * 1.4826;
+                for (int k = 0; k < x.size(); ++k)
+                    if (mad > 0 && res[k] > 4 * mad && res[k] > 0.005) det.outliers << int(x[k]);
+                QString alt;
+                for (int k = 1; k < det.models.size(); ++k)
+                    if (det.models[k].dAic < 2) alt += (alt.isEmpty() ? QString() : QStringLiteral(", ")) + det.models[k].name;
+                r.findings << make(Finding::Note,
+                                   QStringLiteral("Fade follows a %1 shape best (%2)%3.").arg(b.name, b.formula)
+                                       .arg(alt.isEmpty() ? QString() : QStringLiteral("; %1 fits about as well").arg(alt)),
+                                   b.name == QLatin1String("square root") ? QStringLiteral("A √n fade is typical of a growing surface layer (SEI).")
+                                   : b.name == QLatin1String("power law") && b.fit.p.value(2) > 1.2
+                                       ? QStringLiteral("The fade accelerates (z = %1): a knee may be coming; do not extrapolate far.").arg(b.fit.p[2], 0, 'f', 2)
+                                       : QString());
+                if (!det.outliers.isEmpty()) {
+                    QStringList c;
+                    for (int o : det.outliers) c << QString::number(o);
+                    r.findings << make(Finding::Warning, QStringLiteral("Cycle %1 lies far off the fade trend.").arg(c.join(QStringLiteral(", "))),
+                                       QStringLiteral("Look at those cycles (pause, temperature, contact); they are kept in the fit."));
+                }
+            }
+        }
+    }
+
+    // ---- DC resistance: the voltage step over the current step where a charge or discharge starts after a rest
+    {
+        for (int u = 1; u < rs.size(); ++u) {
+            const Run &prev = rs[u - 1], &cur = rs[u];
+            if (prev.kind != CycStep::Rest || !(isCharge(cur.kind) || isDischarge(cur.kind))) continue;
+            const int a = prev.b, b = cur.a + (cur.b > cur.a ? 1 : 0);   // last rest record, first record carrying current
+            int k = cur.a;
+            while (k <= cur.b && std::abs(d.i[k]) < 1e-12) ++k;
+            if (k > cur.b) continue;
+            Q_UNUSED(b);
+            const double di = d.i[k] - d.i[a], dv = d.v[k] - d.v[a];
+            if (std::abs(di) < 1e-9) continue;
+            const double rr = dv / di, delay = d.t[k] - d.t[a];
+            if (!(rr > 0) || !std::isfinite(rr)) continue;
+            for (CycleRow &row : det.rows)
+                if (row.cycle == cur.cycle) {
+                    (isCharge(cur.kind) ? row.rCharge : row.rDischarge) = rr;
+                    row.rDelay = std::isfinite(row.rDelay) ? std::max(row.rDelay, delay) : delay;
+                }
+        }
+        QVector<double> rx, ry, delays;
+        for (int k : complete) {
+            const CycleRow &row = det.rows[k];
+            const double rv = std::isfinite(row.rDischarge) ? row.rDischarge : row.rCharge;
+            if (std::isfinite(rv)) rx << row.cycle, ry << rv, delays << row.rDelay;
+        }
+        if (ry.size() >= 3) {
+            const double dmed = median(delays);
+            if (dmed > 2)
+                r.findings << make(Finding::Note,
+                                   QStringLiteral("The DC resistance is read %1 s after the current starts (the first record): it includes "
+                                                  "polarisation over that time, not only the ohmic part.").arg(dmed, 0, 'f', 0),
+                                   QStringLiteral("For an ohmic value, record at 0.1 s or faster at the start of each step."));
+            const Line l = fitLine(rx, ry);
+            const double r0 = ry.first();
+            if (std::isfinite(l.slope) && r0 > 0 && rx.last() > rx.first()) {
+                const double growth = l.slope * (rx.last() - rx.first()) / r0;
+                if (growth > 0.2)
+                    r.findings << make(Finding::Note, QStringLiteral("The DC resistance grows by %1 % over the test.").arg(growth * 100, 0, 'f', 0),
+                                       QStringLiteral("Resistance growth limits capacity at high rates and raises the voltage hysteresis."));
+            }
+        }
+    }
+
+    // ---- data quality: what in the records themselves makes numbers less trustworthy
+    {
+        // time running backwards or repeated records
+        int back = 0;
+        for (int k = 1; k < n; ++k) back += d.t[k] < d.t[k - 1] - 1e-6;
+        if (back)
+            r.findings << make(Finding::Warning, QStringLiteral("Time runs backwards %1 times in the records.").arg(back),
+                               QStringLiteral("The file joins tests out of order, or the clock was reset; open the parts separately."));
+        // current regulation in constant-current steps: the spread of the current about its setting
+        QVector<int> wander;
+        double worst = 0;
+        for (const Run &u : rs) {
+            if (u.kind != CycStep::CcCharge && u.kind != CycStep::CcDischarge && u.kind != CycStep::CccvCharge && u.kind != CycStep::CccvDischarge) continue;
+            if (u.b - u.a < 10) continue;
+            QVector<double> cc;
+            double mx = 0;
+            for (int k = u.a; k <= u.b; ++k) mx = std::max(mx, std::abs(d.i[k]));
+            for (int k = u.a + 1; k <= u.b; ++k)
+                if (std::abs(d.i[k]) >= 0.9 * mx) cc << std::abs(d.i[k]);
+            if (cc.size() < 8) continue;
+            const double med = median(cc);
+            QVector<double> dev;
+            for (double c : cc) dev << std::abs(c / med - 1);
+            const double spread = median(dev) * 1.4826;   // robust relative standard deviation
+            if (spread > 0.01) {
+                if (!wander.contains(u.cycle)) wander << u.cycle;
+                worst = std::max(worst, spread);
+            }
+        }
+        if (!wander.isEmpty())
+            r.findings << make(Finding::Warning,
+                               QStringLiteral("The constant current scatters by up to %1 % in %2 cycle(s) (first: %3).").arg(worst * 100, 0, 'f', 1)
+                                   .arg(wander.size()).arg(wander.first()),
+                               QStringLiteral("A channel that does not hold its current: check the channel and the leads (try another channel)."));
+        // voltage spikes: one record far from both neighbours inside a step
+        int spikes = 0;
+        QVector<int> spikeCycles;
+        for (int k = 1; k + 1 < n; ++k) {
+            if (d.stepCount.size() == n && (d.stepCount[k] != d.stepCount[k - 1] || d.stepCount[k] != d.stepCount[k + 1])) continue;
+            const double a = d.v[k] - d.v[k - 1], b = d.v[k + 1] - d.v[k];
+            if (std::abs(a) > 0.05 && std::abs(b) > 0.05 && a * b < 0 && std::abs(d.v[k + 1] - d.v[k - 1]) < 0.02) {
+                ++spikes;
+                if (!spikeCycles.contains(d.cycle[k])) spikeCycles << d.cycle[k];
+            }
+        }
+        if (spikes)
+            r.findings << make(Finding::Warning,
+                               QStringLiteral("%1 voltage spikes (single records 50 mV or more off both neighbours) in %2 cycle(s).").arg(spikes).arg(spikeCycles.size()),
+                               QStringLiteral("Loose contacts or interference: check the cell holder and the sense leads."));
+        // noise in rests: the scatter of the voltage about a smooth relaxation (second differences), per rest
+        QVector<int> noisyCycles;
+        double noisiest = 0;
+        for (const Run &u : rs) {
+            if (u.kind != CycStep::Rest || u.b - u.a < 12) continue;
+            QVector<double> d2;
+            for (int k = u.a + 2; k <= u.b; ++k) d2 << std::abs(d.v[k] - 2 * d.v[k - 1] + d.v[k - 2]);
+            const double nz = median(d2) * 1.4826 / std::sqrt(6.0);   // robust σ of one record
+            if (nz > 0.002) {
+                if (!noisyCycles.contains(u.cycle)) noisyCycles << u.cycle;
+                noisiest = std::max(noisiest, nz);
+            }
+        }
+        if (!noisyCycles.isEmpty())
+            r.findings << make(Finding::Warning,
+                               QStringLiteral("The voltage is noisy at rest (up to %1 mV) in %2 cycle(s) (first: %3).").arg(noisiest * 1e3, 0, 'f', 1)
+                                   .arg(noisyCycles.size()).arg(noisyCycles.first()),
+                               QStringLiteral("Check the contacts and the sense leads; dQ/dV will be noisy."));
+        // sampling too coarse for dQ/dV: the voltage step between records in constant-current parts
+        QVector<double> dvs;
+        for (const Run &u : rs)
+            if (u.kind == CycStep::CcCharge || u.kind == CycStep::CcDischarge)
+                for (int k = u.a + 1; k <= u.b; ++k) dvs << std::abs(d.v[k] - d.v[k - 1]);
+        const double mdv = median(dvs);
+        if (std::isfinite(mdv) && mdv > 0.01)
+            r.findings << make(Finding::Note,
+                               QStringLiteral("Records are %1 mV apart in the constant-current parts: dQ/dV peaks are blurred.").arg(mdv * 1e3, 0, 'f', 0),
+                               QStringLiteral("Record every 2–5 mV (a voltage condition in the schedule) for dQ/dV."));
+        // short cycles: far below their neighbours (contact loss, an early cut-off)
+        QVector<int> shortC;
+        for (int j = 0; j < complete.size(); ++j) {
+            QVector<double> nb;
+            for (int o = std::max(0, j - 3); o <= std::min(int(complete.size()) - 1, j + 3); ++o)
+                if (o != j && !det.rateBreaks.contains(det.rows[complete[o]].cycle)) nb << cap(det.rows[complete[o]]);
+            const double m = median(nb);
+            if (nb.size() >= 3 && m > 0 && cap(det.rows[complete[j]]) < 0.5 * m && j > 0) shortC << det.rows[complete[j]].cycle;
+        }
+        if (!shortC.isEmpty()) {
+            QStringList c;
+            for (int x : shortC) c << QString::number(x);
+            r.findings << make(Finding::Warning, QStringLiteral("Cycle %1 delivered less than half its neighbours' capacity.").arg(c.join(QStringLiteral(", "))),
+                               QStringLiteral("Usually a contact problem or a cut-off reached at once (high resistance); not the material."));
+        }
+        // the cut-off voltage reached at the end of constant-current steps: should repeat from cycle to cycle
+        QVector<double> endCh, endDis;
+        for (const Run &u : rs) {
+            if (u.kind == CycStep::CcCharge) endCh << d.v[u.b];
+            if (u.kind == CycStep::CcDischarge) endDis << d.v[u.b];
+        }
+        for (auto *e : {&endCh, &endDis}) {
+            if (e->size() < 5) continue;
+            const double med = median(*e);
+            QVector<double> dev;
+            for (double v : *e) dev << std::abs(v - med);
+            const double sp = median(dev) * 1.4826;
+            if (sp > 0.02)
+                r.findings << make(Finding::Note,
+                                   QStringLiteral("The %1 cut-off is reached at varying voltages (scatter %2 mV).").arg(e == &endCh ? QStringLiteral("charge") : QStringLiteral("discharge"))
+                                       .arg(sp * 1e3, 0, 'f', 0),
+                                   QStringLiteral("Records too far apart to catch the cut-off, or noise: capacities scatter accordingly."));
+        }
+        // temperature
+        if (d.temp.size() == n) {
+            double tmin = INFINITY, tmax = -INFINITY;
+            for (double t : d.temp)
+                if (std::isfinite(t)) tmin = std::min(tmin, t), tmax = std::max(tmax, t);
+            if (tmax - tmin > 5)
+                r.findings << make(Finding::Warning, QStringLiteral("The temperature varied from %1 to %2 °C during the test.").arg(tmin, 0, 'f', 1).arg(tmax, 0, 'f', 1),
+                                   QStringLiteral("Capacity and resistance depend on temperature: use a climate chamber, or report the range."));
+        }
+        // the sign of the current against the step type
+        int wrong = 0;
+        for (int k = 0; k < n; ++k)
+            if ((isCharge(d.kind[k]) && d.i[k] < -1e-9) || (isDischarge(d.kind[k]) && d.i[k] > 1e-9)) ++wrong;
+        if (wrong > n / 100 + 2)
+            r.findings << make(Finding::Warning, QStringLiteral("The current has the wrong sign for its step type in %1 records.").arg(wrong),
+                               QStringLiteral("The leads may be reversed, or the file reads the sign differently."));
+        // mark the cycles the checks point at
+        for (CycleRow &row : det.rows)
+            row.flagged = det.outliers.contains(row.cycle) || shortC.contains(row.cycle) || wander.contains(row.cycle) ||
+                          spikeCycles.contains(row.cycle) || noisyCycles.contains(row.cycle);
+    }
+
     // ---- the values
     const double sc = det.massG > 0 ? 1e3 / det.massG : 1e3;   // Ah -> mAh/g or mAh
     const QString unit = det.massG > 0 ? QStringLiteral("mAh/g") : QStringLiteral("mAh");
@@ -305,8 +565,15 @@ Result cycling(const CyclingInput &in, CyclingDetail *detail) {
         r.values << Quantity{QStringLiteral("Fade per cycle"), QStringLiteral("%"), det.fadePerCycle * 100, det.fadeErr * 100};
     if (det.cyclesTo80)
         r.values << Quantity{QStringLiteral("Cycles to 80 % retention"), QString(), double(det.cyclesTo80), 0};
+    else if (!det.models.isEmpty() && std::isfinite(det.models.first().cyclesTo80))
+        r.values << Quantity{QStringLiteral("Cycles to 80 % retention (%1 fit, extrapolated)").arg(det.models.first().name), QString(),
+                             std::round(det.models.first().cyclesTo80), det.models.first().cyclesTo80Err};
     else if (det.cyclesTo80Extrapolated)
         r.values << Quantity{QStringLiteral("Cycles to 80 % retention (extrapolated)"), QString(), double(det.cyclesTo80Extrapolated), 0};
+    {
+        const double rl = std::isfinite(last.rDischarge) ? last.rDischarge : last.rCharge;
+        if (std::isfinite(rl)) r.values << Quantity{QStringLiteral("DC resistance, cycle %1").arg(last.cycle), QStringLiteral("Ω"), rl, 0};
+    }
     if (std::isfinite(first.ce) && first.ce <= 1.05) r.values << Quantity{QStringLiteral("First-cycle coulombic efficiency"), QStringLiteral("%"), first.ce * 100, 0};
     if (std::isfinite(last.ee) && !(last.ce > 1.05)) r.values << Quantity{QStringLiteral("Energy efficiency, cycle %1").arg(last.cycle), QStringLiteral("%"), last.ee * 100, 0};
     if (std::isfinite(last.vCharge) && std::isfinite(last.vDischarge))
@@ -349,6 +616,17 @@ Result cycling(const CyclingInput &in, CyclingDetail *detail) {
                                                          "fade yet."));
     if (detail) *detail = det;
     return r;
+}
+
+double FadeModel::eval(double n) const {
+    if (!fit.ok || fit.p.size() < 2) return kNaN;
+    const QVector<double> &p = fit.p;
+    const double m = std::max(0.0, n - n0);
+    if (name == QLatin1String("linear")) return p[0] - p[1] * m;
+    if (name == QLatin1String("square root")) return p[0] - p[1] * std::sqrt(m);
+    if (name == QLatin1String("power law") && p.size() > 2) return p[0] - p[1] * std::pow(m, p[2]);
+    if (name == QLatin1String("exponential")) return p[0] * std::exp(-p[1] * m);
+    return kNaN;
 }
 
 QVector<Profile> voltageProfile(const CyclerData &d, int cycle) {

@@ -4,6 +4,7 @@
 #include "core/cycling.h"
 #include "core/cyclesim.h"
 
+#include <QRandomGenerator>
 #include <QTemporaryDir>
 #include <QtTest>
 
@@ -82,6 +83,44 @@ private slots:
         QCOMPARE(det.gaps.size(), 1);   // the restart shows as an interruption
         QString xerr;
         QVERIFY2(writeCyclerXlsx(dir.filePath(QStringLiteral("c.xlsx")), j, det, &xerr), qPrintable(xerr));
+    }
+    void qualityChecks() {
+        CyclerData d = sim(20, false, false);
+        auto has = [](const Result &r, const char *t, Finding::Level lv) {
+            for (const Finding &f : r.findings)
+                if (f.level == lv && f.text.contains(QString::fromUtf8(t))) return true;
+            return false;
+        };
+        CyclingInput in;
+        in.data = d;
+        CyclingDetail det;
+        Result clean = cycling(in, &det);
+        QVERIFY(!has(clean, "spikes", Finding::Warning));
+        QVERIFY(!has(clean, "scatters", Finding::Warning));
+        QVERIFY(!has(clean, "noisy", Finding::Warning));
+        QVERIFY(!det.models.isEmpty());
+        QCOMPARE(det.models.first().name, QStringLiteral("linear"));   // the simulator fades linearly
+        QVERIFY(std::isfinite(det.rows[5].rDischarge) && std::abs(det.rows[5].rDischarge - 20.4) < 1.5);   // 0.04/Q0 · (1 + 0.004·5)
+        // damage it: spikes in cycle 5, a wandering current in cycle 8, noise in the rests of cycle 10, cycle 14 cut to a third
+        CyclerData bad = d;
+        QRandomGenerator rng(3);
+        int spikes = 0;
+        for (int k = 2; k + 2 < bad.size() && spikes < 3; ++k)
+            if (bad.cycle[k] == 5 && bad.kind[k] == CycStep::CcDischarge && bad.stepCount[k - 1] == bad.stepCount[k] && bad.stepCount[k + 1] == bad.stepCount[k] && k % 7 == 0)
+                bad.v[k] += 0.2, ++spikes, k += 5;
+        for (int k = 0; k < bad.size(); ++k) {
+            if (bad.cycle[k] == 8 && bad.kind[k] == CycStep::CcDischarge) bad.i[k] *= 1 + 0.05 * (rng.generateDouble() - 0.5);
+            if (bad.cycle[k] == 10 && bad.kind[k] == CycStep::Rest) bad.v[k] += 0.01 * (rng.generateDouble() - 0.5);
+            if (bad.cycle[k] == 14) bad.qDischarge[k] /= 3, bad.eDischarge[k] /= 3;
+        }
+        in.data = bad;
+        Result r = cycling(in, &det);
+        QVERIFY(has(r, "spikes", Finding::Warning));
+        QVERIFY(has(r, "scatters", Finding::Warning));
+        QVERIFY(has(r, "less than half", Finding::Warning));
+        QVERIFY(has(r, "noisy at rest", Finding::Warning));
+        QVERIFY(det.rows[13].flagged && det.rows[4].flagged && det.rows[7].flagged && det.rows[9].flagged);
+        QVERIFY(!det.rows[2].flagged);
     }
     void dqdvPeak() {
         const CyclerData d = sim(3, false, false);
