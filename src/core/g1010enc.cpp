@@ -124,10 +124,10 @@ void setRequestId(QByteArray &frame, uint32_t id) {
 bool isRequest(const QByteArray &frame) {
     if (frame.size() < 12) return false;
     const uint16_t code = getShort(frame, 4);
-    static const QSet<uint16_t> req = {0x036d, 0x0305, 0x0303, 0x0309, 0x0401, 0x049c, 0x0491, 0x050f, 0x0511,
+    static const QSet<uint16_t> req = {0x036d, 0x0305, 0x0303, 0x0309, 0x0401, 0x049c, 0x0491, 0x0511,
                                        MakeOcv, MakeOcv + 2, MakeChrono, MakeChrono + 2, MakeCpiv, MakeCpiv + 2,
                                        MakeEis, MakeEis + 2, MakeConst, MakeConst + 2, MakeRamp, MakeRamp + 2,
-                                       MakeRupdn, MakeRupdn + 2, MakeStep, MakeStep + 2};
+                                       MakeRupdn, MakeRupdn + 2, MakeUpdn, MakeUpdn + 2, MakeDstep, MakeDstep + 2};
     return req.contains(code);
 }
 
@@ -144,11 +144,12 @@ QByteArray pstatFloat(uint16_t code, float v) {
 }
 
 QVector<QByteArray> setVoltage(float volts) {
-    return {pstatFloat(0x044a, 0.0f), pstatFloat(0x0456, 0.0f), pstatFloat(0x045a, volts), order(TagPstat, 0x045e)};
+    // in this order (vendor software, every SetVoltage seen)
+    return {pstatFloat(0x045a, volts), pstatFloat(0x0456, 0.0f), pstatFloat(0x044a, 0.0f), order(TagPstat, 0x045e)};
 }
 
 QByteArray create(Create kind, uint8_t tag, int32_t chronoType) {
-    const bool small = kind == MakeConst || kind == MakeRamp || kind == MakeRupdn || kind == MakeStep;
+    const bool small = kind == MakeConst || kind == MakeRamp || kind == MakeRupdn || kind == MakeUpdn || kind == MakeDstep;
     QByteArray f = fields(small ? 2 : 8);
     f[0] = char(tag);
     f[1] = char(TagPstat);
@@ -182,32 +183,32 @@ bool constSignal(const Calibration &c, uint8_t tag, float volts, float seconds, 
     return true;
 }
 
-bool stepSignal(const Calibration &c, uint8_t tag, float v1, float t1, float v2, float t2, float period, QByteArray *out,
-                QString *error) {
+bool dstepSignal(const Calibration &c, uint8_t tag, const float v[3], const float t[3], float period, QByteArray *out,
+                 QString *error) {
     Timebase tb;
     if (!sampleOk(period, c, &tb, error)) return false;
-    const uint32_t n1 = countOf(t1 / tb.period), n2 = countOf(t2 / tb.period);
-    const float lo = std::min(v1, v2), hi = std::max(v1, v2);
+    uint32_t n[3];
+    for (int k = 0; k < 3; ++k) n[k] = countOf(t[k] / tb.period);
+    const float lo = std::min({v[0], v[1], v[2]}), hi = std::max({v[0], v[1], v[2]});
     if (!withinLimits(c.model, lo, hi, error)) return false;
-    // the step's coarse part is the clamped midpoint itself, not rounded to whole bias steps (as the vendor's)
-    const float coarse = std::clamp(0.5f * (v2 + v1), c.coarse * -32000.0f, c.coarse * 32000.0f);
-    const float fa = v1 - coarse, fb = v2 - coarse;
-    const int32_t r = scanRange(c, fa, fb);
+    // the middle of the levels, not rounded to whole bias steps (VM: 0 / 0.1 / 0.05 V gives 0.05 V)
+    const float mid = std::clamp(0.5f * (lo + hi), c.coarse * -32000.0f, c.coarse * 32000.0f);
+    float fine[3];
+    for (int k = 0; k < 3; ++k) fine[k] = v[k] - mid;
+    const int32_t r = scanRange(c, lo - mid, hi - mid);
     if (r < 0) {
-        if (error) *error = QStringLiteral("The two potentials are too far apart.");
+        if (error) *error = QStringLiteral("The potentials are too far apart.");
         return false;
     }
-    QByteArray f = fields(48);
-    putFloat(f, 0x00, fa);
-    putFloat(f, 0x04, fb);
-    putInt(f, 0x08, int32_t(n1 + n2));
-    putInt(f, 0x0c, int32_t(n1));
-    putInt(f, 0x10, int32_t(n2));
-    putFloat(f, 0x14, coarse);
-    putInt(f, 0x18, r);
-    // 0x1c: current range (galvanostatic only)
-    putTimebase(f, 0x20, tb);
-    *out = order(tag, 0x1c01, f);
+    QByteArray f = fields(56);
+    for (int k = 0; k < 3; ++k) putFloat(f, 4 * k, fine[k]);
+    putInt(f, 0x0c, int32_t(n[0] + n[1] + n[2]));
+    for (int k = 0; k < 3; ++k) putInt(f, 0x10 + 4 * k, int32_t(n[k]));
+    putFloat(f, 0x1c, mid);
+    putInt(f, 0x20, r);   // assumed next to the middle as in the other signals (0 in every VM run; CA-3/CA-5 tell)
+    // 0x24: current range (galvanostatic only)
+    putTimebase(f, 0x28, tb);
+    *out = order(tag, 0x1901, f);
     return true;
 }
 
@@ -236,6 +237,50 @@ bool rampSignal(const Calibration &c, uint8_t tag, float vInit, float vFinal, fl
     putInt(f, 0x18, range);
     putTimebase(f, 0x1c, tb);
     *out = order(tag, 0x1b01, f);
+    return true;
+}
+
+bool updnSignal(const Calibration &c, uint8_t tag, float vInit, float vApex, float vFinal, float rateUp, float rateDown,
+                float period, QByteArray *out, QString *error) {
+    Timebase tb;
+    if (!sampleOk(period, c, &tb, error)) return false;
+    const float vmax = std::max({vInit, vApex, vFinal}), vmin = std::min({vInit, vApex, vFinal});
+    if (!withinLimits(c.model, vmin, vmax, error)) return false;
+    if (vApex == vInit || vApex == vFinal) {
+        if (error) *error = QStringLiteral("The sweep's vertices do not make a cycle.");
+        return false;
+    }
+    const Split s = splitQuantised(c, 0.5f * (vmin + vmax));
+    const int32_t range = scanRange(c, vmax - s.coarse, vmin - s.coarse);
+    if (range < 0) {
+        if (error) *error = QStringLiteral("The sweep's potentials are too far apart.");
+        return false;
+    }
+    float up = float(std::fabs(double(rateUp))) * tb.period, down = float(std::fabs(double(rateDown))) * tb.period;
+    if (vApex < vInit) up = -up;
+    if (vFinal < vApex) down = -down;
+    if (c.fine[range] > std::fabs(up) || c.fine[range] > std::fabs(down)) {
+        if (error) *error = QStringLiteral("The potential step per point is smaller than the instrument can set.");
+        return false;
+    }
+    const float hu = 0.5f * float(std::fabs(double(up))), hd = 0.5f * float(std::fabs(double(down)));
+    QByteArray f = fields(92);
+    putFloat(f, 0x00, vInit - s.coarse);
+    putFloat(f, 0x04, vApex - s.coarse);
+    putFloat(f, 0x08, vFinal - s.coarse);
+    for (int k = 0; k < 3; ++k) putInt(f, 0x0c + 4 * k, 1);   // holds of 0 s: one point
+    putFloat(f, 0x18, up);
+    putFloat(f, 0x1c, down);
+    putFloat(f, 0x20, vApex + hu - s.coarse);
+    putFloat(f, 0x24, vApex - hu - s.coarse);
+    putFloat(f, 0x28, vFinal + hd - s.coarse);
+    putFloat(f, 0x2c, vFinal - hd - s.coarse);
+    putFloat(f, 0x34, vInit - s.coarse);
+    // 0x38..0x43: 0 in every VM run; coarse and scan range assumed just before the timer as in the other signals
+    putFloat(f, 0x44, s.coarse);
+    putInt(f, 0x48, range);
+    putTimebase(f, 0x4c, tb);
+    *out = order(tag, 0x1d01, f);
     return true;
 }
 
@@ -385,31 +430,16 @@ QByteArray eisCreate(uint8_t tag, double frequency, float amplitude, int32_t cyc
     return request(TagSystem, MakeEis, f);
 }
 
-QByteArray eisCycleMax(uint8_t tag, int32_t cycles) {
-    QByteArray f = fields(4);
-    putInt(f, 0, cycles);
-    return order(tag, 0x0d04, f);
-}
-
 QByteArray attachSignal(uint8_t t) { return order(t, 0x0601); }
 QByteArray detachSignal(uint8_t t) { return order(t, 0x0602); }
 QByteArray initSignal() { return order(TagPstat, 0x0477); }
 QByteArray attachDtaq(uint8_t t) { return order(t, 0x0501); }
-QByteArray dtaqFlags(uint8_t t) { return request(t, 0x050f); }
+QByteArray detachDtaq(uint8_t t) { return order(t, 0x0502); }
 
 QByteArray dtaqArm(uint8_t t, int32_t mode) {
     QByteArray f = fields(4);
     putInt(f, 0, mode);
     return request(t, 0x0511, f);
-}
-
-int32_t armMode(uint16_t flags) {
-    switch (flags & 0x1800) {
-    case 0: return 1;
-    case 0x800:
-    case 0x1000: return 0;
-    default: return -1;
-    }
 }
 
 QByteArray dtaqRun(uint8_t t) {
@@ -419,6 +449,33 @@ QByteArray dtaqRun(uint8_t t) {
 }
 
 QByteArray dtaqStop(uint8_t t) { return order(t, 0x0504); }
+
+QVector<QByteArray> startDtaq(uint8_t t) { return {attachDtaq(t), dtaqArm(t, 0), dtaqRun(t)}; }
+
+QVector<QByteArray> stopDtaq(uint8_t t, bool running) {
+    if (!running) return {pstatInt(Cell, CellOff)};
+    return {dtaqStop(t), pstatInt(Cell, CellOff)};
+}
+
+QVector<QByteArray> closePstat(uint8_t signalTag) {
+    QVector<QByteArray> v = {order(TagPstat, 0x0469), pstatInt(0x0454, 15), pstatFloat(AnalogOut, 0.0f),
+                             pstatInt(0x04c2, 0), pstatInt(IERangeLowerLimit, 6)};
+    if (signalTag) v << detachSignal(signalTag);
+    v << order(TagPstat, 0x0471);
+    return v;
+}
+
+QVector<QByteArray> releaseDtaq(Create kind, uint8_t t, bool running) {
+    if (!running) return {detachDtaq(t), destroy(kind, t)};
+    return {dtaqStop(t), dtaqStop(t), dtaqStop(t), detachDtaq(t), destroy(kind, t)};
+}
+
+QVector<QByteArray> eisStart(uint8_t t, double frequency, float amplitude) {
+    QVector<QByteArray> v = {eisCreate(t, frequency, amplitude), pstatInt(DDSRange, 0)};
+    return v + startDtaq(t);
+}
+
+QVector<QByteArray> eisNext(uint8_t t) { return {dtaqStop(t), detachDtaq(t), destroy(MakeEis, t)}; }
 
 bool parseDataPoint(const QByteArray &b, DataPoint *p) {
     if (b.size() < 0x30 || getShort(b, 4) != PointCode) return false;
@@ -452,15 +509,12 @@ bool parseEisSample(const QByteArray &b, EisSample *s) {
 
 namespace {
 
-// the potentiostat's settings before a run (the vendor's defaults for a fresh experiment)
-void pstatSetup(const PlanOptions &o, QVector<QByteArray> *v) {
-    *v << pstatInt(Cell, CellOff) << pstatInt(Stability, 1) << pstatInt(CASpeed, o.caSpeed) << pstatInt(SenseSpeed, 1)
-       << pstatInt(IConvention, 1) << pstatInt(Ground, 0) << pstatInt(IchRange, 2) << pstatInt(IchRangeMode, 1)
-       << pstatInt(IchOffsetEnable, 0) << pstatInt(IchFilter, 3) << pstatInt(VchRange, 3) << pstatInt(VchRangeMode, 1)
-       << pstatInt(VchOffsetEnable, 0) << pstatInt(VchFilter, 3) << pstatInt(AchRange, 2)
-       << pstatInt(IERangeLowerLimit, o.ieLowerLimit) << pstatInt(IERange, o.ieRange) << pstatInt(IERangeMode, 1);
-    *v += setVoltage(0.0f);
-    *v << pstatInt(ThermoSelect, 1);
+// the potentiostat's settings before a run: those the vendor software sent in every VM experiment (potentiostat
+// mode, stability 0, automatic current, potential and current-channel ranges). Values it skips when unchanged are
+// sent anyway (a fresh connection does not know them).
+void pstatSetup(QVector<QByteArray> *v) {
+    *v << pstatInt(CtrlMode, 1) << pstatInt(Stability, 0) << pstatInt(IERangeMode, 1) << pstatInt(VchRangeMode, 1)
+       << pstatInt(IchRangeMode, 1);
 }
 
 }  // namespace
@@ -471,28 +525,45 @@ bool planStep(const Step &s, double ocp, const Calibration &c, const PlanOptions
         if (error) *error = QStringLiteral("The instrument's converter steps are not known (connect first).");
         return false;
     }
+    if (s.kind != Technique::Eis && s.kind != Technique::Sweep && !(s.interval > 0 && s.interval <= 600)) {
+        if (error) *error = QStringLiteral("The sample period must be above 0 and at most 600 s.");   // the vendor's limit
+        return false;
+    }
     const float off = s.vsOcp ? float(ocp) : 0.0f;
     plan.signalTag = o.firstTag;
     plan.dtaqTag = uint8_t(o.firstTag + 1);
     QVector<QByteArray> &v = plan.setup;
-    pstatSetup(o, &v);
+    pstatSetup(&v);
     QByteArray sig;
-    int32_t cellDuring = CellOn;
+    int32_t cell = CellOn;
+    Timebase tb;
     switch (s.kind) {
-    case Technique::Hold:
-    case Technique::Ocp: {
-        const bool ocv = s.kind == Technique::Ocp;
-        const float level = ocv ? 0.0f : float(s.value) + off;
-        if (!constSignal(c, plan.signalTag, level, float(s.duration), float(s.interval), &sig, error)) return false;
+    case Technique::Ocp: {   // constant 0 V signal, open-circuit acquisition, cell off (as the vendor's)
+        if (!constSignal(c, plan.signalTag, 0.0f, float(std::max(s.duration, s.interval)), float(s.interval), &sig, error))
+            return false;
         plan.signalKind = MakeConst;
-        plan.dtaqKind = ocv ? MakeOcv : MakeChrono;
-        v << create(MakeConst, plan.signalTag) << sig;
-        v << create(plan.dtaqKind, plan.dtaqTag, ocv ? 0 : ChronoAmp) << (ocv ? ocvSettings(plan.dtaqTag) : chronoSettings(plan.dtaqTag));
-        Timebase tb;
+        plan.dtaqKind = MakeOcv;
+        cell = CellOff;
         timebase(float(s.interval), c.duty, &tb);
-        plan.period = tb.period;
         plan.expectedPoints = std::max<uint32_t>(1, countOf(float(s.duration) / tb.period));
-        if (ocv) cellDuring = CellMonitor;
+        break;
+    }
+    case Technique::Hold: {
+        // the vendor's chronoamperometry signal (three levels); a hold is the same level throughout: one point,
+        // the rest, one point
+        const float level = float(s.value) + off;
+        timebase(float(s.interval), c.duty, &tb);
+        const uint32_t n = countOf(float(s.duration) / tb.period);
+        if (n < 3) {
+            if (error) *error = QStringLiteral("The hold is shorter than three sample periods.");
+            return false;
+        }
+        const float lv[3] = {level, level, level};
+        const float tt[3] = {tb.period, float(double(n - 2) * double(tb.period)), tb.period};
+        if (!dstepSignal(c, plan.signalTag, lv, tt, float(s.interval), &sig, error)) return false;
+        plan.signalKind = MakeDstep;
+        plan.dtaqKind = MakeChrono;
+        plan.expectedPoints = uint32_t(getInt(sig, 0x14));
         break;
     }
     case Technique::Sweep: {
@@ -500,50 +571,72 @@ bool planStep(const Step &s, double ocp, const Calibration &c, const PlanOptions
         if (s.lsv) {
             if (!rampSignal(c, plan.signalTag, float(s.vInit) + off, float(s.v1) + off, rate, period, &sig, error)) return false;
             plan.signalKind = MakeRamp;
+        } else if (s.cycles == 1 && s.v2 == s.vFinal) {
+            // the vendor's single cycle: initial -> apex -> final
+            if (!updnSignal(c, plan.signalTag, float(s.vInit) + off, float(s.v1) + off, float(s.vFinal) + off, rate, rate,
+                            period, &sig, error))
+                return false;
+            plan.signalKind = MakeUpdn;
         } else {
-            const float vv[4] = {float(s.vInit) + off, float(s.v1) + off, float(s.v2) + off, float(s.vFinal) + off};
-            const float rr[3] = {rate, rate, rate}, hh[3] = {0, 0, 0};
-            if (!cycleSignal(c, plan.signalTag, vv, rr, hh, period, s.cycles, &sig, error)) return false;
-            plan.signalKind = MakeRupdn;
+            if (error) *error = QStringLiteral("Repeated cycles are not available on the Interface 1010E yet.");
+            return false;
         }
         plan.dtaqKind = MakeCpiv;
-        v << create(plan.signalKind, plan.signalTag) << sig << create(MakeCpiv, plan.dtaqTag) << cpivSettings(plan.dtaqTag);
-        Timebase tb;
         timebase(period, c.duty, &tb);
-        plan.period = tb.period;
         break;
     }
     case Technique::Eis: {
-        // per frequency: the potential held by a constant signal, one impedance acquisition each (made at run time)
-        if (!constSignal(c, plan.signalTag, float(s.vdc) + off, 1.0e5f, 0.01f, &sig, error)) return false;
-        plan.signalKind = MakeConst;
-        plan.dtaqKind = MakeEis;
+        // the potential set directly (no signal), the cell on, then one impedance acquisition per frequency
         plan.eis = true;
-        v << create(MakeConst, plan.signalTag) << sig;
+        plan.dtaqKind = MakeEis;
+        plan.dtaqTag = o.firstTag;
+        plan.signalTag = 0;
+        plan.amplitude = float(s.vacMv / 1000.0);
+        if (!(plan.amplitude > 0) || plan.amplitude > 0.1266f) {
+            if (error) *error = QStringLiteral("The AC amplitude must be above 0 and at most 126 mV.");
+            return false;
+        }
+        const float vdc = float(s.vdc) + off;
+        if (!withinLimits(c.model, vdc, vdc, error)) return false;
+        v += setVoltage(vdc);
+        v << pstatInt(Cell, CellOn);
         const int n = std::max(1, int(std::lround(std::fabs(std::log10(s.fStart / s.fEnd)) * s.perDecade)) + 1);
         for (int k = 0; k < n; ++k)
             plan.frequencies << s.fStart * std::pow(s.fEnd / s.fStart, n > 1 ? double(k) / (n - 1) : 0.0);
-        break;
+        plan.stop = plan.stopDone = stopDtaq(plan.dtaqTag);
+        plan.teardown = plan.teardownDone = closePstat(0) + releaseDtaq(MakeEis, plan.dtaqTag);
+        *p = plan;
+        return true;
     }
     case Technique::Current:
         if (error) *error = QStringLiteral("Constant current is not available on the Interface 1010E yet.");
         return false;
     }
-    v << attachSignal(plan.signalTag) << initSignal() << sig << pstatInt(Cell, cellDuring);
-    plan.teardown << pstatInt(Cell, CellOff);
-    if (!plan.eis) plan.teardown << destroy(plan.dtaqKind, plan.dtaqTag);
-    plan.teardown << detachSignal(plan.signalTag) << destroy(plan.signalKind, plan.signalTag);
+    plan.period = tb.period;
+    // the vendor's order: make the signal, set it up, attach, InitSignal (the settings again), make the acquisition
+    // and its settings, the cell
+    v << create(plan.signalKind, plan.signalTag) << sig << attachSignal(plan.signalTag) << initSignal() << sig;
+    v << create(plan.dtaqKind, plan.dtaqTag, plan.dtaqKind == MakeChrono ? ChronoAmp : 0);
+    v << (plan.dtaqKind == MakeOcv ? ocvSettings(plan.dtaqTag)
+                                   : plan.dtaqKind == MakeCpiv ? cpivSettings(plan.dtaqTag) : chronoSettings(plan.dtaqTag));
+    v << pstatInt(Cell, cell);
+    plan.start = startDtaq(plan.dtaqTag);
+    plan.stop = stopDtaq(plan.dtaqTag);
+    plan.teardown = closePstat(plan.signalTag);
+    plan.teardown << destroy(plan.signalKind, plan.signalTag);
+    plan.teardownDone = plan.teardown;
+    plan.teardown += releaseDtaq(plan.dtaqKind, plan.dtaqTag);
+    plan.teardownDone += releaseDtaq(plan.dtaqKind, plan.dtaqTag, false);
+    plan.stopDone = stopDtaq(plan.dtaqTag, false);
     *p = plan;
     return true;
 }
 
 QVector<uint16_t> planCodes() {
-    QVector<uint16_t> c = {Cell, Stability, CASpeed, SenseSpeed, IConvention, Ground, IchRange, IchRangeMode,
-                           IchOffsetEnable, IchFilter, VchRange, VchRangeMode, VchOffsetEnable, VchFilter, AchRange,
-                           IERangeLowerLimit, IERange, IERangeMode, ThermoSelect, DDSRange, 0x044a, 0x0456, 0x045a,
-                           0x045e, 0x0477, 0x0501, 0x0503, 0x0504, 0x050f, 0x0511, 0x0601, 0x0602, 0x0902, 0x1202,
-                           0x0b02, 0x1801, 0x1b01, 0x1e01, 0x0d04};
-    for (Create k : {MakeOcv, MakeChrono, MakeCpiv, MakeEis, MakeConst, MakeRamp, MakeRupdn})
+    QVector<uint16_t> c = {CtrlMode, Cell, Stability, IERangeMode, VchRangeMode, IchRangeMode, IERangeLowerLimit, AnalogOut,
+                           DDSRange, 0x044a, 0x0456, 0x045a, 0x045e, 0x0454, 0x0469, 0x0471, 0x04c2, 0x0477, 0x0501, 0x0502,
+                           0x0503, 0x0504, 0x0511, 0x0601, 0x0602, 0x0902, 0x1202, 0x0b02, 0x1801, 0x1901, 0x1b01, 0x1d01};
+    for (Create k : {MakeOcv, MakeChrono, MakeCpiv, MakeEis, MakeConst, MakeRamp, MakeUpdn, MakeDstep})
         c << uint16_t(k) << uint16_t(k + 2);
     return c;
 }

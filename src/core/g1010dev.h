@@ -87,9 +87,9 @@ private:
     bool handshake(QString *error);
     bool runEis(const g1010::Plan &p, const Step &s, const std::function<void(const Point &)> &onPoint,
                 const std::atomic_bool &stop, QString *error);
+    // *done: the instrument ended the acquisition itself (0x050a)
     bool runDtaq(const g1010::Plan &p, const Step &s, const std::function<void(const Point &)> &onPoint,
-                 const std::atomic_bool &stop, QString *error);
-    bool arm(uint8_t tag, QString *error);
+                 const std::atomic_bool &stop, bool *done, QString *error);
     g1010::Calibration cal_;
     std::unique_ptr<G1010Link> link_;
     G1010Identity id_;

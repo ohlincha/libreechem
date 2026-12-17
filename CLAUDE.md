@@ -43,4 +43,9 @@ battery cycler possibly later). C++17/Qt6 (like LibreDrop); installers by GitHub
   instrument), only within the ranges the vendor software accepts; a short sniff on the real 1010E confirms the VM
   matches the instrument before the driver is unlocked (our own caution, not Andy's rule; Andy 2026-12-16: we can't record every
   permutation, a short sniff confirms).
+  Status 2026-12-17: `g1010enc` (signals Const/Dstep/Ramp/Updn, acquisitions, EIS per frequency, start/stop/close)
+  equals the vendor software's messages in every VM run (private harness beryllium `re/vmcheck.py`); plans: CA/hold =
+  Dstep, OCP = Const + Ocv (cell off), EIS = SetVoltage + DtaqEis per frequency, LSV = Ramp, one CV cycle = Updn;
+  repeated CV and constant current refused. `g1010probe --encode` prints any of them. Still guesses until the real
+  recording (`re/check-1218.sh SESSION DTADIR R`): the 0x0901/0x0d01 data layouts, 0x0491's meaning, 0x0485 calibration.
 - Follow `../knowledge/design/gui-guidelines.md`; About names C. André Ohlin, Umeå University.

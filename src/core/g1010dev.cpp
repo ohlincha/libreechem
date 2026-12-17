@@ -4,6 +4,7 @@
 #include <QThread>
 #include <cmath>
 #include <complex>
+#include <deque>
 
 namespace echem {
 
@@ -242,23 +243,6 @@ const QSet<uint16_t> &G1010Instrument::confirmedCodes() {
     return s;
 }
 
-bool G1010Instrument::arm(uint8_t tag, QString *error) {
-    Message a;
-    if (!link_->send(attachDtaq(tag), nullptr, 0, error)) return false;
-    if (id_.model == 0x30 || id_.model == 0x31) {
-        if (!link_->send(dtaqArm(tag, 0), &a, 2000, error)) return false;
-    } else {
-        if (!link_->send(dtaqFlags(tag), &a, 2000, error)) return false;
-        const int32_t mode = armMode(getShort(a.bytes, 16));
-        if (mode < 0) {
-            *error = QStringLiteral("The instrument cannot start this measurement.");
-            return false;
-        }
-        if (!link_->send(dtaqArm(tag, mode), &a, 2000, error)) return false;
-    }
-    return link_->send(dtaqRun(tag), nullptr, 0, error);
-}
-
 bool G1010Instrument::run(const Step &s, double ocp, const std::function<void(const Point &)> &onPoint,
                           const std::atomic_bool &stop, QString *error) {
     QString local;
@@ -274,19 +258,23 @@ bool G1010Instrument::run(const Step &s, double ocp, const std::function<void(co
     }
     Plan p;
     if (!planStep(s, ocp, cal_, PlanOptions(), &p, error)) return false;
+    bool ok = true;
     for (const QByteArray &f : p.setup)
-        if (!link_->send(f, nullptr, 5000, error)) return false;
-    const bool ok = p.eis ? runEis(p, s, onPoint, stop, error) : runDtaq(p, s, onPoint, stop, error);
-    // always leave the cell off and the objects released, also after a fault
+        if (!(ok = link_->send(f, nullptr, 5000, error))) break;
+    bool done = false;
+    if (ok) ok = p.eis ? runEis(p, s, onPoint, stop, error) : runDtaq(p, s, onPoint, stop, &done, error);
+    // always leave the cell off and the objects released (the vendor's stop and close), also after a fault
     QString e2;
-    for (const QByteArray &f : p.teardown) link_->send(f, nullptr, 1000, &e2);
+    for (const QByteArray &f : done ? p.stopDone + p.teardownDone : p.stop + p.teardown) link_->send(f, nullptr, 1000, &e2);
     if (ok && stop) error->clear();
     return ok && !stop;
 }
 
 bool G1010Instrument::runDtaq(const Plan &p, const Step &s, const std::function<void(const Point &)> &onPoint,
-                              const std::atomic_bool &stop, QString *error) {
-    if (!arm(p.dtaqTag, error)) return false;
+                              const std::atomic_bool &stop, bool *done, QString *error) {
+    *done = false;
+    for (const QByteArray &f : p.start)
+        if (!link_->send(f, nullptr, 2000, error)) return false;
     // the step ends with its last point (counted, or by its length in time), or when stopped
     double expectedS = 0;
     if (p.expectedPoints) expectedS = p.expectedPoints * double(p.period);
@@ -301,17 +289,19 @@ bool G1010Instrument::runDtaq(const Plan &p, const Step &s, const std::function<
     clock.start();
     quiet.start();
     uint32_t got = 0;
-    bool result = true;
+    bool result = true, settled = false;
+    std::deque<std::pair<double, double>> recent;   // open circuit: (t, V) over the last minute
     while (!stop) {
         if (!link_->poll(50, error)) {
             result = false;
             break;
         }
         for (const Message &m : link_->takeUnsolicited()) {
+            if (m.tag == p.dtaqTag && m.code == 0x050a) *done = true;   // the instrument ended the acquisition
             DataPoint d;
             if (m.tag != p.dtaqTag || !parseDataPoint(m.bytes, &d)) continue;
             Point pt;
-            pt.t = d.t;
+            pt.t = s.t0 + d.t;   // a hold continued after a spectrum runs on from t0 (the instrument counts from 0)
             pt.v = d.vf;
             pt.i = d.im;
             pt.range = d.ieRange;
@@ -319,8 +309,18 @@ bool G1010Instrument::runDtaq(const Plan &p, const Step &s, const std::function<
             onPoint(pt);
             ++got;
             quiet.restart();
+            if (s.kind == Technique::Ocp && s.settleMvPerMin > 0) {   // ends once the drift over a minute is small
+                recent.push_back({pt.t, pt.v});
+                while (recent.size() > 2 && recent.front().first < pt.t - 60) recent.pop_front();
+                if (pt.t >= 60 && recent.back().first - recent.front().first >= 55 &&
+                    std::fabs(recent.back().second - recent.front().second) * 1e3 /
+                            ((recent.back().first - recent.front().first) / 60.0) < s.settleMvPerMin)
+                    settled = true;
+            }
         }
-        if (p.expectedPoints && got >= p.expectedPoints) break;
+        if (*done || settled) break;
+        // all points in: a moment for the instrument's own end (then the stop is the vendor's shorter one)
+        if (p.expectedPoints && got >= p.expectedPoints && quiet.elapsed() > 2000) break;
         if (clock.elapsed() / 1e3 > expectedS && quiet.elapsed() / 1e3 > quietS) break;
         if (got == 0 && clock.elapsed() / 1e3 > 10 + 2 * double(p.period)) {
             *error = QStringLiteral("The instrument sent no points.");
@@ -328,22 +328,25 @@ bool G1010Instrument::runDtaq(const Plan &p, const Step &s, const std::function<
             break;
         }
     }
-    QString e2;
-    link_->send(dtaqStop(p.dtaqTag), nullptr, 0, &e2);
-    return result;
+    return result;   // the plan's stop follows
 }
 
 bool G1010Instrument::runEis(const Plan &p, const Step &s, const std::function<void(const Point &)> &onPoint,
                              const std::atomic_bool &stop, QString *error) {
-    const float amplitude = float(s.vacMv / 1000.0);
-    const int32_t ddsRange = std::fabs(amplitude) <= 0.1266f ? 0 : 1;
-    for (double f : p.frequencies) {
+    (void)s;
+    const float amplitude = p.amplitude;
+    for (int fi = 0; fi < p.frequencies.size(); ++fi) {
+        const double f = p.frequencies[fi];
         if (stop) return true;
         const EisTiming e = eisTiming(f);
         const int cycles = std::max(2, std::min(e.cycleMax, f > 1000 ? 12 : (f > 30 ? 8 : (f > 1 ? 6 : 3))));
-        if (!link_->send(eisCreate(p.dtaqTag, f, amplitude), nullptr, 5000, error)) return false;
-        bool ok = link_->send(eisCycleMax(p.dtaqTag, cycles), nullptr, 0, error) &&
-                  link_->send(pstatInt(DDSRange, ddsRange), nullptr, 0, error) && arm(p.dtaqTag, error);
+        if (fi > 0) {   // the previous frequency's acquisition released
+            QString e2;
+            for (const QByteArray &m : eisNext(p.dtaqTag)) link_->send(m, nullptr, 1000, &e2);
+        }
+        bool ok = true;
+        for (const QByteArray &m : eisStart(p.dtaqTag, f, amplitude))
+            if (!(ok = link_->send(m, nullptr, 5000, error))) break;
         // one-bin Fourier transform of current and potential over the whole cycles after the first (settling)
         std::complex<double> sv, si;
         int done = 0;
@@ -384,10 +387,7 @@ bool G1010Instrument::runEis(const Plan &p, const Step &s, const std::function<v
                 ok = false;
             }
         }
-        QString e2;
-        link_->send(dtaqStop(p.dtaqTag), nullptr, 0, &e2);
-        link_->send(destroy(MakeEis, p.dtaqTag), nullptr, 1000, &e2);
-        if (!ok) return false;
+        if (!ok) return false;   // the plan's stop and teardown release the last one
         if (done > 1 && std::abs(si) > 0) {
             Point pt;
             pt.f = e.frequency;

@@ -5,7 +5,9 @@
 //   g1010probe --encode JSON   print the messages our encoder makes for one experiment (nothing is sent; no
 //                         instrument needed), one per line as hex, e.g.
 //                         {"technique":"hold","value":0.1,"duration":10,"interval":0.1,"answers":{"0491":"<hex>"}}
-//                         techniques: hold, ocp, cv, lsv, eis (whole plans); const, step, ramp, cycle (one signal);
+//                         techniques: hold, ocp, cv, lsv, eis (whole plans, as LibreEchem runs them);
+//                         const, dstep, ramp, updn (one signal; with "dtaq":"chrono|ocv|cpiv" the whole run as the
+//                         vendor's scripts send it); cycle (one signal); eisd (one frequency); pstat (one setter);
 //                         answers: the instrument's answers by request (0491: converter steps; 0305/00000001: model);
 //                         tags: {"signal":3,"dtaq":4}; ids: request ids are numbered from 0 per tag
 #include "core/g1010.h"
@@ -51,17 +53,43 @@ int encodeOnly(const QString &json) {
     QString error;
     QByteArray f;
     bool ok = true;
+    // one signal; with "dtaq" (chrono, ocv, cpiv) the whole run as the vendor's scripts send it, from making the
+    // signal to the close ("cell": the cell during the run, 1 by default)
+    auto withDtaq = [&](Create kind) {
+        const QString d = o.value(QStringLiteral("dtaq")).toString();
+        if (d.isEmpty()) {
+            out << f;
+            return;
+        }
+        const Create dk = d == QLatin1String("ocv") ? MakeOcv : d == QLatin1String("cpiv") ? MakeCpiv : MakeChrono;
+        out << create(kind, sigTag) << f << attachSignal(sigTag) << initSignal() << f
+            << create(dk, dtaqTag, dk == MakeChrono ? ChronoAmp : 0)
+            << (dk == MakeOcv ? ocvSettings(dtaqTag) : dk == MakeCpiv ? cpivSettings(dtaqTag) : chronoSettings(dtaqTag))
+            << pstatInt(Cell, int(num("cell", 1)));
+        const bool running = !o.value(QStringLiteral("done")).toBool(false);   // done: the instrument ended it
+        out += startDtaq(dtaqTag);
+        out += stopDtaq(dtaqTag, running);
+        out += closePstat(sigTag);
+        out << destroy(kind, sigTag);
+        out += releaseDtaq(dk, dtaqTag, running);
+    };
     if (t == QLatin1String("const")) {
         ok = constSignal(c, sigTag, float(num("value", 0)), float(num("duration", 10)), float(num("interval", 0.1)), &f, &error);
-        out << f;
-    } else if (t == QLatin1String("step")) {
-        ok = stepSignal(c, sigTag, float(num("v1", 0)), float(num("t1", 1)), float(num("v2", 0)), float(num("t2", 1)),
-                        float(num("interval", 0.1)), &f, &error);
-        out << f;
+        if (ok) withDtaq(MakeConst);
+    } else if (t == QLatin1String("dstep")) {
+        const float v[3] = {float(num("v0", 0)), float(num("v1", 0)), float(num("v2", 0))};
+        const float tt[3] = {float(num("t0", 1)), float(num("t1", 1)), float(num("t2", 1))};
+        ok = dstepSignal(c, sigTag, v, tt, float(num("interval", 0.1)), &f, &error);
+        if (ok) withDtaq(MakeDstep);
     } else if (t == QLatin1String("ramp")) {
         ok = rampSignal(c, sigTag, float(num("vInit", 0)), float(num("vFinal", 0)), float(num("rate", 0.05)),
                         float(num("interval", 0.04)), &f, &error);
-        out << f;
+        if (ok) withDtaq(MakeRamp);
+    } else if (t == QLatin1String("updn")) {
+        ok = updnSignal(c, sigTag, float(num("vInit", 0)), float(num("vApex", 0.2)), float(num("vFinal", 0)),
+                        float(num("rate", 0.05)), float(num("rateDown", num("rate", 0.05))), float(num("interval", 0.04)), &f,
+                        &error);
+        if (ok) withDtaq(MakeUpdn);
     } else if (t == QLatin1String("cycle")) {
         const float v[4] = {float(num("vInit", 0)), float(num("v1", 0)), float(num("v2", 0)), float(num("vFinal", 0))};
         const float r[3] = {float(num("rate0", num("rate", 0.05))), float(num("rate1", num("rate", 0.05))),
@@ -69,6 +97,19 @@ int encodeOnly(const QString &json) {
         const float h[3] = {float(num("hold0", 0)), float(num("hold1", 0)), float(num("hold2", 0))};
         ok = cycleSignal(c, sigTag, v, r, h, float(num("interval", 0.04)), int(num("cycles", 1)), &f, &error);
         out << f;
+    } else if (t == QLatin1String("eisd")) {   // one frequency at a DC potential (vs reference), as a vendor script
+        const float a = float(num("vacV", 0.01));
+        out += setVoltage(float(num("vdc", 0)));
+        out << pstatInt(Cell, CellOn);
+        out += eisStart(sigTag, num("frequency", 1000), a);
+        out += stopDtaq(sigTag);
+        out += closePstat(0);
+        out += releaseDtaq(MakeEis, sigTag);
+    } else if (t == QLatin1String("pstat")) {   // one setter: {"code":"0444","int":7} or {"code":"045a","float":0.1}
+        const uint16_t code = uint16_t(o.value(QStringLiteral("code")).toString().toUInt(nullptr, 16));
+        if (code == 0x045a) out += setVoltage(float(num("float", 0)));
+        else if (o.contains(QStringLiteral("float"))) out << pstatFloat(code, float(num("float", 0)));
+        else out << pstatInt(code, int(num("int", 0)));
     } else {
         Step s;
         if (t == QLatin1String("hold")) s.kind = Technique::Hold;
@@ -103,16 +144,16 @@ int encodeOnly(const QString &json) {
         if (ok) {
             out = p.setup;
             if (p.eis) {
-                const float ampl = float(s.vacMv / 1000.0);
-                for (double fr : p.frequencies)
-                    out << eisCreate(p.dtaqTag, fr, ampl) << pstatInt(DDSRange, std::fabs(ampl) <= 0.1266f ? 0 : 1)
-                        << attachDtaq(p.dtaqTag) << dtaqFlags(p.dtaqTag) << dtaqArm(p.dtaqTag, 1) << dtaqRun(p.dtaqTag)
-                        << dtaqStop(p.dtaqTag) << destroy(MakeEis, p.dtaqTag);
+                for (int k = 0; k < p.frequencies.size(); ++k) {
+                    if (k) out += eisNext(p.dtaqTag);
+                    out += eisStart(p.dtaqTag, p.frequencies[k], p.amplitude);
+                }
             } else {
-                out << attachDtaq(p.dtaqTag) << dtaqFlags(p.dtaqTag) << dtaqArm(p.dtaqTag, 1) << dtaqRun(p.dtaqTag)
-                    << dtaqStop(p.dtaqTag);
+                out += p.start;
             }
-            out += p.teardown;
+            const bool done = o.value(QStringLiteral("done")).toBool(false);
+            out += done ? p.stopDone : p.stop;
+            out += done ? p.teardownDone : p.teardown;
         }
     }
     if (!ok) {
