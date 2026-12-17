@@ -1076,7 +1076,8 @@ bool readNeware(const QString &path, CyclerData *out, QString *error) {
     *out = CyclerData();
     out->path = path;
     QByteArray bytes;
-    if (!readFileShared(path, &bytes, error)) return false;
+    // the same snapshot reader as Listen's history: never a QFile on BTS's files
+    if (!readFileShared(path, &bytes, error, -1, insideBtsFolder(path))) return false;
     if (bytes.startsWith("PK\x03\x04")) return readNdaxData(path, bytes, out, error);
     if (!bytes.startsWith("NEWARE"))
         return fail(error, QStringLiteral("not a Neware file (unknown header)"));

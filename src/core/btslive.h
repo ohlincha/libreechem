@@ -265,7 +265,9 @@ private:
     QMap<QString, BtsUnknown> unknown_;
     bool unknownChanged_ = false;
     double lastTick_ = 0;
-    static constexpr size_t RowLimit = 20000;
+    // records kept per test (about 200 bytes each): 11 days at one record a second, a year at one per 30 s; beyond it
+    // the oldest go (marked as outside the window). Disk-backed storage for longer runs: later
+    static constexpr size_t RowLimit = 1000000;
 };
 
 // ---- the simulated cycler: a capture of a unit with several channels running a simulated cell each, as the network

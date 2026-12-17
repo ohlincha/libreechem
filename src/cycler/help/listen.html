@@ -30,7 +30,8 @@ was off or LibreCycler closed) are listed in the findings by record number.</p>
 that changed, and works out from their records which test heard each file belongs to. The findings then say
 "History from BTS's file …: records 1–N". A file is matched once BTS has saved records that were also heard
 (BTS saves every few minutes), so the history appears a few minutes after listening begins. BTS is not disturbed:
-its files are only read, with full sharing, and closed at once. A file in a format LibreCycler does not read is
+its files are only read, with full sharing, once BTS has left them alone for a minute, and closed at once; only local
+folders are looked at. A file in a format LibreCycler does not read is
 named in the findings and listening goes on.</p>
 <p>On another PC, export the test from BTS as .ndax and open it with File ▸ Open while the session is shown: its
 records fill the gaps, matched by record number, and the test is analysed from its start.</p>
@@ -39,7 +40,7 @@ records fill the gaps, matched by record number, and the test is analysed from i
 
 <h3>Recording</h3>
 <p>While listening, everything heard on the port is kept in the recording folder (Documents/LibreCycler/capture
-unless changed in the Live session dialog) as pcapng files of up to 100 MB; the last 50 files are kept. The files
+unless changed in the Live session dialog; a local folder only, never a network drive) as pcapng files of up to 100 MB; the last 50 files are kept. The files
 open in Wireshark, and in LibreCycler with File ▸ Replay a capture. Message types LibreCycler does not know are
 counted in unknown-messages.csv in the same folder. Use File ▸ Open capture folder to see the recordings.</p>
 

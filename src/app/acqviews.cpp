@@ -184,6 +184,7 @@ SetupView::SetupView(QWidget *parent) : QWidget(parent) {
     auto addFrom = [this](int page, int stepIndex, const std::function<void(SequenceStep &)> &adjust) {
         SequenceStep q = defaultSequence(page).steps.value(stepIndex);
         if (adjust) adjust(q);
+        q.analysed = q.analysed && pageOfTopic(seq_.topic) == page;   // into another method's sequence: measured only
         const int at = current() + 1;
         seq_.steps.insert(std::clamp(at, 0, int(seq_.steps.size())), q);
         rebuildSteps();
@@ -281,7 +282,9 @@ SetupView::SetupView(QWidget *parent) : QWidget(parent) {
     auto *settingsScroll = new QScrollArea(right);
     settingsScroll->setFrameShape(QFrame::NoFrame);
     settingsScroll->setWidgetResizable(true);
+    settingsScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);   // only a long form scrolls, and only down
     settings_ = new QWidget(settingsScroll);
+    settings_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);   // the panel's width, as before
     settingsScroll->setWidget(settings_);
     rv->addWidget(settingsScroll, 1);
     startWhy_ = muted(QString(), right);

@@ -20,8 +20,12 @@ battery cycler possibly later). C++17/Qt6 (like LibreDrop); installers by GitHub
   `BTS_CAPTURE=a.pcapng,b.pcapng` (private captures, beryllium `~/work/instruments/bts/`); live path:
   `BTS_LIVE_LO=1 unshare -rn sh -c 'ip link set lo up; ./test_btslive liveLoopback'`. Captures are private: never commit.
   BTS's own files (`core/btsfiles.*`, on the BTS PC): BTS folder from registry/service/default paths (or the dialog's
-  setting), polled every 30 s, read with full sharing and closed at once (never written or locked), .ndc/.ndax/.raw
-  matched to tests heard by identity or by records that agree, merged by record number; `test_btsfiles`
+  setting), polled every 30 s; local paths only (no UNC/network/removable drives, no links), only files untouched for
+  60 s, read whole (≤ 256 MiB) with full sharing into memory and closed at once (`readFileShared`, never QFile, never
+  written or locked; File ▸ Open of a .nda/.ndax uses the same reader), .ndc/.ndax/.raw matched to tests heard by
+  identity or by informative records that agree (offsets consistent, no duplicate record numbers), merged by record
+  number (a changed file's rows are replaced); capture only on real local adapters, Npcap only from System32 paths;
+  per-test window of 1M records; `test_btsfiles`
   (`BTS_NDAX=a.ndax,... ` runs real files laid out as BTSServer keeps them); hooks `LIBRECYCLER_BTSDIR=folder`
   (also for replays), `LIBRECYCLER_BTSPOLL=seconds`.
   LibreCycler is listen-only: no sending code exists; a test enforces it (`test_btslive listenOnly`).

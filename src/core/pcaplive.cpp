@@ -266,7 +266,7 @@ bool LiveCapture::open(const QString &name, quint16 port, QString *error, bool p
                 return false;
             }
             // room for bursts (the unit sends its backlog quickly after BTS was away): 32 MB
-            if (l.setBufferSize) l.setBufferSize(h, probing ? 256 * 1024 : 4 * 1024 * 1024);
+            if (l.setBufferSize) l.setBufferSize(h, probing ? 256 * 1024 : 32 * 1024 * 1024);   // probing: small, many at once
             const int r = l.activate(h);
             if (r < 0) {
                 const QString e = QString::fromLocal8Bit(l.geterr(h));
@@ -292,7 +292,7 @@ bool LiveCapture::open(const QString &name, quint16 port, QString *error, bool p
     }
     BpfProgram prog{0, nullptr};
     const QByteArray plain = QStringLiteral("tcp port %1").arg(port).toLatin1();
-    const QByteArray vlan = plain + " or (vlan and " + plain + " or (vlan and " + plain + "))";
+    const QByteArray vlan = plain + " or (vlan and " + plain + ")";   // also tagged frames (parseTcp skips the tags)
     int compiled = -1;
     if (l.datalink(h) == LinkEthernet) compiled = l.compile(h, &prog, vlan.constData(), 1, 0xffffffff);
     if (compiled != 0) compiled = l.compile(h, &prog, plain.constData(), 1, 0xffffffff);

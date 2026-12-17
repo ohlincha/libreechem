@@ -721,8 +721,21 @@ void MainWindow::saveReport() {
 
 QVector<View> MainWindow::allViews() const {
     const Page *p = page();
-    if (blocks(p->result().findings)) return {};
     QVector<View> v = p->views();
+    if (blocks(p->result().findings)) {
+        // not reportable: the measured data only (the first plot), without fitted lines, derived tables and plots or
+        // the samples comparison, on screen and in the report
+        const QColor fit(220, 110, 20);
+        for (const View &x : v) {
+            if (!x.tableHeaders.isEmpty()) continue;
+            View raw = x;
+            raw.series.erase(std::remove_if(raw.series.begin(), raw.series.end(),
+                                            [&](const Plot::Series &s) { return s.color == fit; }),
+                             raw.series.end());
+            return {raw};
+        }
+        return {};
+    }
     if (!p->comparable()) return v;
     QVector<SavedResult> saved = SampleStore::instance().forMethod(p->title());
     const Result current = p->result();

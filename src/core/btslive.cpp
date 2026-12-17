@@ -38,15 +38,17 @@ void put(QByteArray &b, int at, T v) {
     std::memcpy(b.data() + at, &v, sizeof(T));
 }
 
-constexpr qsizetype kFlowLimit = 64;
-constexpr qsizetype kChannelLimit = 128;
-constexpr qsizetype kTestLimit = 256;
+constexpr qsizetype kFlowLimit = 256;      // TCP connections followed at once (idle ones expire)
+constexpr qsizetype kChannelLimit = 1024;   // channels kept (idle ones go first)
+constexpr qsizetype kTestLimit = 2048;     // tests kept (ones not running go first)
 constexpr double kMaxTestSeconds = 100.0 * 366 * 86400;
 
+// records: the test time bounds the step time. Status messages: their "test time" field is not that (values near
+// 1e16 in the downstairs capture), so it is not checked there
 template <class Reading>
-bool validReading(const Reading &r) {
-    return r.channel >= 1 && r.channel <= 256 && r.testTime <= kMaxTestSeconds &&
-           r.stepTime <= r.testTime + 1 &&
+bool validReading(const Reading &r, bool times = true) {
+    return r.channel >= 1 && r.channel <= 256 && (!times || (r.testTime <= kMaxTestSeconds && r.stepTime <= r.testTime + 1)) &&
+           std::isfinite(r.stepTime) && r.stepTime >= 0 &&
            std::isfinite(r.v) && std::abs(r.v) < 100 && std::isfinite(r.i) &&
            std::isfinite(r.qCharge) && std::isfinite(r.qDischarge) &&
            std::isfinite(r.eCharge) && std::isfinite(r.eDischarge);
@@ -317,7 +319,7 @@ bool decodeStatusA(const char *b, int len, BtsStatus *s) {
     s->eDischarge = std::fabs(double(le<qint64>(b + 57))) * m / 3.6e6;
     s->testTime = double(le<quint64>(b + 73)) / 1000;
     s->testId = le<quint32>(b + 89);
-    return validReading(*s);
+    return validReading(*s, false);
 }
 
 QByteArray encodeStatusA(const BtsStatus &s) {
@@ -361,7 +363,7 @@ bool decodeStatusB(const char *b, int len, BtsStatus *s) {
     s->eDischarge = std::fabs(led(b + 58)) / 3.6e6;
     s->testTime = double(le<quint64>(b + 70)) / 1000;
     s->testId = le<quint32>(b + 90);
-    return validReading(*s);
+    return validReading(*s, false);
 }
 
 const BtsStatus *btsReading(const BtsChannelInfo &c) {

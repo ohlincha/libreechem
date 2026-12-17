@@ -192,7 +192,13 @@ bool G1010Instrument::connectOver(std::unique_ptr<G1010Link::Transport> t, QStri
     error->clear();
     link_ = std::make_unique<G1010Link>(std::move(t));
     id_ = {};
-    return handshake(error);
+    if (!handshake(error)) return false;
+    // after a run whose cell-off was not confirmed: switch it off again; runs stay blocked until that is confirmed
+    if (cellOffUnconfirmed_ && experimentsEnabled()) {
+        QString why;
+        cellOffUnconfirmed_ = !switchCellOff(&why);
+    }
+    return true;
 }
 
 // the connect sequence, message for message as the vendor software sends it on finding the instrument
@@ -268,7 +274,7 @@ bool G1010Instrument::run(const Step &s, double ocp, const std::function<void(co
     if (!error) error = &local;
     error->clear();
     if (cellOffUnconfirmed_) {
-        *error = QStringLiteral("Cell-off state unconfirmed. Further runs are blocked.");
+        *error = QStringLiteral("The cell was not confirmed off after the last run: reconnect the instrument.");
         return false;
     }
     if (!experimentsEnabled()) {
@@ -285,27 +291,43 @@ bool G1010Instrument::run(const Step &s, double ocp, const std::function<void(co
     for (const QByteArray &f : p.setup)
         if (!(ok = link_->send(f, nullptr, 5000, error))) break;
     bool done = false;
-    if (ok) ok = p.eis ? runEis(p, s, onPoint, stop, error) : runDtaq(p, s, onPoint, stop, &done, error);
-    QString shutdownError;
-    // The CellOff order has no reply. Until a readback is verified, a sent
-    // order alone cannot release the fault latch, including after USB loss.
-    const bool offSent = link_->send(pstatInt(Cell, CellOff), nullptr, 1000, &shutdownError);
-    cellOffUnconfirmed_ = true;
-    if (!offSent) {
-        *error += (error->isEmpty() ? QString() : QStringLiteral(" ")) + shutdownError;
-    } else {
-        const auto stopFrames = done ? p.stopDone : p.stop;
-        for (const auto &frame : stopFrames)
-            if (getShort(frame, 4) != Cell && !link_->send(frame, nullptr, 1000, &shutdownError)) break;
-        if (shutdownError.isEmpty()) {
-            const auto teardown = done ? p.teardownDone : p.teardown;
-            for (const auto &frame : teardown)
-                if (!link_->send(frame, nullptr, 1000, &shutdownError)) break;
-        }
+    try {
+        if (ok) ok = p.eis ? runEis(p, s, onPoint, stop, error) : runDtaq(p, s, onPoint, stop, &done, error);
+    } catch (...) {   // whatever happened while measuring, the cell is switched off below
+        ok = false;
+        *error = QStringLiteral("The run failed.");
     }
-    if (!error->isEmpty()) *error += QLatin1Char(' ');
-    *error += QStringLiteral("Cell-off state unconfirmed. Further runs are blocked.");
-    return false;
+    // the cell off first, on every path (also after a fault or a lost USB link), and confirmed; then the vendor's stop
+    // and teardown without their own cell-off. An unconfirmed cell-off blocks every further run until reconnected
+    QString offError;
+    const bool off = switchCellOff(&offError);
+    cellOffUnconfirmed_ = !off;
+    QString e2;
+    for (const QByteArray &f : done ? p.stopDone : p.stop)
+        if (getShort(f, 4) != Cell && !link_->send(f, nullptr, 1000, &e2)) break;
+    if (e2.isEmpty())
+        for (const QByteArray &f : done ? p.teardownDone : p.teardown)
+            if (!link_->send(f, nullptr, 1000, &e2)) break;
+    if (!off) {
+        *error = (error->isEmpty() ? QString() : *error + QLatin1Char(' ')) +
+                 QStringLiteral("The cell could not be confirmed off (%1): switch it off at the instrument and reconnect.").arg(offError);
+        return false;
+    }
+    if (ok && stop) error->clear();
+    return ok && !stop;
+}
+
+// The cell-off order has no answer of its own. A request sent after it on the same pipe is answered only once the
+// order before it has been taken (the instrument handles its messages in turn), so that answer confirms the cell-off.
+// (Untested on the instrument: measuring stays locked until a recording confirms the messages.)
+bool G1010Instrument::switchCellOff(QString *why) {
+    why->clear();
+    if (!link_) {
+        *why = QStringLiteral("not connected");
+        return false;
+    }
+    Message a;
+    return link_->send(pstatInt(Cell, CellOff), nullptr, 1000, why) && link_->request(TagPstat, 0x049c, {}, &a, 2000, why);
 }
 
 bool G1010Instrument::runDtaq(const Plan &p, const Step &s, const std::function<void(const Point &)> &onPoint,
@@ -365,7 +387,9 @@ bool G1010Instrument::runDtaq(const Plan &p, const Step &s, const std::function<
         if (*done || settled) break;
         // all points in: a moment for the instrument's own end (then the stop is the vendor's shorter one)
         if (p.expectedPoints && got >= p.expectedPoints && quiet.elapsed() > 2000) break;
-        if (clock.elapsed() / 1e3 > expectedS + quietS + 10 || quiet.elapsed() / 1e3 > quietS) break;
+        // a hard end (the step's length and a margin) and a progress one (no new point for a while)
+        if (expectedS > 0 && clock.elapsed() / 1e3 > 1.02 * expectedS + quietS + 10) break;
+        if (got > 0 && quiet.elapsed() / 1e3 > quietS) break;
         if (got == 0 && clock.elapsed() / 1e3 > 10 + 2 * double(p.period)) {
             *error = QStringLiteral("The instrument sent no points.");
             result = false;

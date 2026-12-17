@@ -160,6 +160,8 @@ private slots:
         QVERIFY(near(d.rInf, r0, 0.05));
         QVERIFY(d.meanError < 0.03);
         QVERIFY(d.peaks[0].last <= d.peaks[1].first);
+        QVERIFY(near(d.peaks[0].r + d.peaks[1].r, d.rPol, 0.01));   // the peaks share the area, none counted twice
+        QVERIFY2(d.lambda < 0.1, qPrintable(QString::number(d.lambda)));   // the corner, not the bend at large λ
         in.lambda = 0.001;
         QVERIFY(distributionOfRelaxationTimes(in, &d).reportable());
         QCOMPARE(d.lambdaSelector, QStringLiteral("Fixed"));

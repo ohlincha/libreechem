@@ -231,7 +231,10 @@ Result distributionOfRelaxationTimes(const DrtInput &in, DrtDetail *detail) {
             if (in.choice == DrtInput::Gcv && g < best) best = g, lambda = lam;
         }
         if (in.choice == DrtInput::LCurve) {
-            // Increasing λ traces a clockwise corner in (log residual, log roughness).
+            // curvature of (log ρ, log η) against log λ: the corner (the roughness falling steeply at a nearly constant
+            // residual, then the residual rising at a nearly constant roughness) turns counter-clockwise as λ grows,
+            // so it is the largest positive curvature (Hansen & O'Leary 1993); the bend at large λ, where the solution
+            // is smoothed away, has negative curvature and is not the corner
             int bestK = -1;
             double bestKappa = 0;
             for (int k = 2; k + 2 < lr.size(); ++k) {
@@ -239,7 +242,7 @@ Result distributionOfRelaxationTimes(const DrtInput &in, DrtDetail *detail) {
                 const double r2 = (lr[k + 2] - 2 * lr[k] + lr[k - 2]) / 4, e2 = (le[k + 2] - 2 * le[k] + le[k - 2]) / 4;
                 const double den = std::pow(r1 * r1 + e1 * e1, 1.5);
                 if (!(den > 0) || !(r1 > 0) || !(e1 < 0)) continue;
-                const double kappa = (r2 * e1 - r1 * e2) / den;
+                const double kappa = (r1 * e2 - r2 * e1) / den;
                 if (kappa > bestKappa) bestKappa = kappa, bestK = k;
             }
             if (bestK >= 0) {

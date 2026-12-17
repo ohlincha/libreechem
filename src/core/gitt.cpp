@@ -272,6 +272,9 @@ Result titration(const GittInput &in, GittDetail *detail) {
         r.findings << make(Finding::Note, in.geometry == PittGeometry::Sphere
             ? QStringLiteral("Sphere model with the entered radius.")
             : QStringLiteral("Slab model with one blocked face."));
+    else
+        r.findings << make(Finding::Note, QStringLiteral("L = m·V_M/(M·S) assumes a dense film of the area entered; for particles the "
+                                                         "area is the particles' surface (or enter their radius as the length)."));
     r.values << Quantity{d.pitt ? QStringLiteral("Diffusion coefficient (PITT, median)") : QStringLiteral("Diffusion coefficient (GITT, median)"),
                          QStringLiteral("cm²/s"), d.dMedian, d.dMedianErr};
     if (!d.pitt && std::isfinite(d.dSqrtMedian))
