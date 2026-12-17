@@ -3,6 +3,7 @@
 //   LIBREECHEM_SHOT=out.png,SECONDS[,TAB]   save a screenshot (of plot tab TAB) and quit
 //   LIBREECHEM_REPORT=out.pdf               also write the report (pdf or txt) before quitting
 //   LIBREECHEM_HELP=topic                   open that help page; the screenshot is of the help
+#include "circuitview.h"
 #include "app/helpwindow.h"
 #include "app/mainwindow.h"
 #include "app/theme.h"
@@ -42,6 +43,12 @@ int main(int argc, char **argv) {
     for (const QString &name : qEnvironmentVariable("LIBREECHEM_CHECK").split(',', Qt::SkipEmptyParts))
         for (QCheckBox *b : w.findChildren<QCheckBox *>(name)) b->setChecked(true);
     if (qEnvironmentVariableIsSet("LIBREECHEM_HELP")) HelpWindow::show(qEnvironmentVariable("LIBREECHEM_HELP"), &w);
+    // LIBREECHEM_BUILDER=CODE opens the circuit builder on that circuit (the screenshot is of the builder)
+    if (qEnvironmentVariableIsSet("LIBREECHEM_BUILDER")) {
+        auto *b = new CircuitBuilder(qEnvironmentVariable("LIBREECHEM_BUILDER"), &w);
+        b->setAttribute(Qt::WA_DeleteOnClose);
+        b->show();
+    }
     const QString shot = qEnvironmentVariable("LIBREECHEM_SHOT");
     if (!shot.isEmpty()) {
         const QString path = shot.section(',', 0, 0);
@@ -53,7 +60,7 @@ int main(int argc, char **argv) {
             if (!rep.isEmpty()) w.saveReportTo(rep);
             QWidget *shotOf = &w;
             for (QWidget *t : QApplication::topLevelWidgets())
-                if (t->isVisible() && t->windowTitle() == QLatin1String("LibreEchem help")) shotOf = t;
+                if (t->isVisible() && (t->windowTitle() == QLatin1String("LibreEchem help") || t->windowTitle() == QLatin1String("Build a circuit"))) shotOf = t;
             shotOf->grab().save(path);
             QApplication::quit();
         });
