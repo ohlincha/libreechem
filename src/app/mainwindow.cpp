@@ -441,12 +441,15 @@ void MainWindow::runFinished(bool completed, const QString &error) {
     // the run's own method and cell (Set up may have changed since Start); a stopped run's files are still opened, and
     // their checks say they are incomplete
     const echem::Sequence &seq = runner_->sequence();
-    if (seq.page >= 0 && seq.page < pages_.size() && !runner_->analysedFiles().isEmpty()) {
+    int page = seq.page;
+    for (int i = 0; !seq.topic.isEmpty() && i < pages_.size(); ++i)   // corrosion / kinetics: the page by its topic
+        if (pages_[i]->helpTopic() == seq.topic) page = i;
+    if (page >= 0 && page < pages_.size() && !runner_->analysedFiles().isEmpty()) {
         // a run's files replace whatever the page held: never mixed with an earlier run or cell
-        pages_[seq.page]->clearData();
-        pages_[seq.page]->setSample(runner_->cell().name);
-        pages_[seq.page]->setElectrodes(runner_->cell().electrodes);
-        openFiles(seq.page, runner_->analysedFiles());
+        pages_[page]->clearData();
+        pages_[page]->setSample(runner_->cell().name);
+        pages_[page]->setElectrodes(runner_->cell().electrodes);
+        openFiles(page, runner_->analysedFiles());
     }
     if (resultsWhenDone_) showView(2);
     updateHeader();

@@ -1,0 +1,29 @@
+<h2>Charge transfer</h2>
+<p>The exchange current density from the charge-transfer resistance of an impedance spectrum measured at the
+equilibrium potential of a redox couple; or, on a corroding metal at its corrosion potential, the corrosion current from
+the polarisation resistance.</p>
+<h3>Measuring</h3>
+<ul>
+<li>A spectrum at the open circuit (0 V against Eoc) after the potential has settled, 5–10 mV rms, down to a frequency
+where the charge-transfer arc has closed (0.1 Hz or lower).</li>
+<li>The cell resistance (R₀) from the same spectrum is the one to enter on the Corrosion page.</li>
+</ul>
+<h3>Calculation</h3>
+<ul>
+<li>The circuit is fitted as on the Impedance page (over the points that pass the Kramers–Kronig check); R₁ is the
+charge-transfer resistance.</li>
+<li><b>Redox couple</b> [1]: j₀ = RT / (n F R<sub>ct</sub> A). With equal concentrations C of both forms, the standard
+rate constant k⁰ = RT / (n² F² A R<sub>ct</sub> C).</li>
+<li><b>Corroding metal</b> [2]: R₁·A is the polarisation resistance Rp; icorr = B/Rp with the Stern–Geary B you enter,
+and the corrosion rate as on the Corrosion page.</li>
+</ul>
+<h3>What is checked</h3>
+<ul>
+<li>The spectrum's own checks (Kramers–Kronig, overloads) and the fit's (parameters determined).</li>
+<li>R₁ not determined (the arc does not close): no result.</li>
+<li>A DC potential away from the open circuit; an amplitude above 10 mV.</li>
+</ul>
+<h3>References</h3>
+<p>[1] A. J. Bard, L. R. Faulkner, <i>Electrochemical Methods: Fundamentals and Applications</i>, 2nd ed., Wiley,
+2001, ch. 3.<br>
+[2] M. Stern, A. L. Geary, <i>J. Electrochem. Soc.</i> 104 (1957) 56.</p>

@@ -47,6 +47,12 @@ struct Step {
     double areaCm2 = 1;
     double t0 = 0;                 // Hold: the cell has been held at this potential for t0 s already (continuing after a
                                    // spectrum taken at the same potential); times run on from t0
+    // corrosion and electrode kinetics (see core/corrosion.h)
+    QString tag;                   // the file's TAG (TAFEL, POLRES, CYCPOL, ...); empty: from the technique
+    double rpm = 0;                // Sweep: rotating disc electrode speed (0: not rotating)
+    double apexI = 0;              // Sweep: reverse once |I| reaches this (A; cyclic polarisation), 0: at the limit only
+    double msTo = kNaN;            // Eis: a Mott-Schottky series, the DC potential stepping from vdc to msTo (NaN: one)
+    double msStep = 0.05;          // V between the potentials of the series
 };
 
 struct Point {

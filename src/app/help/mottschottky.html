@@ -1,0 +1,32 @@
+<h2>Mott–Schottky</h2>
+<p>The space-charge capacitance of a semiconductor electrode against potential: the flat-band potential and the donor
+(n-type) or acceptor (p-type) density.</p>
+<h3>Measuring</h3>
+<ul>
+<li>Impedance at one or more fixed frequencies (e.g. 0.5, 1 and 5 kHz) while the DC potential steps through the
+depletion region in 25–50 mV steps, 5–10 mV rms. Gamry's Mott–Schottky file holds the sweep; one spectrum per potential
+works too.</li>
+<li>Several frequencies show whether the result depends on frequency (it should not).</li>
+</ul>
+<h3>Calculation</h3>
+<ul>
+<li>C = −1/(2πf·Z'') per area (series RC). The widest straight stretch of 1/C² against E (at least 5 points or 30 %
+of them, r² ≥ 0.99) is fitted.</li>
+<li>Mott–Schottky [1]: 1/C² = ±2/(e ε ε<sub>0</sub> N) · (E − E<sub>fb</sub> ∓ kT/e). A positive slope is n-type,
+negative p-type. E<sub>fb</sub> is where the line reaches 1/C² = 0, less kT/e (n-type) or plus kT/e (p-type);
+N = 2/(e ε ε<sub>0</sub> |slope|), which needs the relative permittivity ε of your material.</li>
+<li>The frequency reported is the one with the phase nearest 90° (most capacitive); the uncertainty of E<sub>fb</sub>
+combines the line's with half the spread over the frequencies.</li>
+</ul>
+<h3>What is checked</h3>
+<ul>
+<li>E<sub>fb</sub> moving by more than 50 mV between frequencies, N by more than 20 % (frequency dispersion: surface
+states, roughness, porosity).</li>
+<li>A phase far from 90° (the series capacitance holds other contributions).</li>
+<li>No straight stretch; a stretch covering less than half the potentials; one frequency only.</li>
+</ul>
+<p>A Mott–Schottky plot assumes a flat, uniformly doped electrode without surface states. On nanostructured or porous
+films the numbers are estimates.</p>
+<h3>References</h3>
+<p>[1] K. Gelderman, L. Lee, S. W. Donne, Flat-band potential of a semiconductor: using the Mott–Schottky equation,
+<i>J. Chem. Educ.</i> 84 (2007) 685.</p>

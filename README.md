@@ -22,22 +22,27 @@ it can be copied or reported, and the findings say what to do when it doesn't.
   window (threshold and tangent onset), cyclic voltammetry (peaks, b-value, capacitive share, Randles–Ševčík D),
   chronoamperometry (charge, steady state, decay time, Cottrell D), galvanostatic cycling of symmetric Na/Li cells
   (overpotential per cycle, short circuits, Sand's transition time; V/I of a resistor), charge–discharge of
-  capacitors and batteries (capacitance, ESR, efficiencies, retention, self-discharge), cell constant and instrument
-  check.
+  capacitors and batteries (capacitance, ESR, efficiencies, retention, self-discharge), corrosion (Tafel slopes and
+  icorr with a Butler–Volmer fit and Tafel lines, polarisation resistance, corrosion rate by ASTM G102, cyclic
+  polarisation: breakdown and repassivation potentials, corrosion potential and its drift), rotating disc (Levich D or
+  n, Koutecký–Levich kinetic current), Mott–Schottky (flat-band potential, carrier density, frequency dispersion),
+  exchange current from the charge-transfer resistance, cell constant and instrument check.
 - Reads its own files, Gamry .DTA files and CSV. *File ▸ Open* puts a run of its own back into its method as if just
   measured, and any other file into the method for its kind; a file of the wrong kind in an input says where it
   belongs. A CV run steps through several scan rates in one file; Gamry's one file per rate works too. An overloaded
   rate stops, is kept apart, and the faster rates are skipped.
 - *Set up* has a ready sequence for every analysis (rest, conditioning, spectra, polarisation, sweeps, steps, cycling)
   and the single techniques (open circuit, impedance, constant potential, constant current, sweep); every one runs in
-  the simulator (a dummy cell, a resistor, blocking and sodium cells, a redox couple, a capacitor) for practice.
+  the simulator (a dummy cell, a resistor, blocking and sodium cells, a redox couple, a capacitor, corroding steel, a
+  stainless steel that pits, a rotating disc, a semiconductor) for practice.
 - Uncertainties (k = 1) on every result, a comparison across samples, PDF and text reports with all plots, inputs,
   findings and the method's references.
 
 ![LibreEchem: cyclic voltammetry over five scan rates (simulated redox couple)](docs/libreechem.png)
 
 Command line checker (`echemcheck`, every method): `--summary FILE…` (the checks, one line per file), `--impedance`,
-`--conductivity`, `--macmullin`, `--bv`, `--window`, `--cv`, `--ca`, `--cp`, `--gcd`, `--cell-constant`, `--instrument`;
+`--conductivity`, `--macmullin`, `--bv`, `--window`, `--cv`, `--ca`, `--cp`, `--gcd`, `--cell-constant`, `--instrument`,
+`--corrosion`, `--rde`, `--mott-schottky`, `--kinetics`; `--simulate KEY DIR` writes a simulator run's files;
 `echemcheck` alone lists the options.
 
 ## LibreCycler

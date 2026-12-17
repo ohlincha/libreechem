@@ -44,6 +44,10 @@ QString SimInstrument::name() const {
     case RedoxCell: return QStringLiteral("Simulator: redox couple (1 mM, 3 mm disc)");
     case CapacitorCell: return QStringLiteral("Simulator: capacitor (0.5 F)");
     case ResistorCell: return QStringLiteral("Simulator: resistor (1 kΩ)");
+    case CorrodingCell: return QStringLiteral("Simulator: corroding steel (1 cm²)");
+    case PassiveCell: return QStringLiteral("Simulator: stainless steel in chloride (1 cm²)");
+    case RdeCell: return QStringLiteral("Simulator: rotating disc (1 mM, 5 mm disc)");
+    case SemiconductorCell: return QStringLiteral("Simulator: n-type oxide electrode (1 cm²)");
     }
     return {};
 }
@@ -64,6 +68,10 @@ double SimInstrument::ocpNow() const {
     case RedoxCell: return kOcpRedox;
     case CapacitorCell: return m_vc;
     case ResistorCell: return 0;
+    case CorrodingCell: return -0.45 + 0.03 * std::exp(-m_age / 900);   // settling after immersion
+    case PassiveCell: return -0.15 + 0.05 * (1 - std::exp(-m_age / 1200));   // the passive film thickening
+    case RdeCell: return 0.05;
+    case SemiconductorCell: return -0.2;
     }
     return 0;
 }
@@ -81,6 +89,13 @@ cd SimInstrument::impedance(double f) const {
         const cd zq = 1.0 / (kQi * std::pow(jw, kNi));
         return kRb + 1.0 / (1.0 / interfaceR() + 1.0 / zq) + kSigmaW * cd(1, -1) / std::sqrt(w);
     }
+    case CorrodingCell: {   // Ru + Rp ‖ Cdl at the corrosion potential: Rp = B/icorr
+        const double b = 0.070 * 0.120 / (std::log(10.0) * (0.070 + 0.120)), rp = b / 5e-6;
+        return 2.0 + 1.0 / (m_area / rp + 40e-6 * m_area * std::pow(jw, 0.9));   // a CPE double layer, as on real metals
+    }
+    case PassiveCell: return 5.0 + 1.0 / (m_area / 2e5 + 30e-6 * m_area * std::pow(jw, 0.9));
+    case RdeCell: return 30.0 + 1.0 / (m_area / 100.0 + jw * 20e-6 * m_area);
+    case SemiconductorCell: return impedanceAt(f, ocpNow());
     }
     return 0;
 }
@@ -107,6 +122,7 @@ void SimInstrument::wait(double simSeconds, const std::atomic_bool &stop) {
 bool SimInstrument::run(const Step &s, double ocp, const std::function<void(const Point &)> &onPoint, const std::atomic_bool &stop,
                         QString *error) {
     if (error) error->clear();
+    if (m_cell >= CorrodingCell) return runKinetics(s, ocp, onPoint, stop, error);
     auto abs = [&](double v) { return s.vsOcp ? v + ocp : v; };
     switch (s.kind) {
     case Technique::Ocp: {
@@ -191,6 +207,7 @@ bool SimInstrument::run(const Step &s, double ocp, const std::function<void(cons
                 i = ss + (i0 - ss) * std::exp(-t / kTau);
                 break;
             }
+            default: break;   // the kinetics cells run in runKinetics
             }
             Point p;
             p.t = t;
@@ -223,6 +240,7 @@ bool SimInstrument::run(const Step &s, double ocp, const std::function<void(cons
                 v = m_vc + i * kEsr;
                 break;
             case SodiumCell: v += i * (kRb + interfaceR()) + i * kRb * (1 / m_tPlus - 1) * (1 - std::exp(-tl / kTau)); break;
+            default: break;
             }
             Point p;
             p.t = t;
@@ -355,6 +373,7 @@ bool SimInstrument::run(const Step &s, double ocp, const std::function<void(cons
                         i = kF * area * kDiff * grad(cr) + cap;
                         break;
                     }
+                    default: break;
                     }
                     Point p;
                     p.t = t;
@@ -372,6 +391,198 @@ bool SimInstrument::run(const Step &s, double ocp, const std::function<void(cons
                 }
                 // a cycle (limit 1 → limit 2 → limit 1) ends with segments 2, 4, 6, ...; cycles number on across rates
                 if (!s.lsv && seg >= 2 && seg % 2 == 0) ++cycle;
+            }
+        }
+        return !stop;
+    }
+    }
+    return false;
+}
+
+// ------------------------------------------------------------------ corrosion, rotating disc, semiconductor
+
+namespace {
+// corroding steel
+constexpr double kIcorr = 5e-6, kBa = 0.070, kBc = 0.120, kRuCorr = 2.0, kCdlCorr = 40e-6;
+// passive alloy: passive current, pitting and repassivation potentials, pit growth
+constexpr double kIpass = 1e-6, kEpit = 0.35, kErp = 0.05, kPitStart = 1e-4, kPitGrowth = 0.004, kPitMax = 5e-3, kJpit = 1.0, kRuPass = 5.0;
+// rotating disc: oxidation of the reduced form only present at the start
+constexpr double kRdeC = 1e-6, kRdeD = 7e-6, kRdeNu = 0.01, kRdeK0 = 0.002, kRdeE0 = 0.25, kRuRde = 30;
+// semiconductor (n-type): flat band, donor density (cm^-3), permittivity
+constexpr double kEfb = -0.5, kNd = 1e19, kEpsR = 30, kRsSc = 20;
+}  // namespace
+
+cd SimInstrument::impedanceAt(double f, double e) const {
+    if (m_cell != SemiconductorCell) return impedance(f);
+    const double kT = kRT / kF, q = 1.602176634e-19, eps0 = 8.8541878128e-14;
+    const double x = std::max(0.005, e - kEfb - kT);
+    const double csc = std::sqrt(q * kEpsR * eps0 * kNd / (2 * x)) * std::pow(f / 1000, -0.01);   // F/cm², slight dispersion
+    const cd jw(0, 2 * kPi2 * f);
+    return kRsSc + 1.0 / (m_area / 1e7 + jw * csc * m_area);
+}
+
+double SimInstrument::kineticCurrent(double e, double rpm, double dt) {
+    switch (m_cell) {
+    case CorrodingCell: {
+        const double eta = e - ocpNow();
+        return kIcorr * (std::pow(10, eta / kBa) - std::pow(10, -eta / kBc));
+    }
+    case PassiveCell: {
+        if (dt > 0) {   // pits start at the pitting potential, grow while above the repassivation potential
+            if (m_pitArea == 0 && e >= kEpit) m_pitArea = kPitStart;
+            if (m_pitArea > 0) m_pitArea = e < kErp ? 0 : std::min(kPitMax, m_pitArea * std::exp(kPitGrowth * dt));
+        }
+        const double eta = e - ocpNow();
+        double i = kIpass * (1 - std::pow(10, -eta / 0.12)) + 1e-6 * std::pow(10, (e - 1.1) / 0.12);   // passive; oxygen
+        if (m_pitArea > 0 && e > kErp) i += m_pitArea * kJpit * (1 - std::exp(-(e - kErp) / 0.05));
+        return i;
+    }
+    case RdeCell: {
+        const double f = kF / kRT, omega = 2 * kPi2 * std::max(rpm, 1.0) / 60;
+        const double m = 0.620 * std::pow(kRdeD, 2.0 / 3) * std::sqrt(omega) * std::pow(kRdeNu, -1.0 / 6);   // cm/s
+        const double kf = kRdeK0 * std::exp(0.5 * f * (e - kRdeE0)), kb = kRdeK0 * std::exp(-0.5 * f * (e - kRdeE0));
+        return kF * kRdeC * kf / (1 + kf / m + kb / m);   // per cm²
+    }
+    case SemiconductorCell: return 1e-7 * (e - ocpNow());   // a small leakage
+    default: return 0;
+    }
+}
+
+bool SimInstrument::runKinetics(const Step &s, double ocp, const std::function<void(const Point &)> &onPoint, const std::atomic_bool &stop,
+                                QString *error) {
+    auto abs = [&](double v) { return s.vsOcp ? v + ocp : v; };
+    const double ru = m_cell == CorrodingCell ? kRuCorr : m_cell == PassiveCell ? kRuPass : m_cell == RdeCell ? kRuRde : kRsSc;
+    m_area = s.areaCm2 > 0 ? s.areaCm2 : 1;   // currents and impedances follow the area the file will carry
+    const double area = m_area;
+    const double cdl = (m_cell == CorrodingCell ? kCdlCorr : m_cell == RdeCell ? 20e-6 : 30e-6) * area;
+    // the current at an applied potential: the electrode sees it less the iR drop (bisection; the current rises with it)
+    auto solve = [&](double eApplied, double rpm) {
+        double lo = -0.5, hi = 0.5;
+        for (int it = 0; it < 90; ++it) {
+            const double mid = 0.5 * (lo + hi);
+            (mid - area * kineticCurrent(eApplied - mid * ru, rpm, 0) > 0 ? hi : lo) = mid;
+        }
+        return 0.5 * (lo + hi);
+    };
+    switch (s.kind) {
+    case Technique::Ocp: {
+        double t = 0, transient = 0;
+        std::uniform_real_distribution<double> u(0, 1);
+        QVector<double> hist;
+        while (t <= s.duration && !stop) {
+            if (m_cell == PassiveCell && u(m_rng) < 0.004) transient = -0.004;   // a metastable pit
+            Point p;
+            p.t = t;
+            p.v = ocpNow() + transient + noise(2e-5);
+            transient *= 0.6;
+            p.i = 0;
+            p.range = 3;
+            onPoint(p);
+            hist << p.v;
+            const int back = std::max(1, int(std::ceil(60 / s.interval)));
+            if (s.settleMvPerMin > 0 && hist.size() > back && t >= 60) {
+                const double drift = std::abs(hist.last() - hist[hist.size() - 1 - back]) * 1e3 / (back * s.interval / 60);
+                if (drift < s.settleMvPerMin) return true;
+            }
+            wait(s.interval, stop);
+            t += s.interval;
+        }
+        return !stop;
+    }
+    case Technique::Eis: {
+        const int n = std::max(2, int(std::round(std::abs(std::log10(s.fStart / s.fEnd)) * s.perDecade)) + 1);
+        QVector<double> vs{abs(s.vdc)};
+        if (std::isfinite(s.msTo) && s.msStep > 0) {   // a Mott-Schottky series
+            const double to = abs(s.msTo), dir = to >= vs[0] ? 1 : -1;
+            for (double v = vs[0] + dir * s.msStep; (to - v) * dir > -1e-9; v += dir * s.msStep) vs << v;
+        }
+        double t = 0;
+        for (double v : vs)
+            for (int k = 0; k < n && !stop; ++k) {
+                const double f = s.fStart * std::pow(s.fEnd / s.fStart, double(k) / (n - 1));
+                const cd z = impedanceAt(f, v);
+                Point p;
+                p.f = f;
+                p.z = cd(z.real() * (1 + noise(0.002)), z.imag() * (1 + noise(0.002)) + noise(0.001) * std::abs(z));
+                const double dt = std::max(1.0, 3.0 / f);
+                t += dt;
+                p.t = t;
+                p.v = v;
+                p.i = area * kineticCurrent(v, s.rpm, 0);
+                p.range = rangeFor(s.vacMv * 1e-3 * std::sqrt(2) / std::abs(z));
+                wait(dt, stop);
+                onPoint(p);
+            }
+        return !stop;
+    }
+    case Technique::Hold: {
+        double t = s.t0;
+        while (t <= s.t0 + s.duration && !stop) {
+            kineticCurrent(abs(s.value), s.rpm, s.interval);
+            const double i = solve(abs(s.value), s.rpm);
+            Point p;
+            p.t = t;
+            p.v = abs(s.value) + noise(2e-6);
+            p.i = i * (1 + noise(0.001));
+            p.range = rangeFor(i);
+            onPoint(p);
+            wait(s.interval, stop);
+            t += s.interval;
+        }
+        return !stop;
+    }
+    case Technique::Current: {
+        double t = 0;
+        while (t <= s.duration && !stop) {
+            double lo = -3, hi = 3;   // the electrode potential that carries the current
+            for (int it = 0; it < 80; ++it) {
+                const double mid = 0.5 * (lo + hi);
+                (area * kineticCurrent(mid, s.rpm, 0) > s.value ? hi : lo) = mid;
+            }
+            kineticCurrent(0.5 * (lo + hi), s.rpm, s.interval);
+            Point p;
+            p.t = t;
+            p.v = 0.5 * (lo + hi) + s.value * ru + noise(2e-5);
+            p.i = s.value;
+            p.range = rangeFor(s.value);
+            onPoint(p);
+            wait(s.interval, stop);
+            t += s.interval;
+        }
+        return !stop;
+    }
+    case Technique::Sweep: {
+        if (!(s.rate > 0) || !(s.vStep > 0)) {
+            if (error) *error = QStringLiteral("The scan rate and the step must be positive.");
+            return false;
+        }
+        QVector<double> vs{abs(s.vInit), abs(s.v1)};
+        if (!s.lsv)
+            for (int c = 0; c < s.cycles; ++c) vs << abs(s.v2) << (c + 1 < s.cycles ? abs(s.v1) : abs(s.vFinal));
+        double t = 0;
+        for (int seg = 0; seg + 1 < vs.size() && !stop; ++seg) {
+            const double a = vs[seg], b = vs[seg + 1];
+            if (std::abs(b - a) < 1e-12) continue;
+            const int n = std::max(1, int(std::round(std::abs(b - a) / s.vStep)));
+            const double dt = std::abs(b - a) / n / s.rate, dir = b > a ? 1 : -1;
+            for (int k = (seg == 0 ? 0 : 1); k <= n && !stop; ++k) {
+                const double e = a + (b - a) * k / n;
+                kineticCurrent(e, s.rpm, dt);   // pits grow
+                const double i = solve(e, s.rpm) + cdl * s.rate * dir * (1 - std::exp(-t / 2.0));
+                Point p;
+                p.t = t;
+                p.v = e + noise(2e-6);
+                p.i = i * (1 + noise(0.002)) + noise(2e-10);
+                p.range = rangeFor(p.i);
+                p.cycle = 1;
+                onPoint(p);
+                wait(dt, stop);
+                t += dt;
+                // cyclic polarisation: reverse once the current reaches the apex current
+                if (seg == 0 && s.apexI > 0 && std::abs(p.i) >= s.apexI && k < n) {
+                    vs[1] = e;
+                    break;
+                }
             }
         }
         return !stop;
