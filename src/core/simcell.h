@@ -48,6 +48,7 @@ private:
     bool runKinetics(const Step &s, double ocp, const std::function<void(const Point &)> &onPoint, const std::atomic_bool &stop,
                      QString *error);
     double kineticCurrent(double e, double rpm, double dt);   // A at electrode potential e (after iR), pits grown over dt
+    double m_area = 1;                       // kinetic cells: the run's electrode area, cm² (as written to the file)
     double m_pitArea = 0;                    // passive alloy: active pit area, cm²
     Cell m_cell;
     double m_speed;

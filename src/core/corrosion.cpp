@@ -180,8 +180,12 @@ Finding scanRateFinding(double rate, const QString &what) {
 // ------------------------------------------------------------------ corrosion rate
 
 QVector<Metal> metals() {
-    // EW = molar mass / electrons per atom (ASTM G102's definition); densities at room temperature
-    return {{QStringLiteral("Carbon steel (Fe → Fe²⁺)"), 55.845 / 2, 7.86}, {QStringLiteral("Iron (Fe → Fe²⁺)"), 55.845 / 2, 7.874},
+    // EW = molar mass / electrons per atom (ASTM G102's definition; Fe 27.92, Cu 31.77, Al 8.99 as in its table); alloys:
+    // EW = 1 / Σ(n·f/W) over the major elements, the G102 values for 304 (Fe²⁺, Cr³⁺, Ni²⁺) and 316 (also Mo³⁺)
+    return {{QStringLiteral("Carbon steel (Fe → Fe²⁺)"), 55.845 / 2, 7.86},
+            {QStringLiteral("Stainless steel 304"), 25.12, 7.93},
+            {QStringLiteral("Stainless steel 316"), 25.50, 7.98},
+            {QStringLiteral("Iron (Fe → Fe²⁺)"), 55.845 / 2, 7.874},
             {QStringLiteral("Copper (Cu → Cu²⁺)"), 63.546 / 2, 8.96},       {QStringLiteral("Aluminium (Al → Al³⁺)"), 26.982 / 3, 2.70},
             {QStringLiteral("Zinc (Zn → Zn²⁺)"), 65.38 / 2, 7.13},          {QStringLiteral("Nickel (Ni → Ni²⁺)"), 58.693 / 2, 8.90},
             {QStringLiteral("Magnesium (Mg → Mg²⁺)"), 24.305 / 2, 1.74},    {QStringLiteral("Titanium (Ti → Ti⁴⁺)"), 47.867 / 4, 4.51},
@@ -524,7 +528,10 @@ Result tafel(const TafelInput &in, TafelDetail *detail) {
         }
     }
     const bool useBv = d.bvOk;
-    const double icorr = useBv ? d.icorr : d.icorrT, icorrErr = useBv ? d.icorrErr : 0;
+    const double icorr = useBv ? d.icorr : d.icorrT;
+    // the fit's own ± is statistical only; the two methods' spread is the more honest measure of how well icorr is known
+    const double spread = useBv && std::isfinite(d.icorrT) ? std::abs(d.icorr - d.icorrT) / 2 : 0;
+    const double icorrErr = useBv ? std::hypot(d.icorrErr, spread) : 0;
     const double ba = useBv ? d.ba : d.anodic.slope, bc = useBv ? d.bc : (d.cathodicLimited ? INFINITY : d.cathodic.slope);
     if (!std::isfinite(icorr) || !(icorr > 0)) {
         r.findings << make(Finding::Stop, QStringLiteral("Neither the fit nor the Tafel lines give a corrosion current."),
@@ -568,7 +575,13 @@ Result tafel(const TafelInput &in, TafelDetail *detail) {
         r.values << Quantity{QStringLiteral("Stern–Geary B"), QStringLiteral("mV"), b * 1e3, 0};
         r.values << Quantity{QStringLiteral("Rp = B/icorr"), QStringLiteral("Ω·cm²"), b / icorr, b / icorr * icorrErr / icorr};
     }
-    if (useBv && std::isfinite(d.icorrT)) r.values << scaled(QStringLiteral("icorr from the Tafel lines"), d.icorrT, 0, QStringLiteral("A/cm²"));
+    if (useBv && std::isfinite(d.icorrT)) {
+        r.values << scaled(QStringLiteral("icorr from the Tafel lines"), d.icorrT, 0, QStringLiteral("A/cm²"));
+        r.findings << make(Finding::Note,
+                           QStringLiteral("The ± on icorr includes half the difference between the fit and the Tafel lines (%1 %).")
+                               .arg(100 * std::abs(d.icorrT / d.icorr - 1), 0, 'f', 0),
+                           QString());
+    }
     return done();
 }
 

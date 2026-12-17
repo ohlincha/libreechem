@@ -81,10 +81,10 @@ cd SimInstrument::impedance(double f) const {
     }
     case CorrodingCell: {   // Ru + Rp ‖ Cdl at the corrosion potential: Rp = B/icorr
         const double b = 0.070 * 0.120 / (std::log(10.0) * (0.070 + 0.120)), rp = b / 5e-6;
-        return 2.0 + 1.0 / (1.0 / rp + 40e-6 * std::pow(jw, 0.9));   // a CPE double layer, as on real metals
+        return 2.0 + 1.0 / (m_area / rp + 40e-6 * m_area * std::pow(jw, 0.9));   // a CPE double layer, as on real metals
     }
-    case PassiveCell: return 5.0 + 1.0 / (1.0 / 2e5 + 1.0 / (30e-6 * std::pow(jw, 0.9)));
-    case RdeCell: return 30.0 + 1.0 / (1.0 / 500.0 + jw * 4e-6);
+    case PassiveCell: return 5.0 + 1.0 / (m_area / 2e5 + 30e-6 * m_area * std::pow(jw, 0.9));
+    case RdeCell: return 30.0 + 1.0 / (m_area / 100.0 + jw * 20e-6 * m_area);
     case SemiconductorCell: return impedanceAt(f, ocpNow());
     }
     return 0;
@@ -368,7 +368,7 @@ constexpr double kIcorr = 5e-6, kBa = 0.070, kBc = 0.120, kRuCorr = 2.0, kCdlCor
 // passive alloy: passive current, pitting and repassivation potentials, pit growth
 constexpr double kIpass = 1e-6, kEpit = 0.35, kErp = 0.05, kPitStart = 1e-4, kPitGrowth = 0.004, kPitMax = 5e-3, kJpit = 1.0, kRuPass = 5.0;
 // rotating disc: oxidation of the reduced form only present at the start
-constexpr double kRdeArea = 0.196, kRdeC = 1e-6, kRdeD = 7e-6, kRdeNu = 0.01, kRdeK0 = 0.002, kRdeE0 = 0.25, kRuRde = 30;
+constexpr double kRdeC = 1e-6, kRdeD = 7e-6, kRdeNu = 0.01, kRdeK0 = 0.002, kRdeE0 = 0.25, kRuRde = 30;
 // semiconductor (n-type): flat band, donor density (cm^-3), permittivity
 constexpr double kEfb = -0.5, kNd = 1e19, kEpsR = 30, kRsSc = 20;
 }  // namespace
@@ -379,7 +379,7 @@ cd SimInstrument::impedanceAt(double f, double e) const {
     const double x = std::max(0.005, e - kEfb - kT);
     const double csc = std::sqrt(q * kEpsR * eps0 * kNd / (2 * x)) * std::pow(f / 1000, -0.01);   // F/cm², slight dispersion
     const cd jw(0, 2 * kPi2 * f);
-    return kRsSc + 1.0 / (1.0 / 1e7 + jw * csc);
+    return kRsSc + 1.0 / (m_area / 1e7 + jw * csc * m_area);
 }
 
 double SimInstrument::kineticCurrent(double e, double rpm, double dt) {
@@ -413,8 +413,9 @@ bool SimInstrument::runKinetics(const Step &s, double ocp, const std::function<v
                                 QString *error) {
     auto abs = [&](double v) { return s.vsOcp ? v + ocp : v; };
     const double ru = m_cell == CorrodingCell ? kRuCorr : m_cell == PassiveCell ? kRuPass : m_cell == RdeCell ? kRuRde : kRsSc;
-    const double area = m_cell == RdeCell ? kRdeArea : 1.0;
-    const double cdl = m_cell == CorrodingCell ? kCdlCorr * area : m_cell == RdeCell ? 4e-6 : 30e-6;
+    m_area = s.areaCm2 > 0 ? s.areaCm2 : 1;   // currents and impedances follow the area the file will carry
+    const double area = m_area;
+    const double cdl = (m_cell == CorrodingCell ? kCdlCorr : m_cell == RdeCell ? 20e-6 : 30e-6) * area;
     // the current at an applied potential: the electrode sees it less the iR drop (bisection; the current rises with it)
     auto solve = [&](double eApplied, double rpm) {
         double lo = -0.5, hi = 0.5;
