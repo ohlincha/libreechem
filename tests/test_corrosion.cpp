@@ -46,7 +46,10 @@ static Curve bvSweep(double from, double to, double step, double ecorr, double i
 
 // runs a sequence's steps on the simulator as the runner does (vs-OCP potentials against the last rest), writing each
 // analysed step's file; returns the paths
-static QStringList runSequence(const Sequence &seq, const QString &dir) {
+// area > 0: every step gets the cell's area, as the GUI runner does
+static QStringList runSequence(Sequence seq, const QString &dir, double area = 0) {
+    if (area > 0)
+        for (SequenceStep &q : seq.steps) q.step.areaCm2 = area;
     SimInstrument sim(seq.simCell, 1e12);
     std::atomic_bool stop{false};
     double ocp = sim.ocpNow();
@@ -300,14 +303,14 @@ private slots:
     // the simulator's runs land in the analyses with the cell's own parameters
     void simulatorRuns() {
         QTemporaryDir dir;
-        {   // Tafel: icorr 5 µA/cm², βa 70, βc 120 mV/decade, Ru 2 Ω
-            const QStringList f = runSequence(kineticsSequence(QStringLiteral("tafel")), dir.path());
+        {   // Tafel: icorr 5 µA/cm², βa 70, βc 120 mV/decade, Ru 2 Ω; on a cell of 1.131 cm² as in the GUI
+            const QStringList f = runSequence(kineticsSequence(QStringLiteral("tafel")), dir.path(), 1.131);
             QCOMPARE(f.size(), 1);
             const Curve c = loadPolarisation(f[0]);
             QCOMPARE(polKindOf(c), PolKind::Tafel);
             TafelDetail d;
             const Result r = tafel({c, kNaN, 2.0}, &d);
-            QVERIFY2(r.reportable() && std::abs(d.icorr / 5e-6 - 1) < 0.15 && std::abs(d.ba - 0.07) < 0.01 && std::abs(d.bc - 0.12) < 0.015,
+            QVERIFY2(r.reportable() && std::abs(d.icorr / 5e-6 - 1) < 0.05 && std::abs(d.ba - 0.07) < 0.01 && std::abs(d.bc - 0.12) < 0.015,
                      qPrintable(dump(r)));
         }
         {   // polarisation resistance: Rp = B/icorr
@@ -332,7 +335,7 @@ private slots:
             QVERIFY2(r.reportable() && std::abs(d.eFinal + 0.45) < 0.005, qPrintable(dump(r)));
         }
         {   // rotating disc: five files with their rotation rates
-            const QStringList f = runSequence(kineticsSequence(QStringLiteral("rde")), dir.path());
+            const QStringList f = runSequence(kineticsSequence(QStringLiteral("rde")), dir.path(), 1.131);
             QCOMPARE(f.size(), 5);
             RdeInput in;
             for (const QString &p : f) in.curves << RdeCurve{loadCurve(p), kNaN};
@@ -343,7 +346,7 @@ private slots:
             QVERIFY2(r.reportable() && std::abs(d.d / 7e-6 - 1) < 0.08, qPrintable(dump(r)));
         }
         {   // Mott–Schottky: one file, three frequencies
-            const QStringList f = runSequence(kineticsSequence(QStringLiteral("mottschottky")), dir.path());
+            const QStringList f = runSequence(kineticsSequence(QStringLiteral("mottschottky")), dir.path(), 1.131);
             QCOMPARE(f.size(), 1);
             MsInput in;
             in.files << loadImpedance(f[0]);
@@ -355,7 +358,7 @@ private slots:
             QVERIFY(d.series.size() == 3);
         }
         {   // charge transfer at Ecorr: Rp = B/icorr, so icorr comes back with B
-            const QStringList f = runSequence(kineticsSequence(QStringLiteral("kinetics")), dir.path());
+            const QStringList f = runSequence(kineticsSequence(QStringLiteral("kinetics")), dir.path(), 1.131);
             KineticsInput in;
             in.data = loadImpedance(f.value(0));
             in.corroding = true;

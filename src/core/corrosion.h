@@ -16,7 +16,7 @@ struct Metal {
     double ew = kNaN;        // equivalent weight, g (molar mass / electrons per atom)
     double density = kNaN;   // g/cm³
 };
-QVector<Metal> metals();     // pure metals (EW from the molar mass and the usual valence) and carbon steel
+QVector<Metal> metals();     // pure metals (EW = molar mass / valence), carbon steel, 304 and 316 (ASTM G102 EW)
 double corrosionRate(double icorrAcm2, double ew, double density);   // mm/year, NaN when EW or ρ are missing
 // Stern–Geary constant B (V) from the Tafel slopes (V/decade); an infinite slope (a diffusion-limited branch) allowed
 double sternGeary(double ba, double bc);

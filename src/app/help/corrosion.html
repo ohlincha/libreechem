@@ -23,7 +23,10 @@ Uncertainties (k = 1) from the fit.</li>
 <li><b>Polarisation resistance</b>: Rp is the slope dE/di at i = 0 (straight line over ±10 mV) times the area, less
 the cell resistance [3]. icorr = B/Rp with B = βa·βc / (2.303 (βa + βc)) [1], from Tafel slopes you enter or B itself.</li>
 <li><b>Corrosion rate</b> (ASTM G102 [6]): CR (mm/year) = 3.27·10<sup>−3</sup> · icorr (µA/cm²) · EW / ρ, with EW the
-equivalent weight (molar mass / electrons per atom) and ρ the density. For an alloy enter its own EW and ρ.</li>
+equivalent weight and ρ the density. For a pure metal EW = molar mass / electrons per atom (iron to Fe²⁺: 27.92;
+copper to Cu²⁺: 31.77; aluminium: 8.99). For an alloy EW = 1 / Σ(n<sub>i</sub> f<sub>i</sub> / W<sub>i</sub>) over its
+major elements (mass fraction f, valence n, atomic weight W) [6]: 25.12 for 304 and 25.50 for 316 stainless steel
+(Fe²⁺, Cr³⁺, Ni²⁺, Mo³⁺), the values in G102's table. For another alloy enter its own EW and ρ.</li>
 <li><b>Cyclic polarisation</b>: the breakdown potential Eb is where the forward current density passes the threshold
 (100 µA/cm² unless changed) for the last time before the reversal; the repassivation potential Erp is where the
 reverse scan meets the forward one again [4]. The passive current is the median over the widest stretch whose current
