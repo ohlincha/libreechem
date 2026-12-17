@@ -5,6 +5,8 @@
 //   the stability window)
 // - sodium cell: Na | separator + electrolyte | Na (Bruce–Vincent): electrolyte resistance, an interface film that keeps
 //   growing, concentration polarisation relaxing with the separator's diffusion time
+// - redox cell: a 3 mm disc in 1 mM of a reversible one-electron couple (ferrocene-like, E° 0.40 V, D 2.4e-5 cm²/s),
+//   diffusion solved numerically, plus double-layer charging and 50 ohm uncompensated resistance (cyclic voltammetry)
 #pragma once
 
 #include "core/acquire.h"
@@ -15,7 +17,7 @@ namespace echem {
 
 class SimInstrument : public Instrument {
 public:
-    enum Cell { TestCell, BlockingCell, SodiumCell };
+    enum Cell { TestCell, BlockingCell, SodiumCell, RedoxCell };
     explicit SimInstrument(Cell cell, double speed = 100);   // speed: simulated seconds per real second
     QString name() const override;
     bool simulated() const override { return true; }

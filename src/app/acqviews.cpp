@@ -18,9 +18,11 @@
 #include <QPlainTextEdit>
 #include <QProgressBar>
 #include <QPushButton>
+#include <QRegularExpression>
 #include <QSettings>
 #include <QSpinBox>
 #include <QVBoxLayout>
+#include <algorithm>
 #include <cmath>
 
 using namespace echem;
@@ -28,12 +30,12 @@ using namespace echem;
 QVector<MethodEntry> methodEntries() {
     QVector<MethodEntry> e;
     const char *names[] = {"Impedance spectrum", "Conductivity", "MacMullin stack", "Transference number", "Stability window",
-                           "Cell constant", "Instrument check"};
-    for (int i = 0; i < 7; ++i) e << MethodEntry{QString::fromUtf8(names[i]), i, Technique::Eis};
+                           "Cyclic voltammetry", "Cell constant", "Instrument check"};
+    for (int i = 0; i < 8; ++i) e << MethodEntry{QString::fromUtf8(names[i]), i, Technique::Eis};
     e << MethodEntry{QStringLiteral("Open circuit"), -1, Technique::Ocp} << MethodEntry{QStringLiteral("Impedance (single)"), -1, Technique::Eis}
       << MethodEntry{QStringLiteral("Constant potential"), -1, Technique::Hold}
       << MethodEntry{QStringLiteral("Constant current"), -1, Technique::Current}
-      << MethodEntry{QStringLiteral("Cyclic voltammetry"), -1, Technique::Sweep};
+      << MethodEntry{QStringLiteral("Sweep (single)"), -1, Technique::Sweep};
     return e;
 }
 
@@ -90,7 +92,7 @@ SetupView::SetupView(QWidget *parent) : QWidget(parent) {
     };
     header(QStringLiteral("With analysis"));
     for (int i = 0; i < entries.size(); ++i) {
-        if (i == 7) header(QStringLiteral("Single technique"));
+        if (entries[i].page < 0 && (i == 0 || entries[i - 1].page >= 0)) header(QStringLiteral("Single technique"));
         auto *it = new QListWidgetItem(entries[i].title, methods_);
         it->setData(Qt::UserRole, i);
     }
@@ -444,7 +446,35 @@ void SetupView::rebuildSettings() {
             num(QStringLiteral("Cycles"), s->cycles, 1, 1000, 0, QString(), [](SequenceStep &q_, double x) { q_.step.cycles = int(x); });
         }
         vsBox(s->vsOcp);
-        num(QStringLiteral("Scan rate"), s->rate * 1e3, 0.001, 100000, 3, QStringLiteral(" mV/s"), [](SequenceStep &q_, double x) { q_.step.rate = x / 1e3; });
+        if (s->lsv) {
+            num(QStringLiteral("Scan rate"), s->rate * 1e3, 0.001, 100000, 3, QStringLiteral(" mV/s"), [](SequenceStep &q_, double x) { q_.step.rate = x / 1e3; });
+        } else {
+            // several scan rates in turn, one file: "10, 20, 50, 100"
+            QStringList cur;
+            for (double r : sweepRates(*s)) cur << QString::number(r * 1e3, 'g', 6);
+            auto *e = new QLineEdit(cur.join(QStringLiteral(", ")), settings_);
+            e->setToolTip(QStringLiteral("One or more scan rates in mV/s, run in turn (each for all cycles) and saved in one file"));
+            connect(e, &QLineEdit::editingFinished, this, [this, k, e, changed] {
+                if (k >= seq_.steps.size()) return;
+                QVector<double> rs;
+                for (QString t : e->text().split(QRegularExpression(QStringLiteral("[,;\\s]+")), Qt::SkipEmptyParts)) {
+                    bool ok = false;
+                    const double x = t.replace(QLatin1Char(','), QLatin1Char('.')).toDouble(&ok);
+                    if (ok && x >= 0.001 && x <= 100000) rs << x / 1e3;
+                }
+                Step &st = seq_.steps[k].step;
+                if (rs.isEmpty()) rs = {st.rate};
+                st.rate = rs.first();
+                st.rates = rs.size() > 1 ? rs : QVector<double>{};
+                QStringList l;
+                for (double r : rs) l << QString::number(r * 1e3, 'g', 6);
+                e->setText(l.join(QStringLiteral(", ")));
+                e->setCursorPosition(0);
+                changed();
+            });
+            e->setCursorPosition(0);
+            form_->addRow(QStringLiteral("Scan rates (mV/s)"), e);
+        }
         num(QStringLiteral("Step"), s->vStep * 1e3, 0.01, 100, 2, QStringLiteral(" mV"), [](SequenceStep &q_, double x) { q_.step.vStep = x / 1e3; });
         break;
     }
@@ -480,9 +510,21 @@ void SetupView::updateChecks() {
         if (conditioned) ok << QStringLiteral("The cell is conditioned (plating/stripping) before the spectrum.");
         else warn << QStringLiteral("Metal electrodes: condition first (Add step → plating/stripping) until the spectrum is steady.");
     }
-    if (seq_.page == 1 || seq_.page == 2 || seq_.page == 5) {
+    if (seq_.page == 1 || seq_.page == 2 || seq_.page == 6) {
         if (eis && eis->step.fStart < 1e5) warn << QStringLiteral("Start at 100 kHz or higher to see the electrolyte's resistance.");
         else if (eis) ok << QStringLiteral("The spectrum starts high enough to read the electrolyte's resistance.");
+    }
+    if (seq_.page == 5) {
+        for (const SequenceStep &q : seq_.steps) {
+            if (q.step.kind != Technique::Sweep || q.step.lsv) continue;
+            QVector<double> rs = sweepRates(q.step);
+            std::sort(rs.begin(), rs.end());
+            if (rs.size() >= 3 && rs.last() / rs.first() >= 4)
+                ok << QStringLiteral("%1 scan rates over a factor of %2: enough for b and the capacitive share.").arg(rs.size()).arg(rs.last() / rs.first(), 0, 'g', 2);
+            else
+                warn << QStringLiteral("b and the capacitive share need three or more scan rates spanning a factor of four.");
+            if (q.step.cycles < 2) warn << QStringLiteral("One cycle per rate: whether the electrode has settled cannot be checked.");
+        }
     }
     if (seq_.expectedSeconds() > 24 * 3600) warn << QStringLiteral("The sequence takes more than a day.");
     QString html;

@@ -38,6 +38,8 @@ struct Step {
     // Sweep
     double vInit = 0, v1 = 1, v2 = 0, vFinal = 0;   // vInit -> v1 -> v2 (-> v1 ...) ; LSV: vInit -> v1
     double rate = 0.01, vStep = 0.002;               // V/s, V
+    QVector<double> rates;                           // CV: several scan rates in turn, each for all cycles, all in one
+                                                     // file (empty: rate only)
     int cycles = 1;
     bool lsv = false;
     double areaCm2 = 1;
@@ -64,6 +66,22 @@ public:
     virtual bool run(const Step &s, double ocp, const std::function<void(const Point &)> &onPoint, const std::atomic_bool &stop,
                      QString *error) = 0;
 };
+
+// the scan rates a sweep runs (V/s), in order: rates, else rate
+QVector<double> sweepRates(const Step &s);
+
+// a CV through several scan rates, one rate at a time on the instrument, into one table (times and cycles run on).
+// A rate whose current is flagged as overloaded on 3 points in a row is stopped there, kept apart (overPts), and every
+// rate as fast or faster is skipped (the current grows with the rate); slower rates still run.
+struct RateRun {
+    QVector<Point> pts;          // the completed rates
+    QVector<double> done;        // V/s, in the order run
+    QVector<double> skipped;     // V/s, not run (as fast as or faster than an overloaded rate)
+    double overRate = kNaN;      // V/s, the rate that overloaded (NaN: none)
+    QVector<Point> overPts;      // its points up to the overload
+};
+bool runSweepRates(Instrument &inst, const Step &s, double ocp, const std::function<void(const Point &)> &onPoint,
+                   const std::atomic_bool &stop, RateRun *out, QString *error);
 
 // the measured points as the analyses take them
 EisData toSpectrum(const QVector<Point> &pts, const Meta &meta);

@@ -51,6 +51,7 @@ struct Curve {
     QVector<int> range;            // Gamry current range per point
     QStringList over;              // Gamry overload flags per point
     double scanRate = kNaN;        // V/s (sweeps)
+    QString part;                  // one part of a file, e.g. "20 mV/s" of a file with several scan rates
     double maxCurrent = kNaN;      // A, the "max current" setting
     int overloaded() const;        // points with a current overload flag
     bool overloadedAt(int k) const;   // this point has one

@@ -3,8 +3,12 @@
 capacitive share and, for a dissolved redox couple, the diffusion coefficient.</p>
 <h3>Measuring</h3>
 <ul>
-<li>One file per scan rate, same cell, same potential window. For b and the capacitive share: three or more scan
+<li>LibreEchem's own run steps through the scan rates and saves them in one file; the page splits it by rate.
+Files from Gamry's software (one per scan rate) work as well. Same cell, same potential window. For b and the capacitive share: three or more scan
 rates spanning a factor of four or more (e.g. 0.1, 0.2, 0.5, 1 mV/s for a battery electrode).</li>
+<li>If the current overloads at a rate (flagged on three points in a row), the run stops that rate, keeps it in a file of
+its own and skips every faster rate; slower rates still run. In the analysis an overloaded rate is left out with a
+warning; the other rates carry the result.</li>
 <li>Run three or more cycles per scan rate: the last cycles should agree before the peaks are read.</li>
 <li>Start each sweep well before the peak: the baseline is fitted on the flat current before it.</li>
 <li>Enter the cell resistance (high-frequency intercept of an impedance spectrum) to see how far iR drop shifts the
