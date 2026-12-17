@@ -962,7 +962,10 @@ Result chargeDischarge(const GcdInput &in, GcdDetail *detail) {
             QVector<double> y;
             for (int k = 0; k < n; ++k) y << std::abs(c.i[k]) * (energy ? std::abs(c.v[k]) : 1.0);
             double q = integrate(c.t, y, x.first, x.last);
+            // each point stands for one sample interval: the one before it, or for the file's first point the one after
+            // (without that the file's first charge lacks an interval and the first cycle's efficiency is over 100 %)
             if (x.first > 0) q += y[x.first] * (c.t[x.first] - c.t[x.first - 1]);
+            else if (x.last > x.first) q += y[x.first] * (c.t[x.first + 1] - c.t[x.first]);
             return q;
         };
         cy.qDischarge = charge(g, false);
@@ -1144,6 +1147,12 @@ Result chargeDischarge(const GcdInput &in, GcdDetail *detail) {
                                    QStringLiteral("More charge came out than went in (%1 %).").arg(ces.last() * 100, 0, 'f', 0),
                                    QStringLiteral("The charge before it was cut short or started from a partly charged cell; "
                                                   "compare later cycles."));
+            else if (ces.last() > 1.005)
+                r.findings << make(Finding::Note,
+                                   QStringLiteral("The coulombic efficiency is above 100 % (%1 %): a cell cannot give back more "
+                                                  "than it was given.").arg(ces.last() * 100, 0, 'f', 1),
+                                   QStringLiteral("The charge was likely cut short or the cell started partly charged; compare "
+                                                  "later cycles, and sample faster around the switches."));
             else if (ces.last() < 0.9)
                 r.findings << make(Finding::Warning,
                                    QStringLiteral("Only %1 % of the charge came back: side reactions or leakage.").arg(ces.last() * 100, 0, 'f', 0),

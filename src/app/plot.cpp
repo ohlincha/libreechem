@@ -265,31 +265,66 @@ void Plot::paintEvent(QPaintEvent *) {
         }
     }
     p.setClipping(false);
-    // legend, top left, on a box so data under it don't mix with it
+    // legend on a box, in the corner with the fewest data under it (top left when that is free)
     int lw = 0;
     for (const Series &s : m_s)
         if (!s.label.isEmpty()) lw += p.fontMetrics().horizontalAdvance(s.label) + 46;
+    QPointF lo(r.left(), r.top());   // the legend's top left, less the inner margin
     if (lw > 0) {
+        const QSizeF size(lw - 6, 30);
+        const QPointF corners[4] = {r.topLeft(), QPointF(r.right() - size.width(), r.top()),
+                                    QPointF(r.left(), r.bottom() - size.height()),
+                                    QPointF(r.right() - size.width(), r.bottom() - size.height())};
+        int bestHits = -1;
+        for (const QPointF &c : corners) {
+            const QRectF box(c, size);
+            int hits = 0;
+            for (const Series &s : m_s) {
+                QPointF prev;
+                bool havePrev = false;
+                for (const QPointF &q : s.pts) {
+                    if (!usable(q)) {
+                        havePrev = false;
+                        continue;
+                    }
+                    const QPointF z(px(q.x()), py(q.y()));
+                    if (box.contains(z)) ++hits;
+                    else if (s.line && havePrev) {   // a line crossing the box between two points
+                        const int steps = std::min(200, int(QLineF(prev, z).length() / 4));
+                        for (int k = 1; k < steps; ++k)
+                            if (box.contains(prev + (z - prev) * (double(k) / steps))) {
+                                ++hits;
+                                break;
+                            }
+                    }
+                    prev = z;
+                    havePrev = true;
+                }
+            }
+            if (bestHits < 0 || hits < bestHits) bestHits = hits, lo = c;
+            if (hits == 0) break;
+        }
         QColor box = bg;
         box.setAlphaF(0.88);
         p.setPen(Qt::NoPen);
         p.setBrush(box);
-        p.drawRoundedRect(QRectF(r.left() + 4, r.top() + 3, lw - 10, 22), 3, 3);
+        p.drawRoundedRect(QRectF(lo.x() + 4, lo.y() + 3, lw - 10, 22), 3, 3);
     }
-    int lx = int(r.left()) + 10;
+    int lx = int(lo.x()) + 10;
+    const int ly = int(lo.y());
     for (const Series &s : m_s) {
         if (s.label.isEmpty()) continue;
         p.setPen(QPen(s.color, 2));
-        if (s.line) p.drawLine(lx, int(r.top()) + 14, lx + 18, int(r.top()) + 14);
+        if (s.line) p.drawLine(lx, ly + 14, lx + 18, ly + 14);
         else if (s.ring) {
             p.setBrush(Qt::NoBrush);
-            p.drawEllipse(QPointF(lx + 9, r.top() + 14), 4.5, 4.5);
+            p.drawEllipse(QPointF(lx + 9, ly + 14), 4.5, 4.5);
         } else {
             p.setBrush(s.color);
-            p.drawEllipse(QPointF(lx + 9, r.top() + 14), 3.2, 3.2);
+            p.drawEllipse(QPointF(lx + 9, ly + 14), 3.2, 3.2);
         }
         p.setPen(muted);
-        p.drawText(lx + 24, int(r.top()) + 19, s.label);
+        p.drawText(lx + 24, ly + 19, s.label);
         lx += p.fontMetrics().horizontalAdvance(s.label) + 46;
     }
     // readout
