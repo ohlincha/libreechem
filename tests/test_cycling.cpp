@@ -101,6 +101,75 @@ private slots:
         cycling(in, &det);
         QVERIFY(!det.rows.last().complete);
     }
+    void cycleStepTree() {
+        CyclingInput in;
+        in.data = cells({{0.002, 0.0018, 0.001}, {0.002, 0.0021, 0.001}}, 0.01);
+        in.data.stepCount.clear();  // older files can lack a cumulative step index
+        in.running = true;
+        CyclingDetail detail;
+        cycling(in, &detail);
+        auto rows = cycleSteps(in.data, detail, in.running);
+        QCOMPARE(rows.size(), 2);
+        QCOMPARE(rows[0].cycle, 1);
+        QVERIFY(!rows[0].open);
+        QCOMPARE(rows[0].steps.size(), 4);
+        QCOMPARE(rows[0].steps[0].kind, CycStep::Rest);
+        QCOMPARE(rows[0].steps[0].duration, 60.0);
+        const auto &charge = rows[0].steps[1];
+        QCOMPARE(charge.number, 2);
+        QCOMPARE(charge.first, 2);
+        QCOMPARE(charge.last, 6);
+        QCOMPARE(charge.kind, CycStep::CcCharge);
+        QCOMPARE(charge.chargeAh, 0.002);
+        QCOMPARE(charge.dischargeAh, 0.0);
+        QCOMPARE(charge.startV, 3.4);
+        QCOMPARE(charge.endV, 4.2);
+        QCOMPARE(rows[0].chargeAh, 0.002);
+        QCOMPARE(rows[0].dischargeAh, 0.0018);
+        QCOMPARE(rows[0].chargeTime, 7200.0);
+        QCOMPARE(rows[0].dischargeTime, 6480.0);
+        QCOMPARE(rows[0].ce, 0.9);
+        QVERIFY(rows[1].open);
+        QCOMPARE(rows[1].dischargeAh, 0.0021);
+        QVERIFY(std::isnan(rows[1].ce));
+        QVERIFY(std::isnan(detail.rows[1].ce));
+
+        // A newly started rest-only cycle gets its own row and leaves the preceding CE intact.
+        in.data.cycle << 3;
+        in.data.kind << CycStep::Rest;
+        in.data.step << 1;
+        in.data.stepT << 1;
+        in.data.t << in.data.t.last() + 1;
+        in.data.v << 3.2;
+        in.data.i << 0;
+        cycling(in, &detail);
+        rows = cycleSteps(in.data, detail, in.running);
+        QCOMPARE(rows.size(), 3);
+        QVERIFY(std::isfinite(rows[1].ce));
+        QVERIFY(rows.last().open);
+        QCOMPARE(rows.last().steps.size(), 1);
+        QVERIFY(std::isnan(rows.last().ce));
+    }
+
+    void repeatedStepsWithoutCounter() {
+        CyclerData d;
+        d.cycle = {4, 4, 4, 4, 5};
+        d.kind.fill(CycStep::CcCharge, 5);
+        d.step.fill(2, 5);
+        d.stepT = {0, 60, 0, 60, 90};
+        d.v = {3.1, 3.2, 3.3, 3.4, 3.5};
+        d.qCharge = {0, 0.001, 0, 0.002, 0.003};
+        const auto rows = cycleSteps(d, {}, true);
+        QCOMPARE(rows.size(), 2);
+        QCOMPARE(rows[0].steps.size(), 2);
+        QCOMPARE(rows[0].steps[0].last, 1);
+        QCOMPARE(rows[0].steps[1].first, 2);
+        QCOMPARE(rows[0].chargeAh, 0.003);
+        QCOMPARE(rows[0].chargeTime, 120.0);
+        QCOMPARE(rows[1].steps.size(), 1);
+        QVERIFY(rows[1].open);
+    }
+
     void fileRoundTripAndJoin() {
         QTemporaryDir dir;
         const CyclerData d = sim(4, false, false);

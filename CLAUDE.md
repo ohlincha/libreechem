@@ -13,8 +13,9 @@ battery cycler possibly later). C++17/Qt6 (like LibreDrop); installers by GitHub
   Listen: `core/btslive.*` (TCP reassembly, frames, records/status layouts A and B, per-test CyclerData, gaps, .ndax
   merge by record number; simulated unit), `core/pcapfile.*` (pcap/pcapng read+write by hand, recording ring),
   `core/pcaplive.*` (libpcap/Npcap dlopen'd at run time, receive only, no promiscuous mode), `cycler/livesession.*`,
-  `cycler/livedialog.*`; format in `protocols/neware-bts.md`. Hooks: `LIBRECYCLER_REPLAY=path|sim[,speed]`,
-  `LIBRECYCLER_CHANNEL=37-1-8`, `LIBRECYCLER_LISTEN=iface`, `LIBRECYCLER_SHOT_DIALOG`. Tests: `test_btslive` (synthetic);
+  `cycler/livedialog.*`; format in `protocols/neware-bts.md`. Hooks: `LIBRECYCLER_REPLAY=path|sim|sim24[,speed]`,
+  `LIBRECYCLER_CHANNEL=37-1-8` opens that live run tab. Overview groups tiles by unit and sub-unit. Each tab
+  holds a file or live test, and the cycle range drives the plots. Other hooks: `LIBRECYCLER_LISTEN=iface`, `LIBRECYCLER_SHOT_DIALOG`. Tests: `test_btslive` (synthetic);
   `BTS_CAPTURE=a.pcapng,b.pcapng` (private captures, beryllium `~/work/instruments/bts/`); live path:
   `BTS_LIVE_LO=1 unshare -rn sh -c 'ip link set lo up; ./test_btslive liveLoopback'`. Captures are private: never commit.
 - The repo also holds two programs: **DTA Converter** (released; 0.1.0 was the same converter in Python/Tk under the name

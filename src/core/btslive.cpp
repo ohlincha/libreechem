@@ -197,7 +197,7 @@ QString btsStateName(int state) {
     case BtsRunning: return QStringLiteral("Running");
     case BtsUserStop: return QStringLiteral("Stopped");
     case BtsProtection: return QStringLiteral("Protection stop");
-    case 0: return QStringLiteral("—");
+    case 0: return QStringLiteral("Idle");
     default: return QStringLiteral("State %1").arg(state);
     }
 }
@@ -332,6 +332,47 @@ bool decodeStatusB(const char *b, int len, BtsStatus *s) {
     s->testTime = double(le<quint64>(b + 70)) / 1000;
     s->testId = le<quint32>(b + 90);
     return std::isfinite(s->v) && std::isfinite(s->i);
+}
+
+const BtsStatus *btsReading(const BtsChannelInfo &c) {
+    if (c.hasStatus && (c.status.testId == c.testId ||
+                        (!c.status.testId && c.statusTime >= c.lastRecordTime))) return &c.status;
+    if (c.records > 0 && c.recordReading.testId == c.testId) return &c.recordReading;
+    return nullptr;
+}
+
+BtsTile btsTile(const BtsChannelInfo &c) {
+    const BtsStatus *s = btsReading(c);
+    if (!s) return BtsTile::NoData;
+    if (s->state == BtsProtection) return BtsTile::Protected;
+    if (s->stepCode == kNewareEndStep) return BtsTile::Finished;
+    if (s->state == BtsUserStop) return BtsTile::Stopped;
+    if (s->state != BtsRunning) return BtsTile::NoData;
+    const CycStep k = newareStep(s->stepCode);
+    if (k == CycStep::CvCharge || k == CycStep::CvDischarge) return BtsTile::Cv;
+    if (isCharge(k)) return BtsTile::Charge;
+    if (isDischarge(k)) return BtsTile::Discharge;
+    if (k == CycStep::Rest || k == CycStep::Ocv || k == CycStep::Pause) return BtsTile::Rest;
+    return BtsTile::NoData;
+}
+
+QString btsTileName(BtsTile t) {
+    switch (t) {
+    case BtsTile::Charge: return QStringLiteral("Charge");
+    case BtsTile::Discharge: return QStringLiteral("Discharge");
+    case BtsTile::Cv: return QStringLiteral("CV");
+    case BtsTile::Rest: return QStringLiteral("Rest");
+    case BtsTile::Stopped: return QStringLiteral("Stopped");
+    case BtsTile::Finished: return QStringLiteral("Finished");
+    case BtsTile::Protected: return QStringLiteral("Protection");
+    case BtsTile::NoData: return QStringLiteral("No data");
+    }
+    return {};
+}
+
+bool btsStale(const BtsChannelInfo &c, double now, double after) {
+    const double last = std::max(c.statusTime, c.lastRecordTime);
+    return last > 0 && now - last > after;
 }
 
 QString btsChannelName(const BtsChannelKey &k) {
@@ -477,6 +518,8 @@ void BtsListener::record(const BtsRecord &r, quint32 ip, double time) {
     c.records = t.heard;
     if (!c.lastRecord.isValid() || r.at >= c.lastRecord) c.lastRecord = r.at;
     c.lastRecordTime = time;
+    c.recordReading = {r.unit, r.channel, r.testId, BtsRunning, r.cycle, r.step, r.stepCode,
+                       r.stepTime, r.testTime, r.v, r.i, r.qCharge, r.qDischarge, r.eCharge, r.eDischarge};
 }
 
 void BtsListener::status(const BtsStatus &s, quint32 ip, double time) {
@@ -711,8 +754,8 @@ QByteArray simulatedBtsCapture(const BtsSimOptions &o) {
             const int k = e.idx;
             last[e.ch] = k;
             BtsRecord r;
-            r.unit = 1;
-            r.channel = e.ch;
+            r.unit = (e.ch - 1) / 8 + 1;
+            r.channel = (e.ch - 1) % 8 + 1;
             r.testId = quint32(200 + e.ch);
             r.seq = quint32(k + 1);
             r.cycle = d.cycle[k];
@@ -739,33 +782,38 @@ QByteArray simulatedBtsCapture(const BtsSimOptions &o) {
             send(e.t + 0.0003, false, TcpAck | TcpPsh, makeBtsFrame(0x25, 0, BtsAck, ack));
             frameId += 94;
         } else {
-            QByteArray pl(6, '\0');
-            pl[1] = 1;
-            pl[5] = char(o.channels);
-            for (int c = 1; c <= o.channels; ++c) {
-                BtsStatus s;
-                s.unit = 1;
-                s.channel = c;
-                const CyclerData &d = runs[c];
-                const int k = last[c];
-                if (c == o.stopChannel || d.isEmpty()) {
-                    s.state = BtsUserStop;
-                    s.testId = quint32(200 + c);
-                    s.cycle = 2, s.step = 2, s.stepCode = 7;
-                    s.v = 3.95;
-                } else if (k < 0) {   // not started yet in this simulated capture: its test is earlier
-                    s.state = BtsRunning;
-                    s.testId = quint32(200 + c);
-                } else {
-                    s.state = k == d.size() - 1 ? BtsUserStop : BtsRunning;
-                    s.testId = quint32(200 + c);
-                    s.cycle = d.cycle[k], s.step = d.step[k], s.stepCode = newareCode(d.kind[k]);
-                    s.stepTime = d.stepT[k], s.testTime = d.t[k], s.v = d.v[k], s.i = s.state == BtsRunning ? d.i[k] : 0;
-                    s.qCharge = d.qCharge[k], s.qDischarge = d.qDischarge[k], s.eCharge = d.eCharge[k], s.eDischarge = d.eDischarge[k];
+            for (int first = 1; first <= o.channels; first += 8) {
+                const int unit = (first - 1) / 8 + 1;
+                const int count = std::min(8, o.channels - first + 1);
+                QByteArray pl(6, '\0');
+                pl[1] = 1;
+                pl[5] = char(count);
+                for (int c = first; c < first + count; ++c) {
+                    BtsStatus s;
+                    s.unit = unit;
+                    s.channel = (c - 1) % 8 + 1;
+                    const CyclerData &d = runs[c];
+                    const int k = last[c];
+                    if (c == o.stopChannel || d.isEmpty()) {
+                        s.state = BtsUserStop;
+                        s.testId = quint32(200 + c);
+                        s.cycle = 2, s.step = 2, s.stepCode = 7;
+                        s.v = 3.95;
+                    } else if (k < 0) {   // not started yet in this simulated capture: its test is earlier
+                        s.state = BtsRunning;
+                        s.testId = quint32(200 + c);
+                    } else {
+                        const bool finished = k == d.size() - 1;
+                        s.state = finished ? 0 : BtsRunning;
+                        s.testId = quint32(200 + c);
+                        s.cycle = d.cycle[k], s.step = d.step[k], s.stepCode = finished ? kNewareEndStep : newareCode(d.kind[k]);
+                        s.stepTime = d.stepT[k], s.testTime = d.t[k], s.v = d.v[k], s.i = s.state == BtsRunning ? d.i[k] : 0;
+                        s.qCharge = d.qCharge[k], s.qDischarge = d.qDischarge[k], s.eCharge = d.eCharge[k], s.eDischarge = d.eDischarge[k];
+                    }
+                    pl += encodeStatusA(s);
                 }
-                pl += encodeStatusA(s);
+                send(e.t, true, TcpAck | TcpPsh, makeBtsFrame(0x25, quint8(unit), BtsStatusA, pl));
             }
-            send(e.t, true, TcpAck | TcpPsh, makeBtsFrame(0x25, 1, BtsStatusA, pl));
             send(e.t + 0.1, true, TcpAck | TcpPsh, makeBtsFrame(0x25, 0xfe, BtsHeartbeat, QByteArray::fromHex("000101010100")));
         }
     }

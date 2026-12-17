@@ -26,6 +26,7 @@ public:
     quint16 port() const;
     QString recordDir() const;
     double simSpeed() const;
+    int simChannels() const;
 
 private:
     void probe();

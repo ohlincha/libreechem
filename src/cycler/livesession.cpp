@@ -101,20 +101,24 @@ void LiveSession::run() {
         if (o_.speed > 0) {
             const double due = (p.time - t0) / o_.speed;   // s after the start
             for (;;) {
-                const double left = due - wall.elapsed() / 1000.0;
+                const double elapsed = wall.elapsed() / 1000.0;
+                const double left = due - elapsed;
+                replayTime_ = std::max(replayTime_.load(), std::min(p.time, t0 + elapsed * o_.speed));
                 if (left <= 0 || stop_) break;
                 std::this_thread::sleep_for(std::chrono::milliseconds(qint64(std::min(0.1, left) * 1000) + 1));
             }
         }
+        if (stop_) break;
         {
             std::lock_guard<std::mutex> g(mx_);
             listener_.add(p);
         }
+        replayTime_ = std::max(replayTime_.load(), p.time);
         if (++n % 64 == 0) progress_ = double(reader_.position()) / double(total);
         if (o_.speed <= 0 && n % 2000 == 0) std::this_thread::yield();
     }
     if (!reader_.error().isEmpty()) fail(reader_.error());
-    progress_ = 1;
+    if (!stop_) progress_ = 1;
     running_ = false;
 }
 
@@ -171,4 +175,8 @@ QStringList LiveSession::mergedFiles(const BtsTestKey &k) const {
 bool LiveSession::merge(const CyclerData &file, BtsTestKey *matched) {
     std::lock_guard<std::mutex> g(mx_);
     return listener_.merge(file, matched);
+}
+
+double LiveSession::captureTime() const {
+    return o_.source == Network ? QDateTime::currentMSecsSinceEpoch() / 1000.0 : replayTime_.load();
 }

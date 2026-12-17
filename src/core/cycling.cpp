@@ -49,9 +49,11 @@ QVector<Run> runs(const CyclerData &d) {
     QVector<Run> out;
     const int n = d.size();
     for (int k = 0; k < n; ++k) {
-        const int sc = k < d.stepCount.size() ? d.stepCount[k] : 0;
-        const bool same = !out.isEmpty() && (d.stepCount.size() == n ? d.stepCount[out.last().b] == sc
-                                                                       : d.step[out.last().b] == d.step[k] && d.kind[out.last().b] == d.kind[k]);
+        const int prev = k - 1;
+        const bool same = prev >= 0 && d.cycle[prev] == d.cycle[k] && d.step.value(prev) == d.step.value(k)
+                          && (d.stepCount.size() == n && d.stepCount[k] > 0
+                                  ? d.stepCount[prev] == d.stepCount[k]
+                                  : d.kind[prev] == d.kind[k] && d.stepT.value(prev) <= d.stepT.value(k));
         if (same) out.last().b = k;
         else out << Run{k, k, d.kind[k], d.cycle[k]};
     }
@@ -158,10 +160,10 @@ Result cycling(const CyclingInput &in, CyclingDetail *detail) {
         double prev = 0;
         for (int k = int(det.rows.size()) - 2; k >= 0 && prev <= 0; --k)
             if (det.rows[k].complete) prev = det.rows[k].chargeFirst ? det.rows[k].qDischarge : det.rows[k].qCharge;
-        if (in.running) {
+        if (in.running && l.cycle == d.cycle.last()) {
             l.complete = false;
             l.ce = l.ee = kNaN;
-        } else if (prev > 0 && out < 0.9 * prev) {
+        } else if (!in.running && prev > 0 && out < 0.9 * prev) {
             l.complete = false;
             l.ce = l.ee = kNaN;
             r.findings << make(Finding::Note, QStringLiteral("The last cycle (%1) ends early, part-way through its second half: it is "
@@ -792,15 +794,51 @@ double FadeModel::eval(double n) const {
     return kNaN;
 }
 
-QVector<Profile> voltageProfile(const CyclerData &d, int cycle) {
-    QVector<Profile> out;
+QVector<CycleSteps> cycleSteps(const CyclerData &d, const CyclingDetail &detail, bool running) {
+    if (d.cycle.size() != d.size() || d.kind.size() != d.size()) return {};
+    QMap<int, CycleSteps> cycles;
+    for (const Run &r : runs(d)) {
+        CycleSteps &c = cycles[r.cycle];
+        c.cycle = r.cycle;
+        StepSummary step;
+        step.number = d.step.value(r.a);
+        step.kind = r.kind;
+        step.first = r.a;
+        step.last = r.b;
+        step.duration = d.stepT.size() == d.size() ? d.stepT[r.b] : d.t.value(r.b) - d.t.value(r.a);
+        step.startV = d.v[r.a];
+        step.endV = d.v[r.b];
+        for (int k = r.a; k <= r.b; ++k) {
+            if (isCharge(r.kind)) step.chargeAh = std::max(step.chargeAh, std::abs(d.qCharge.value(k)));
+            if (isDischarge(r.kind)) step.dischargeAh = std::max(step.dischargeAh, std::abs(d.qDischarge.value(k)));
+        }
+        c.chargeAh += step.chargeAh;
+        c.dischargeAh += step.dischargeAh;
+        if (isCharge(r.kind)) c.chargeTime += step.duration;
+        if (isDischarge(r.kind)) c.dischargeTime += step.duration;
+        c.steps << step;
+    }
+    for (const CycleRow &row : detail.rows) {
+        auto it = cycles.find(row.cycle);
+        if (it != cycles.end() && row.complete) it->ce = row.ce;
+    }
+    if (running && !d.isEmpty()) {
+        auto &open = cycles[d.cycle.last()];
+        open.open = true;
+        open.ce = kNaN;
+    }
+    return cycles.values();
+}
+
+QMap<int, QVector<Profile>> voltageProfiles(const CyclerData &d, int first, int last) {
+    QMap<int, QVector<Profile>> out;
     for (const Run &u : runs(d)) {
-        if (u.cycle != cycle) continue;
+        if (u.cycle < first || u.cycle > last) continue;
         const bool ch = isCharge(u.kind), dis = isDischarge(u.kind);
         if (!ch && !dis) continue;
-        // a CC then a CV step of the same half continue one profile
-        if (out.isEmpty() || out.last().charge != ch) out << Profile{{}, {}, ch};
-        Profile &p = out.last();
+        auto &profiles = out[u.cycle];
+        if (profiles.isEmpty() || profiles.last().charge != ch) profiles << Profile{{}, {}, ch};
+        Profile &p = profiles.last();
         const double base = p.q.isEmpty() ? 0 : p.q.last();
         for (int k = u.a; k <= u.b; ++k) {
             p.q << base + std::abs(ch ? d.qCharge.value(k) : d.qDischarge.value(k));
@@ -808,6 +846,10 @@ QVector<Profile> voltageProfile(const CyclerData &d, int cycle) {
         }
     }
     return out;
+}
+
+QVector<Profile> voltageProfile(const CyclerData &d, int cycle) {
+    return voltageProfiles(d, cycle, cycle).value(cycle);
 }
 
 QVector<Dqdv> dqdv(const CyclerData &d, int cycle, double dv) {

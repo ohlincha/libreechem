@@ -48,18 +48,21 @@ verdict, the values and the findings.
 - Capacity and coulombic and energy efficiency per cycle (cells that start with a charge or with a discharge),
   retention and fade per cycle with its uncertainty, cycles to 80 %, first-cycle loss, mean voltages and hysteresis.
 - Rate tests found by themselves: the capacity at each current; retention and fade only at one current.
-- Interruptions and pauses are listed; several files of one cell (a test restarted after a stop) join into one record.
-- Voltage profiles of chosen cycles, dQ/dV, voltage and current over time, the table of cycles; export to Excel.
-- **Listen** to a running Neware cycler: on the BTS PC, LibreCycler overhears the unit's network traffic to BTS
-  (read-only packet capture through Npcap/libpcap; nothing is sent) and shows every channel live, with the selected
-  test in the analysis views as it runs. Records from before listening come from the test's .ndax (matched by record
-  number). Everything heard is kept as pcapng files; File ▸ Replay a capture plays them again. Message format:
-  [protocols/neware-bts.md](protocols/neware-bts.md). Control of the cycler (Drive) comes later.
-- A simulated cell (CCCV charge, CC discharge) and a simulated eight-channel cycler unit for practice.
+- Interruptions and pauses are listed. File ▸ Open and join combines files from a restarted test.
+- Each file or live test has its own run tab with a cycle range, voltage profiles, capacity and fade, current and
+  voltage over time, dQ/dV, an expandable cycle and step table, and Excel export. The open cycle is excluded from
+  efficiency.
+- **Listen** passively captures the Neware cycler's traffic through Npcap/libpcap. Nothing is sent. The Overview
+  groups channels by unit and sub-unit and marks channels stale after three minutes without data. Double-click a
+  tile to open its live run. Open a matching .ndax to fill missing records by record number. File ▸ Replay a capture
+  plays recorded pcapng files. [Neware BTS message format](protocols/neware-bts.md)
+- Practise with a simulated cell or an eight- or 24-channel simulated cycler.
 
-![LibreCycler: voltage profiles of a simulated cell](docs/librecycler.png)
+![LibreCycler overview of an eight-channel simulated unit](docs/librecycler-listen.png)
 
-![LibreCycler listening: the channels of a simulated cycler unit, one test analysed as it runs](docs/librecycler-listen.png)
+![LibreCycler overview of a simulated unit with three eight-channel sub-units](docs/librecycler-listen-24.png)
+
+![LibreCycler live run with voltage profiles and cycle and step data from the simulator](docs/librecycler-run.png)
 
 Neware file layout as worked out by the [NewareNDA](https://github.com/d-cogswell/NewareNDA) project (BSD-3-Clause);
 LibreCycler's reader is its own C++ code, checked against NewareNDA's reference outputs for its 12 sample files.

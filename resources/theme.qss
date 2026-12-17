@@ -200,3 +200,16 @@ QWidget#sidePanel[steps="true"] QPushButton { min-height: 30px; max-height: 34px
 QWidget#sidePanel[steps="true"] QListWidget#methodList::item { padding: 3px 8px; }
 QTableWidget::indicator { width: 14px; height: 14px; border: 1px solid {{border2}}; border-radius: 4px; background: {{panel2}}; }
 QTableWidget::indicator:checked { background: {{accent}}; border-color: {{accent}}; }
+
+QTabWidget#runTabs::pane { border: 0; border-top: 1px solid {{border}}; }
+QTabBar#runSelector::tab, QTabBar#runPlots::tab {
+    background: {{panel}}; color: {{muted}}; padding: 6px 12px; border-bottom: 2px solid transparent;
+}
+QTabBar#runSelector::tab:selected, QTabBar#runPlots::tab:selected {
+    background: {{panel2}}; color: {{text}}; border-bottom-color: {{accent}};
+}
+QTreeWidget#cycleTree {
+    background: {{bg}}; alternate-background-color: {{panel}}; color: {{text}}; border: 1px solid {{border}};
+    font-size: 13px; selection-background-color: {{panel2}}; selection-color: {{text}};
+}
+QTreeWidget#cycleTree::item { min-height: 21px; }

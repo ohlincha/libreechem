@@ -5,6 +5,7 @@
 #include "core/lsq.h"
 #include "core/methods.h"
 
+#include <QMap>
 #include <QVector>
 
 namespace echem {
@@ -66,9 +67,30 @@ struct CyclingDetail {
 
 Result cycling(const CyclingInput &in, CyclingDetail *detail = nullptr);
 
+struct StepSummary {
+    int number = 0;
+    CycStep kind = CycStep::Other;
+    int first = 0, last = 0;     // inclusive record indices
+    double duration = 0;         // s
+    double chargeAh = 0, dischargeAh = 0;
+    double startV = 0, endV = 0;
+};
+
+struct CycleSteps {
+    int cycle = 0;
+    bool open = false;
+    double chargeAh = 0, dischargeAh = 0;
+    double chargeTime = 0, dischargeTime = 0;
+    double ce = kNaN;             // fraction
+    QVector<StepSummary> steps;
+};
+
+QVector<CycleSteps> cycleSteps(const CyclerData &d, const CyclingDetail &detail, bool running);
+
 // the capacity (Ah, in the cycle's own direction from the start of each half) against voltage for one cycle:
 // x = capacity, y = voltage; charge and discharge separately
 struct Profile { QVector<double> q, v; bool charge = true; };
+QMap<int, QVector<Profile>> voltageProfiles(const CyclerData &d, int first, int last);
 QVector<Profile> voltageProfile(const CyclerData &d, int cycle);
 
 // dQ/dV against V for one cycle, from the constant-current parts (constant-voltage parts have no dV): bins of dv volts,

@@ -341,6 +341,88 @@ private slots:
         QVERIFY(!l.merge(f));
     }
 
+    void tileStates_data() {
+        QTest::addColumn<bool>("hasStatus");
+        QTest::addColumn<int>("state");
+        QTest::addColumn<int>("step");
+        QTest::addColumn<BtsTile>("tile");
+        QTest::newRow("no status") << false << 0 << 0 << BtsTile::NoData;
+        QTest::newRow("idle") << true << 0 << 0 << BtsTile::NoData;
+        QTest::newRow("unknown") << true << int(BtsRunning) << 42 << BtsTile::NoData;
+        QTest::newRow("charge") << true << int(BtsRunning) << 1 << BtsTile::Charge;
+        QTest::newRow("combined charge") << true << int(BtsRunning) << 7 << BtsTile::Charge;
+        QTest::newRow("discharge") << true << int(BtsRunning) << 2 << BtsTile::Discharge;
+        QTest::newRow("CV charge") << true << int(BtsRunning) << 3 << BtsTile::Cv;
+        QTest::newRow("CV discharge") << true << int(BtsRunning) << 19 << BtsTile::Cv;
+        QTest::newRow("rest") << true << int(BtsRunning) << 4 << BtsTile::Rest;
+        QTest::newRow("pause") << true << int(BtsRunning) << 13 << BtsTile::Rest;
+        QTest::newRow("open circuit") << true << int(BtsRunning) << 22 << BtsTile::Rest;
+        QTest::newRow("finished") << true << 0 << kNewareEndStep << BtsTile::Finished;
+        QTest::newRow("stopped") << true << int(BtsUserStop) << 1 << BtsTile::Stopped;
+        QTest::newRow("protected") << true << int(BtsProtection) << kNewareEndStep << BtsTile::Protected;
+    }
+
+    void tileStates() {
+        QFETCH(bool, hasStatus);
+        QFETCH(int, state);
+        QFETCH(int, step);
+        QFETCH(BtsTile, tile);
+        BtsChannelInfo channel;
+        channel.hasStatus = hasStatus;
+        channel.status.state = state;
+        channel.status.stepCode = step;
+        QCOMPARE(btsTile(channel), tile);
+        QVERIFY(!btsTileName(tile).isEmpty());
+    }
+
+    void recordFallbackAndStale() {
+        BtsChannelInfo channel;
+        QVERIFY(!btsStale(channel, 300));
+        channel.hasStatus = true;
+        channel.status.testId = 12;
+        channel.status.state = BtsUserStop;
+        channel.statusTime = 500;
+        channel.testId = 13;
+        channel.records = 1;
+        channel.recordReading.testId = 13;
+        channel.recordReading.state = BtsRunning;
+        channel.recordReading.stepCode = 2;
+        channel.lastRecordTime = 600;
+        QCOMPARE(btsTile(channel), BtsTile::Discharge);
+        QVERIFY(!btsStale(channel, 780));
+        QVERIFY(btsStale(channel, 780.01));
+        channel.status.testId = 0;
+        channel.status.state = 0;
+        QCOMPARE(btsTile(channel), BtsTile::Discharge);
+        channel.statusTime = 800;
+        QCOMPARE(btsTile(channel), BtsTile::NoData);
+        QVERIFY(!btsStale(channel, 810));
+    }
+
+    void simulatedSubUnits() {
+        BtsSimOptions o;
+        o.channels = 24;
+        o.cycles = 16;
+        o.recordEvery = o.statusEvery = 600;
+        o.start = 1.8e9;
+        PcapReader reader;
+        QString error;
+        QVERIFY2(reader.openData(simulatedBtsCapture(o), &error), qPrintable(error));
+        BtsListener listener;
+        CapturedPacket packet;
+        while (reader.next(&packet)) listener.add(packet);
+        const auto channels = listener.channels();
+        QCOMPARE(channels.size(), 24);
+        for (int i = 0; i < channels.size(); ++i) {
+            const auto &c = channels[i];
+            QCOMPARE(c.key.unit, i / 8 + 1);
+            QCOMPARE(c.key.channel, i % 8 + 1);
+            QCOMPARE(c.testId, quint32(201 + i));
+            QCOMPARE(btsTile(c), i == 0 ? BtsTile::Stopped : BtsTile::Finished);
+            if (i > 0) QVERIFY(c.records > 0);
+        }
+    }
+
     void pcapFiles() {
         // the simulated cycler's capture, read back through the pcapng reader into the listener
         BtsSimOptions o;
