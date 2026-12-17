@@ -158,7 +158,13 @@ Result doubleLayerCapacitance(const CdlInput &in, CdlDetail *detail) {
                                .arg(d.flatness * 100, 0, 'f', 0),
                            QStringLiteral("Move the window to where the voltammogram is a level box (no peaks), usually ±50 mV "
                                           "about the open circuit."));
-    if (std::abs(d.slopeA - d.slopeC) > 0.25 * d.cdl)
+    if (!(d.slopeA > 0) || !(d.slopeC > 0))
+        r.findings << make(Finding::Stop,
+                           QStringLiteral("The %1 current does not grow with the scan rate: what charges here is not the double "
+                                          "layer.").arg(d.slopeA > 0 ? QStringLiteral("cathodic") : QStringLiteral("anodic")),
+                           QStringLiteral("Move the window to where the voltammogram is a level box (no peaks), usually ±50 mV "
+                                          "about the open circuit."));
+    else if (std::abs(d.slopeA - d.slopeC) > 0.25 * d.cdl)
         r.findings << make(Finding::Warning,
                            QStringLiteral("The anodic and cathodic currents grow differently with the rate (%1 and %2): a reaction "
                                           "or a drifting electrode.").arg(scaled({}, d.slopeA, 0, "F").value, 0, 'g', 3).arg(scaled({}, d.slopeC, 0, "F").value, 0, 'g', 3),
@@ -341,6 +347,23 @@ Result electronTransfer(const EtInput &in, EtDetail *detail) {
             d.psi << psi;
             d.k0 << k0;
         }
+        // Nicholson reads k0 from how ΔEp grows with v; a separation that stays put across the rates is not kinetic
+        // (a reversible couple: the excess over 59/n mV is an uncorrected iR drop or the switching potential)
+        double depLo = INFINITY, depHi = -INFINITY;
+        for (double x : d.dEp) depLo = std::min(depLo, x), depHi = std::max(depHi, x);
+        const bool flat = m >= 3 && n * (depHi - depLo) < 0.003 && d.rate.last() >= 10 * d.rate.first() && !ks.isEmpty();
+        if (flat) {
+            d.k0Lower = nicholsonPsi(std::clamp(n * depHi * 1e3 * 298.15 / T, 63.0, 212.0)) * std::sqrt(kPi * d.dUsed * f * vmax);
+            r.findings << make(Finding::Warning,
+                               QStringLiteral("ΔEp stays between %1 and %2 mV over a %3-fold range of scan rates: it does not grow "
+                                              "as slow electron transfer makes it, so the couple is reversible here and k₀ > %4 cm/s.")
+                                   .arg(depLo * 1e3, 0, 'f', 1).arg(depHi * 1e3, 0, 'f', 1).arg(d.rate.last() / d.rate.first(), 0, 'f', 0)
+                                   .arg(d.k0Lower, 0, 'g', 2),
+                               QStringLiteral("Faster scan rates (or a microelectrode) are needed to measure k₀; enter the cell "
+                                              "resistance so that the iR drop is not mistaken for kinetics."));
+            ks.clear();
+            for (double &x : d.k0) x = kNaN;
+        }
         if (!ks.isEmpty()) {
             double s = 0;
             for (double x : ks) s += x;
@@ -361,6 +384,7 @@ Result electronTransfer(const EtInput &in, EtDetail *detail) {
                                    QStringLiteral("Add faster rates (ΔEp between 63/n and 212/n mV)."));
             }
             r.values << Quantity{QStringLiteral("Standard rate constant k₀ (Nicholson)"), QStringLiteral("cm/s"), d.k0Mean, d.k0Err};
+        } else if (flat) {
         } else if (reversible == m) {
             d.k0Lower = 7 * std::sqrt(kPi * d.dUsed * f * vmax);
             r.findings << make(Finding::Warning,
