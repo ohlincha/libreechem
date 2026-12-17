@@ -8,6 +8,23 @@ in C++/Qt with proper installers (Windows setup, macOS app, Debian/Ubuntu packag
 
 ![DTA Converter](docs/screenshot.png)
 
+## LibreEchem
+
+Analysis and measurement in one window: **Set up** a method, **Measure** (the Gamry Interface 1010E, or the built-in
+simulator for practice), **Results** with numbered steps, plots and findings. Every result passes its checks before
+it can be copied or reported, and the findings say what to do when it doesn't.
+
+- Impedance fit (equivalent circuits, Kramers–Kronig check), conductivity, MacMullin number (stacks of 1, 2, 3
+  layers), transference number (Bruce–Vincent, with conditioning and spectra during the polarisation), stability
+  window, cyclic voltammetry (peaks, b-value, capacitive share, Randles–Ševčík D), cell constant and instrument check.
+- Reads Gamry .DTA files and CSV. A CV run steps through several scan rates in one file; Gamry's one file per rate
+  works too. An overloaded rate stops, is kept apart, and the faster rates are skipped.
+- Uncertainties (k = 1) on every result, a comparison across samples, PDF reports with all plots, inputs and findings.
+
+![LibreEchem: cyclic voltammetry over five scan rates (simulated redox couple)](docs/libreechem.png)
+
+Command line checker: `echemcheck --summary FILE…`, `echemcheck --cv FILE…`.
+
 ## DTA Converter
 
 - **Excel**: one workbook per data file. Sheet *Settings*: experiment, title, date, notes and every setting in words
@@ -33,10 +50,13 @@ dtaconvert info FILE
 
 ## Install
 
-From the [releases](https://github.com/ohlincha/libreechem/releases): Windows (`DTA-Converter-…-Windows-x64-Setup.exe`,
-no administrator rights needed), macOS 12+ (`DTA-Converter-…-macOS-universal.dmg`, Apple Silicon and Intel; not notarized:
-the first time, open it once, then *System Settings ▸ Privacy & Security ▸ Open Anyway*), Debian 13 / Ubuntu 24.04 (`dta-converter_…deb`, or
-`sudo apt install dta-converter` from the [APT repository](https://ohlincha.github.io/apt)).
+From the [releases](https://github.com/ohlincha/libreechem/releases): Windows (`LibreEchem-…-Windows-x64-Setup.exe`,
+`LibreEchem-…-Windows7-x64-Setup.exe` for Windows 7 SP1, `DTA-Converter-…-Windows-x64-Setup.exe`; no administrator
+rights needed), macOS 12+ (`LibreEchem-…-macOS-universal.dmg`, `DTA-Converter-…-macOS-universal.dmg`, Apple Silicon and
+Intel; not notarized: the first time, open it once, then *System Settings ▸ Privacy & Security ▸ Open Anyway*), Debian
+13 / Ubuntu 24.04 (`libreechem_…deb`, `dta-converter_…deb`, or `sudo apt install libreechem dta-converter` from the
+[APT repository](https://ohlincha.github.io/apt)). On Linux the libreechem package gives the logged-in user access to
+the 1010E (udev rule); on Windows LibreEchem uses the instrument's installed Gamry USB driver.
 
 Build from source: Qt 6.2+ and CMake 3.21+.
 
@@ -47,7 +67,8 @@ cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build build &
 ## Status
 
 Tested with: Gamry Interface 1010E data files (267 files: impedance, CV, chronoamperometry,
-chronopotentiometry, LSV, charge/discharge) and public sample files. Controlling the potentiostat is the next step
-(the LibreEchem program).
+chronopotentiometry, LSV, charge/discharge), public sample files and the simulator. The 1010E: LibreEchem connects
+and identifies it (tested against the vendor software's messages, not yet on the instrument); measuring on it is
+being added. Until then, measure with Gamry's software and analyse the files in LibreEchem.
 
 C. André Ohlin, Umeå University. MIT licence.
