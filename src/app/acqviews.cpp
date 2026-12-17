@@ -29,9 +29,12 @@ using namespace echem;
 
 QVector<MethodEntry> methodEntries() {
     QVector<MethodEntry> e;
+    // one per analysis page, in the window's order (PageId)
     const char *names[] = {"Impedance spectrum", "Conductivity", "MacMullin stack", "Transference number", "Stability window",
-                           "Cyclic voltammetry", "Cell constant", "Instrument check"};
-    for (int i = 0; i < 8; ++i) e << MethodEntry{QString::fromUtf8(names[i]), i, Technique::Eis};
+                           "Cyclic voltammetry", "Chronoamperometry", "Galvanostatic cycling", "Charge–discharge",
+                           "Cell constant", "Instrument check"};
+    static_assert(sizeof(names) / sizeof(names[0]) == PageCount);
+    for (int i = 0; i < PageCount; ++i) e << MethodEntry{QString::fromUtf8(names[i]), i, Technique::Eis};
     e << MethodEntry{QStringLiteral("Open circuit"), -1, Technique::Ocp} << MethodEntry{QStringLiteral("Impedance (single)"), -1, Technique::Eis}
       << MethodEntry{QStringLiteral("Constant potential"), -1, Technique::Hold}
       << MethodEntry{QStringLiteral("Constant current"), -1, Technique::Current}
@@ -135,13 +138,14 @@ SetupView::SetupView(QWidget *parent) : QWidget(parent) {
     for (Technique t : {Technique::Ocp, Technique::Eis, Technique::Hold, Technique::Current, Technique::Sweep})
         menu->addAction(techniqueName(t), this, [this, t] {
             SequenceStep q = singleTechnique(t).steps.first();
+            q.analysed = false;   // an added step is measured, not analysed
             const int at = current() + 1;
             seq_.steps.insert(std::clamp(at, 0, int(seq_.steps.size())), q);
             rebuildSteps();
             steps_->setCurrentRow(std::clamp(at, 0, int(seq_.steps.size()) - 1));
         });
     menu->addAction(QStringLiteral("Conditioning (plating/stripping)"), this, [this] {
-        SequenceStep q = defaultSequence(3).steps.value(1);   // the transference sequence's conditioning step
+        SequenceStep q = defaultSequence(PageTransference).steps.value(1);   // the transference sequence's conditioning step
         const int at = current() + 1;
         seq_.steps.insert(std::clamp(at, 0, int(seq_.steps.size())), q);
         rebuildSteps();
@@ -413,11 +417,11 @@ void SetupView::rebuildSettings() {
     case Technique::Hold:
         num(QStringLiteral("Potential"), s->value * 1e3, -10000, 10000, 1, QStringLiteral(" mV"), [](SequenceStep &q_, double x) { q_.step.value = x / 1e3; });
         vsBox(s->vsOcp);
-        num(QStringLiteral("Duration"), s->duration / 3600, 0.01, 1000, 2, QStringLiteral(" h"), [](SequenceStep &q_, double x) { q_.step.duration = x * 3600; });
+        num(QStringLiteral("Duration"), s->duration / 60, 0.1, 60000, 1, QStringLiteral(" min"), [](SequenceStep &q_, double x) { q_.step.duration = x * 60; });
         num(QStringLiteral("Point every"), s->interval, 0.01, 3600, 2, QStringLiteral(" s"), [](SequenceStep &q_, double x) { q_.step.interval = x; });
         num(QStringLiteral("Spectra during"), q.eisEveryS / 60, 0, 10000, 0, QStringLiteral(" min"), [](SequenceStep &q_, double x) { q_.eisEveryS = x * 60; })
             ->setSpecialValueText(QStringLiteral("none"));
-        {
+        if (seq_.page == PageTransference) {   // t₊ is the transference number's
             auto *c = new QCheckBox(QStringLiteral("Stop when t₊ is steady"), settings_);
             c->setChecked(q.untilSteady);
             c->setToolTip(QStringLiteral("t₊ is estimated from each spectrum during the polarisation; the run ends when two in a row "
@@ -439,12 +443,13 @@ void SetupView::rebuildSettings() {
                 if ((q_.step.reverseS > 0) != was) QTimer::singleShot(0, this, [this] { rebuildSettings(); });   // other fields apply
             })->setSpecialValueText(QStringLiteral("never"));
         }
-        if (s->reverseS > 0) {
+        if (s->reverseS > 0)
             num(QStringLiteral("Cycles"), s->cycles, 1, 1000, 0, QString(), [](SequenceStep &q_, double x) { q_.step.cycles = int(x); });
+        if (s->reverseS > 0 && (seq_.page == PageTransference || q.stableIfPct > 0)) {   // conditioning in rounds
             num(QStringLiteral("Repeat until R"), q.stableIfPct, 0, 100, 1, QStringLiteral(" % steady"), [](SequenceStep &q_, double x) { q_.stableIfPct = x; })
                 ->setSpecialValueText(QStringLiteral("once"));
             num(QStringLiteral("At most"), q.maxRounds, 1, 100, 0, QStringLiteral(" rounds"), [](SequenceStep &q_, double x) { q_.maxRounds = int(x); });
-        } else {
+        } else if (s->reverseS <= 0) {
             num(QStringLiteral("Duration"), s->duration / 3600, 0.01, 1000, 2, QStringLiteral(" h"), [](SequenceStep &q_, double x) { q_.step.duration = x * 3600; });
         }
         num(QStringLiteral("Point every"), s->interval, 0.01, 3600, 2, QStringLiteral(" s"), [](SequenceStep &q_, double x) { q_.step.interval = x; });
@@ -503,7 +508,7 @@ void SetupView::updateChecks() {
         if (q.step.kind == Technique::Eis && q.step.vacMv > 20)
             warn << QStringLiteral("%1: an amplitude above 20 mV may be outside the linear range.").arg(q.step.name);
     }
-    if (seq_.page == 3) {
+    if (seq_.page == PageTransference) {
         if (!hold || !eis) warn << QStringLiteral("The transference number needs a spectrum before, a polarisation and a spectrum after.");
         if (hold) {
             const double dv = std::abs(hold->step.value);
@@ -521,11 +526,11 @@ void SetupView::updateChecks() {
         if (conditioned) ok << QStringLiteral("The cell is conditioned (plating/stripping) before the spectrum.");
         else warn << QStringLiteral("Metal electrodes: condition first (Add step → plating/stripping) until the spectrum is steady.");
     }
-    if (seq_.page == 1 || seq_.page == 2 || seq_.page == 6) {
+    if (seq_.page == PageConductivity || seq_.page == PageMacMullin || seq_.page == PageCellConstant) {
         if (eis && eis->step.fStart < 1e5) warn << QStringLiteral("Start at 100 kHz or higher to see the electrolyte's resistance.");
         else if (eis) ok << QStringLiteral("The spectrum starts high enough to read the electrolyte's resistance.");
     }
-    if (seq_.page == 5) {
+    if (seq_.page == PageCv) {
         for (const SequenceStep &q : seq_.steps) {
             if (q.step.kind != Technique::Sweep || q.step.lsv) continue;
             QVector<double> rs = sweepRates(q.step);

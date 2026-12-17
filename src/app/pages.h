@@ -38,6 +38,10 @@ public:
     void setPath(const QString &p);
     void clear();
     Want want() const { return want_; }
+    // the kinds of measurement this input takes (fileKind families: eis, cv, lsv, ca, cp, gcd) and their name in words
+    void setFamilies(const QStringList &families, const QString &need) { families_ = families, need_ = need; }
+    QStringList families() const { return families_; }
+    QString need() const { return need_; }
 signals:
     void changed(const QString &path);
 
@@ -47,9 +51,20 @@ protected:
 
 private:
     Want want_;
+    QStringList families_;
+    QString need_;
     QString path_;
     QPushButton *button_;
 };
+
+// what a file holds, from its Gamry TAG: family (eis, cv, lsv, ca, cp, gcd, ocp; empty: not known, e.g. CSV), in words,
+// and the method that analyses it
+struct FileKind {
+    QString family, what, method;
+};
+FileKind fileKind(const QString &path);
+// the page (in the window's order) that analyses a family; -1: none
+int pageForFamily(const QString &family);
 
 class Page : public QWidget {
     Q_OBJECT
@@ -62,9 +77,20 @@ public:
     virtual void clearData() = 0;
     virtual QVector<FileSlot *> slots_() const = 0;
     virtual void openFiles(const QStringList &files);   // into the inputs, in order
+    // the files in the inputs with the families each input takes (a file of another kind stops the result)
+    struct FileCheck {
+        QString path;
+        QStringList families;
+        QString need;
+    };
+    virtual QVector<FileCheck> filesToCheck() const;
+    // the kinds of measurement the first input takes (File > Open puts such a file here when this page is shown)
+    virtual QStringList takes() const;
     echem::Result result() const { return result_; }
     QString sample() const;              // the sample's name (typed, else the first file's name)
     void setSample(const QString &name);
+    // the cell's electrodes as Set up records them ("Na | Na", "Li | Li", ...): a run of ours sets the page's cell type
+    virtual void setElectrodes(const QString &electrodes) { Q_UNUSED(electrodes); }
     virtual bool analysis() const { return true; }   // false: a calibration (no sample)
     virtual bool comparable() const { return analysis(); }   // its main result can be compared across samples
     virtual QString helpTopic() const = 0;                    // the help page for this method

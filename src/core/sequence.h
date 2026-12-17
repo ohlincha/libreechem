@@ -7,6 +7,12 @@
 
 namespace echem {
 
+// LibreEchem's method pages, in the window's order (Sequence::page)
+enum PageId {
+    PageImpedance = 0, PageConductivity, PageMacMullin, PageTransference, PageWindow, PageCv, PageChrono, PageGalvanostatic,
+    PageChargeDischarge, PageCellConstant, PageInstrument, PageCount
+};
+
 struct SequenceStep {
     Step step;
     bool analysed = false;    // its file goes into the analysis (in the order of the analysed steps)

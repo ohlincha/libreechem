@@ -195,3 +195,8 @@ QLabel#checks { background: {{bg}}; border: 1px solid {{border}}; border-radius:
 QPlainTextEdit#runLog { font-size: 13px; padding: 6px; }
 QWidget#sidePanel QLineEdit#sampleName { min-height: 44px; max-height: 44px; }
 QFrame#sidePanel { background: {{panel}}; }
+/* LibreEchem's steps (Results view): compact, so that every method's steps fit at 1536 x 864 */
+QWidget#sidePanel[steps="true"] QPushButton { min-height: 30px; max-height: 34px; }
+QWidget#sidePanel[steps="true"] QListWidget#methodList::item { padding: 3px 8px; }
+QTableWidget::indicator { width: 14px; height: 14px; border: 1px solid {{border2}}; border-radius: 4px; background: {{panel2}}; }
+QTableWidget::indicator:checked { background: {{accent}}; border-color: {{accent}}; }

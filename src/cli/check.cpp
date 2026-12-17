@@ -8,6 +8,14 @@
 //   echemcheck --ca [--electrons N --conc MM] FILE     chronoamperometry (Cottrell D with n and concentration in mM)
 //   echemcheck --cp [--resistor | --lithium] FILE      galvanostatic steps: symmetric Na (Li) cell, or a resistor
 //   echemcheck --gcd [--mass MG] FILE                  charge-discharge / self-discharge of a capacitor or battery
+//   echemcheck --conductivity --thickness UM --area CM2 FILE...   conductivity of an electrolyte layer (blocking
+//                                 electrodes); --cell-constant PER_CM instead of thickness and area; --bulk-arc for a
+//                                 solid or polymer electrolyte (R read at the end of its arc)
+//   echemcheck --macmullin --thickness UM --area CM2 --sigma0 MS_CM [--temp C] [--porosity PCT] FILE...
+//                                 MacMullin number; the files are stacks of 1, 2, 3 ... layers in that order
+//   echemcheck --cell-constant --standard MS_CM --temp C FILE      cell constant from a KCl standard (its value at 25 °C)
+//   echemcheck --instrument --ohm R [--tolerance PCT] FILE...      instrument check on a resistor (sweep or spectrum)
+//   echemcheck --impedance FILE...  the impedance fit as LibreEchem starts it (circuit chosen, checks; same as --fit)
 //   Exit status: 0 done; 1 a file could not be read; 2 usage; 3 a result is not reportable (its values are withheld)
 #include "core/checks.h"
 #include "core/cv.h"
@@ -36,7 +44,7 @@ int main(int argc, char **argv) {
         exportDir = args[ex + 1];
         args.remove(ex, 2);
     }
-    const bool doFit = fitEach || !exportDir.isEmpty();
+    bool doFit = fitEach || !exportDir.isEmpty();
     int status = 0;
     QTextStream out(stdout);
     auto print = [&out](const Findings &f) {
@@ -143,10 +151,58 @@ int main(int argc, char **argv) {
         }
         return worst;
     }
+    // the impedance-based methods and the instrument check
+    if (!args.isEmpty() && (args[0] == QLatin1String("--conductivity") || args[0] == QLatin1String("--macmullin") ||
+                            args[0] == QLatin1String("--cell-constant") || args[0] == QLatin1String("--instrument"))) {
+        const QString mode = args.takeFirst();
+        const bool bulkArc = args.removeAll(QStringLiteral("--bulk-arc")) > 0;
+        const double thickUm = option(QStringLiteral("--thickness")), area = option(QStringLiteral("--area")),
+                     k = option(QStringLiteral("--cell-constant")), sigma0 = option(QStringLiteral("--sigma0")),
+                     temp = option(QStringLiteral("--temp")), poro = option(QStringLiteral("--porosity")),
+                     standard = option(QStringLiteral("--standard")), ohm = option(QStringLiteral("--ohm")),
+                     tol = option(QStringLiteral("--tolerance"));
+        if (args.isEmpty()) {
+            out << "no files\n";
+            return 2;
+        }
+        try {
+            if (mode == QLatin1String("--macmullin")) {
+                MacMullinInput in;
+                for (int n = 0; n < args.size(); ++n) in.measurements << Layered{loadImpedance(args[n]), n + 1};
+                in.layerThicknessCm = thickUm * 1e-4;
+                in.areaCm2 = area;
+                in.sigma0 = sigma0 * 1e-3;
+                in.sigma0TempC = in.measuredTempC = std::isfinite(temp) ? temp : 25;
+                if (std::isfinite(poro)) in.porosity = poro / 100;
+                return report(macMullin(in), args.first());
+            }
+            if (mode == QLatin1String("--cell-constant")) return report(cellConstant(loadImpedance(args.first()), standard * 1e-3, temp), args.first());
+            int worst = 0;
+            for (const QString &p : args) {
+                int st = 0;
+                if (mode == QLatin1String("--conductivity")) {
+                    st = report(conductivity(loadImpedance(p), thickUm * 1e-4, area, std::isfinite(k) ? k : 0, bulkArc), p);
+                } else {   // instrument check: a sweep (every current range) or a spectrum (bandwidth)
+                    const double t = std::isfinite(tol) ? tol / 100 : 0.005;
+                    st = report(kindOf(p) == Kind::Impedance ? resistorCheckAc(loadImpedance(p), ohm, t) : resistorCheckDc(loadCurve(p), ohm, t), p);
+                }
+                worst = std::max(worst, st);
+            }
+            return worst;
+        } catch (const LoadError &e) {
+            out << e.message() << "\n";
+            return 1;
+        }
+    }
+    if (args.removeAll(QStringLiteral("--impedance")) > 0) doFit = true;
     if (args.isEmpty()) {
         out << "usage: echemcheck [--summary | --fit] FILE...\n       echemcheck --bv --symmetric-cell [--lithium] BEFORE CURVE AFTER\n       echemcheck --cv FILE...\n       echemcheck --fit-export DIR FILE...\n"
                "       echemcheck --window FILE...\n       echemcheck --ca [--electrons N --conc MM] FILE...\n"
-               "       echemcheck --cp [--resistor | --lithium] FILE...\n       echemcheck --gcd [--mass MG] FILE...\n";
+               "       echemcheck --cp [--resistor | --lithium] FILE...\n       echemcheck --gcd [--mass MG] FILE...\n"
+               "       echemcheck --conductivity (--thickness UM --area CM2 | --cell-constant PER_CM) [--bulk-arc] FILE...\n"
+               "       echemcheck --macmullin --thickness UM --area CM2 --sigma0 MS_CM [--temp C] [--porosity PCT] FILE...\n"
+               "       echemcheck --cell-constant --standard MS_CM --temp C FILE\n"
+               "       echemcheck --instrument --ohm R [--tolerance PCT] FILE...\n       echemcheck --impedance FILE...\n";
         return 2;
     }
     for (const QString &path : args) {

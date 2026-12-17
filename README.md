@@ -24,13 +24,21 @@ it can be copied or reported, and the findings say what to do when it doesn't.
   (overpotential per cycle, short circuits, Sand's transition time; V/I of a resistor), charge–discharge of
   capacitors and batteries (capacitance, ESR, efficiencies, retention, self-discharge), cell constant and instrument
   check.
-- Reads Gamry .DTA files and CSV. A CV run steps through several scan rates in one file; Gamry's one file per rate
-  works too. An overloaded rate stops, is kept apart, and the faster rates are skipped.
-- Uncertainties (k = 1) on every result, a comparison across samples, PDF reports with all plots, inputs and findings.
+- Reads its own files, Gamry .DTA files and CSV. *File ▸ Open* puts a run of its own back into its method as if just
+  measured, and any other file into the method for its kind; a file of the wrong kind in an input says where it
+  belongs. A CV run steps through several scan rates in one file; Gamry's one file per rate works too. An overloaded
+  rate stops, is kept apart, and the faster rates are skipped.
+- *Set up* has a ready sequence for every analysis (rest, conditioning, spectra, polarisation, sweeps, steps, cycling)
+  and the single techniques (open circuit, impedance, constant potential, constant current, sweep); every one runs in
+  the simulator (a dummy cell, a resistor, blocking and sodium cells, a redox couple, a capacitor) for practice.
+- Uncertainties (k = 1) on every result, a comparison across samples, PDF and text reports with all plots, inputs,
+  findings and the method's references.
 
 ![LibreEchem: cyclic voltammetry over five scan rates (simulated redox couple)](docs/libreechem.png)
 
-Command line checker: `echemcheck --summary FILE…`, `echemcheck --cv FILE…`, `--window`, `--ca`, `--cp`, `--gcd`.
+Command line checker (`echemcheck`, every method): `--summary FILE…` (the checks, one line per file), `--impedance`,
+`--conductivity`, `--macmullin`, `--bv`, `--window`, `--cv`, `--ca`, `--cp`, `--gcd`, `--cell-constant`, `--instrument`;
+`echemcheck` alone lists the options.
 
 ## LibreCycler
 
@@ -97,7 +105,7 @@ cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build build &
 
 ## Status
 
-Tested with: Gamry Interface 1010E data files (267 files: impedance, CV, chronoamperometry,
+Tested with: Gamry Interface 1010E data files (impedance, CV, chronoamperometry,
 chronopotentiometry, LSV, charge/discharge), public sample files and the simulator. The 1010E: LibreEchem connects
 and identifies it (tested against the vendor software's messages, not yet on the instrument); measuring on it is
 being added. Until then, measure with Gamry's software and analyse the files in LibreEchem.

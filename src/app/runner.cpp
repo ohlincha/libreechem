@@ -3,6 +3,7 @@
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QSaveFile>
@@ -130,6 +131,11 @@ void Runner::writeRecord(const QString &status) const {
                   {"open_circuit_v", ocp_},
                   {"steps", steps},
                   {"files", QJsonArray::fromStringList(files_)}};
+    // for File > Open: the analysis page and the files it takes, in order
+    QStringList analysed;
+    for (const QString &p : analysed_) analysed << QFileInfo(p).fileName();
+    o.insert(QStringLiteral("page"), seq_.page);
+    o.insert(QStringLiteral("analysed"), QJsonArray::fromStringList(analysed));
     QSaveFile f(QDir(folder_).filePath(QStringLiteral("cell.json")));
     if (f.open(QIODevice::WriteOnly)) {
         f.write(QJsonDocument(o).toJson());

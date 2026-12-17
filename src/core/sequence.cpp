@@ -25,6 +25,7 @@ QString duration(double s) {
         return std::abs(h - std::round(h)) < 0.01 ? QStringLiteral("%1 h").arg(std::lround(h)) : QStringLiteral("%1 h").arg(h, 0, 'f', 1);
     }
     if (s >= 60) return QStringLiteral("%1 min").arg(std::lround(s / 60));
+    if (s < 1) return QStringLiteral("%1 s").arg(s, 0, 'g', 2);   // a sample period of 0.05 s
     return QStringLiteral("%1 s").arg(std::lround(s));
 }
 
@@ -168,6 +169,13 @@ Sequence singleTechnique(Technique t) {
     case Technique::Current: q.step.value = 1e-5; q.step.duration = 600; q.step.interval = 1; break;
     case Technique::Sweep: q.step.vInit = 0; q.step.v1 = 0.5; q.step.v2 = -0.5; q.step.vFinal = 0; q.step.rate = 0.05; q.step.vStep = 0.002; q.step.cycles = 3; break;
     }
+    // its file opens in the analysis for its kind (an open circuit has none)
+    q.analysed = t != Technique::Ocp;
+    s.page = t == Technique::Eis     ? PageImpedance
+             : t == Technique::Hold  ? PageChrono
+             : t == Technique::Current ? PageGalvanostatic
+             : t == Technique::Sweep ? PageCv
+                                     : -1;
     s.steps << q;
     return s;
 }
@@ -176,22 +184,22 @@ Sequence defaultSequence(int page) {
     Sequence s;
     s.page = page;
     switch (page) {
-    case 0:   // impedance fit
+    case PageImpedance:
         s.name = QStringLiteral("Impedance spectrum");
         s.simCell = SimInstrument::SodiumCell;
         s.steps << rest(1800) << spectrum(QStringLiteral("Impedance spectrum"));
         break;
-    case 1:   // conductivity
+    case PageConductivity:
         s.name = QStringLiteral("Conductivity");
         s.simCell = SimInstrument::BlockingCell;
         s.steps << rest(600) << spectrum(QStringLiteral("Impedance spectrum"), 1e6, 10);
         break;
-    case 2:   // MacMullin: one spectrum per stack; the operator changes the stack between runs
+    case PageMacMullin:   // MacMullin: one spectrum per stack; the operator changes the stack between runs
         s.name = QStringLiteral("MacMullin stack");
         s.simCell = SimInstrument::BlockingCell;
         s.steps << rest(600) << spectrum(QStringLiteral("Impedance spectrum"), 1e6, 10);
         break;
-    case 3: {   // Bruce–Vincent
+    case PageTransference: {   // Bruce–Vincent
         s.name = QStringLiteral("Transference number");
         s.simCell = SimInstrument::SodiumCell;
         SequenceStep hold;
@@ -220,7 +228,7 @@ Sequence defaultSequence(int page) {
         s.steps << rest(4 * 3600) << cond << spectrum(QStringLiteral("Spectrum before")) << hold << after;
         break;
     }
-    case 4: {   // stability window
+    case PageWindow: {   // stability window
         s.name = QStringLiteral("Stability window");
         s.simCell = SimInstrument::BlockingCell;
         SequenceStep lsv;
@@ -236,7 +244,7 @@ Sequence defaultSequence(int page) {
         s.steps << rest(600) << lsv;
         break;
     }
-    case 5: {   // cyclic voltammetry: the scan rates in turn, one file
+    case PageCv: {   // cyclic voltammetry: the scan rates in turn, one file
         s.name = QStringLiteral("Cyclic voltammetry");
         s.simCell = SimInstrument::RedoxCell;
         SequenceStep cv;
@@ -256,14 +264,57 @@ Sequence defaultSequence(int page) {
         s.steps << rest(60) << cv;
         break;
     }
-    case 6:   // cell constant
+    case PageChrono: {   // chronoamperometry: a potential step past E° of the redox couple (Cottrell)
+        s.name = QStringLiteral("Chronoamperometry");
+        s.simCell = SimInstrument::RedoxCell;
+        SequenceStep hold;
+        hold.step.kind = Technique::Hold;
+        hold.step.name = QStringLiteral("Potential step");
+        hold.step.vsOcp = false;
+        hold.step.value = 0.7;
+        hold.step.duration = 60;
+        hold.step.interval = 0.05;
+        hold.step.areaCm2 = 0.0707;   // 3 mm disc
+        hold.analysed = true;
+        s.steps << rest(120) << hold;
+        break;
+    }
+    case PageGalvanostatic: {   // plating-stripping of a symmetric sodium cell
+        s.name = QStringLiteral("Galvanostatic cycling");
+        s.simCell = SimInstrument::SodiumCell;
+        SequenceStep cyc;
+        cyc.step.kind = Technique::Current;
+        cyc.step.name = QStringLiteral("Plating-stripping");
+        cyc.step.value = 100e-6;
+        cyc.step.reverseS = 600;
+        cyc.step.cycles = 10;
+        cyc.step.interval = 5;
+        cyc.analysed = true;
+        s.steps << rest(1800) << cyc;
+        break;
+    }
+    case PageChargeDischarge: {   // constant-current charge and discharge of a capacitor
+        s.name = QStringLiteral("Charge-discharge");
+        s.simCell = SimInstrument::CapacitorCell;
+        SequenceStep cyc;
+        cyc.step.kind = Technique::Current;
+        cyc.step.name = QStringLiteral("Charge-discharge");
+        cyc.step.value = 1e-3;
+        cyc.step.reverseS = 300;
+        cyc.step.cycles = 5;
+        cyc.step.interval = 2;
+        cyc.analysed = true;
+        s.steps << rest(60) << cyc;
+        break;
+    }
+    case PageCellConstant:
         s.name = QStringLiteral("Cell constant");
         s.simCell = SimInstrument::BlockingCell;
         s.steps << spectrum(QStringLiteral("Impedance spectrum"), 1e6, 10);
         break;
-    case 7:   // instrument check
+    case PageInstrument:
         s.name = QStringLiteral("Instrument check");
-        s.simCell = SimInstrument::TestCell;
+        s.simCell = SimInstrument::ResistorCell;
         s.steps << spectrum(QStringLiteral("Impedance spectrum"), 1e6, 1);
         break;
     default: return singleTechnique(Technique::Eis);
