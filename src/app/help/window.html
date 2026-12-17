@@ -12,12 +12,17 @@ voltages.</li>
 <p>The limit is the potential where the current density first exceeds the threshold (0.01 mA/cm² by default) for
 three points in a row. The value depends on threshold, scan rate and electrode material: report all three with
 it [1].</p>
+<p>The <b>tangent method</b> does not depend on the threshold: a straight line through the flattest stretch before the
+rise (the baseline) and the steepest tangent after the threshold cross at the onset potential. It is given when the
+rise is clear (the tangent at least three times steeper than the baseline).</p>
 <h3>What is checked</h3>
 <ul>
 <li>Electrode area given; scan rate (a warning above 1 mV/s).</li>
 <li>Overloads and clipped currents recorded in the file.</li>
 <li>A current above the threshold from the start (short circuit, wrong start potential); if the threshold is never
 reached, the electrolyte is reported stable to at least the end of the sweep.</li>
+<li>A current peak after the threshold that falls back by half: an electrode reaction (an active cathode material, a
+passivating film), not continuous electrolyte decomposition; such a sweep belongs on an inert electrode.</li>
 </ul>
 <h3>References</h3>
 <p>[1] K. Xu, Nonaqueous liquid electrolytes for lithium-based rechargeable batteries, <i>Chem. Rev.</i> 104 (2004)

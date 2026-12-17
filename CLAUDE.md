@@ -12,9 +12,11 @@ battery cycler possibly later). C++17/Qt6 (like LibreDrop); installers by GitHub
   .dmg; on Windows inside the LibreEchem installer. Cycler control (Neware BTSPLUS) later; must resume interrupted runs.
 - The repo also holds two programs: **DTA Converter** (released; 0.1.0 was the same converter in Python/Tk under the name
   LibreEchem) and **LibreEchem** (`src/app`; analysis first: impedance fit, conductivity/cell constant, MacMullin,
-  Bruce–Vincent, stability window, instrument check; control of the potentiostat later).
+  Bruce–Vincent, stability window, CV, chronoamperometry, galvanostatic cycling, charge–discharge, instrument check;
+  control of the potentiostat later).
 - LibreEchem analysis: `src/core/eis.*`, `measure.*`, `checks.*` (Findings: Note/Warning/Stop; a Stop blocks the
-  result), `methods.*`; CLI `echemcheck`; tests `test_eis`. Screenshots: `LIBREECHEM_SHOT=out.png,SECONDS`,
+  result), `methods.*`, `transients.*` (CA, CP, charge–discharge; pages in `app/transientpages.*`); CLI `echemcheck`; tests
+  `test_eis`, `test_transients`. Screenshots: `LIBREECHEM_SHOT=out.png,SECONDS`,
   `--method N FILE...`. Users include weak students: every result must pass its checks before it can be copied.
 - Don't call the converter LibreEchem.
 - `src/core`: `dta.*` (.DTA parser: settings, NOTES, TABLE blocks; CURVE1..n joined with a Cycle column by
