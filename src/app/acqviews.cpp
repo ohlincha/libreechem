@@ -32,6 +32,10 @@ QVector<MethodEntry> methodEntries() {
     const char *names[] = {"Impedance spectrum", "Conductivity", "MacMullin stack", "Transference number", "Stability window",
                            "Cyclic voltammetry", "Cell constant", "Instrument check"};
     for (int i = 0; i < 8; ++i) e << MethodEntry{QString::fromUtf8(names[i]), i, Technique::Eis};
+    // the analyses of extrapages (pages 9-15; sequences in extraSequence)
+    const char *extra[] = {"Relaxation times (DRT)", "Double-layer capacitance", "Electron transfer rate", "Chronocoulometry",
+                           "Pulse voltammetry", "GITT / PITT", "Conductivity vs temperature"};
+    for (int i = 0; i < 7; ++i) e << MethodEntry{QString::fromUtf8(extra[i]), 9 + i, Technique::Eis};
     e << MethodEntry{QStringLiteral("Open circuit"), -1, Technique::Ocp} << MethodEntry{QStringLiteral("Impedance (single)"), -1, Technique::Eis}
       << MethodEntry{QStringLiteral("Constant potential"), -1, Technique::Hold}
       << MethodEntry{QStringLiteral("Constant current"), -1, Technique::Current}
@@ -146,6 +150,45 @@ SetupView::SetupView(QWidget *parent) : QWidget(parent) {
         seq_.steps.insert(std::clamp(at, 0, int(seq_.steps.size())), q);
         rebuildSteps();
         steps_->setCurrentRow(std::clamp(at, 0, int(seq_.steps.size()) - 1));
+    });
+    // the extra techniques, as their analyses' sequences set them up
+    auto addFrom = [this](int page, int stepIndex, const std::function<void(SequenceStep &)> &adjust) {
+        SequenceStep q = defaultSequence(page).steps.value(stepIndex);
+        if (adjust) adjust(q);
+        const int at = current() + 1;
+        seq_.steps.insert(std::clamp(at, 0, int(seq_.steps.size())), q);
+        rebuildSteps();
+        steps_->setCurrentRow(std::clamp(at, 0, int(seq_.steps.size()) - 1));
+    };
+    menu->addSeparator();
+    menu->addAction(QStringLiteral("Differential pulse"), this, [addFrom] {
+        addFrom(13, 1, [](SequenceStep &q) {
+            q.step.name = QStringLiteral("Differential pulse");
+            q.step.conc = kNaN;
+        });
+    });
+    menu->addAction(QStringLiteral("Square wave"), this, [addFrom] {
+        addFrom(13, 1, [](SequenceStep &q) {
+            q.step.name = QStringLiteral("Square wave");
+            q.step.pulse = Step::Swv;
+            q.step.pulseMv = 25;
+            q.step.pulseS = 0.02;   // 25 Hz
+            q.step.conc = kNaN;
+        });
+    });
+    menu->addAction(QStringLiteral("Chronocoulometry (double step)"), this, [addFrom] { addFrom(12, 2, {}); });
+    menu->addAction(QStringLiteral("GITT pulses"), this, [addFrom] { addFrom(14, 1, {}); });
+    menu->addAction(QStringLiteral("PITT steps"), this, [addFrom] {
+        addFrom(14, 1, [](SequenceStep &q) {
+            q.step.kind = Technique::Hold;
+            q.step.name = QStringLiteral("PITT steps");
+            q.step.pulses = 0;
+            q.step.steps = 10;
+            q.step.stepV = 0.01;
+            q.step.value = 0;
+            q.step.vsOcp = true;
+            q.step.duration = 3600;
+        });
     });
     add->setMenu(menu);
     remove_ = new QPushButton(QStringLiteral("Remove"), seqCard);
@@ -409,8 +452,29 @@ void SetupView::rebuildSettings() {
         num(QStringLiteral("Amplitude"), s->vacMv, 0.1, 1000, 1, QStringLiteral(" mV rms"), [](SequenceStep &q_, double x) { q_.step.vacMv = x; });
         num(QStringLiteral("DC potential"), s->vdc * 1e3, -10000, 10000, 1, QStringLiteral(" mV"), [](SequenceStep &q_, double x) { q_.step.vdc = x / 1e3; });
         vsBox(s->vsOcp);
+        num(QStringLiteral("Temperature"), std::isfinite(s->tempC) ? s->tempC : -100, -100, 300, 1, QStringLiteral(" °C"),
+            [](SequenceStep &q_, double x) { q_.step.tempC = x <= -100 ? kNaN : x; })
+            ->setSpecialValueText(QStringLiteral("not stated"));
         break;
     case Technique::Hold:
+        if (s->coulometry || s->steps > 0) {   // chronocoulometry (a double step) or PITT (potential steps)
+            num(s->steps > 0 ? QStringLiteral("Start") : QStringLiteral("Step 1"), s->value * 1e3, -10000, 10000, 1, QStringLiteral(" mV"),
+                [](SequenceStep &q_, double x) { q_.step.value = x / 1e3; });
+            vsBox(s->vsOcp);
+            if (s->steps > 0) {
+                num(QStringLiteral("Steps"), s->steps, 1, 1000, 0, QString(), [](SequenceStep &q_, double x) { q_.step.steps = int(x); });
+                num(QStringLiteral("Step size"), s->stepV * 1e3, -1000, 1000, 1, QStringLiteral(" mV"), [](SequenceStep &q_, double x) { q_.step.stepV = x / 1e3; });
+                num(QStringLiteral("Each step"), s->duration / 60, 0.1, 10000, 1, QStringLiteral(" min"), [](SequenceStep &q_, double x) { q_.step.duration = x * 60; });
+                num(QStringLiteral("Point every"), s->interval, 0.01, 3600, 2, QStringLiteral(" s"), [](SequenceStep &q_, double x) { q_.step.interval = x; });
+            } else {
+                num(QStringLiteral("Step 1 time"), s->duration, 0.01, 100000, 3, QStringLiteral(" s"), [](SequenceStep &q_, double x) { q_.step.duration = x; });
+                num(QStringLiteral("Step 2"), s->step2V * 1e3, -10000, 10000, 1, QStringLiteral(" mV"), [](SequenceStep &q_, double x) { q_.step.step2V = x / 1e3; });
+                num(QStringLiteral("Step 2 time"), s->step2S, 0, 100000, 3, QStringLiteral(" s"), [](SequenceStep &q_, double x) { q_.step.step2S = x; })
+                    ->setSpecialValueText(QStringLiteral("none"));
+                num(QStringLiteral("Point every"), s->interval * 1e3, 0.1, 1e6, 1, QStringLiteral(" ms"), [](SequenceStep &q_, double x) { q_.step.interval = x / 1e3; });
+            }
+            break;
+        }
         num(QStringLiteral("Potential"), s->value * 1e3, -10000, 10000, 1, QStringLiteral(" mV"), [](SequenceStep &q_, double x) { q_.step.value = x / 1e3; });
         vsBox(s->vsOcp);
         num(QStringLiteral("Duration"), s->duration / 3600, 0.01, 1000, 2, QStringLiteral(" h"), [](SequenceStep &q_, double x) { q_.step.duration = x * 3600; });
@@ -432,6 +496,13 @@ void SetupView::rebuildSettings() {
         break;
     case Technique::Current:
         num(QStringLiteral("Current"), s->value * 1e6, -1e6, 1e6, 3, QStringLiteral(" µA"), [](SequenceStep &q_, double x) { q_.step.value = x / 1e6; });
+        if (s->pulses > 0) {   // GITT
+            num(QStringLiteral("Pulses"), s->pulses, 1, 10000, 0, QString(), [](SequenceStep &q_, double x) { q_.step.pulses = int(x); });
+            num(QStringLiteral("Pulse"), s->duration / 60, 0.01, 10000, 2, QStringLiteral(" min"), [](SequenceStep &q_, double x) { q_.step.duration = x * 60; });
+            num(QStringLiteral("Rest"), s->restS / 60, 0, 100000, 1, QStringLiteral(" min"), [](SequenceStep &q_, double x) { q_.step.restS = x * 60; });
+            num(QStringLiteral("Point every"), s->interval, 0.01, 3600, 2, QStringLiteral(" s"), [](SequenceStep &q_, double x) { q_.step.interval = x; });
+            break;
+        }
         {
             const bool was = s->reverseS > 0;
             num(QStringLiteral("Reverse every"), s->reverseS / 60, 0, 10000, 1, QStringLiteral(" min"), [this, was](SequenceStep &q_, double x) {
@@ -450,6 +521,25 @@ void SetupView::rebuildSettings() {
         num(QStringLiteral("Point every"), s->interval, 0.01, 3600, 2, QStringLiteral(" s"), [](SequenceStep &q_, double x) { q_.step.interval = x; });
         break;
     case Technique::Sweep:
+        if (s->pulse != Step::NoPulse) {   // differential pulse or square wave
+            const bool dpv = s->pulse == Step::Dpv;
+            num(QStringLiteral("Start"), s->vInit, -10, 10, 3, QStringLiteral(" V"), [](SequenceStep &q_, double x) { q_.step.vInit = x; });
+            num(QStringLiteral("End"), s->v1, -10, 10, 3, QStringLiteral(" V"), [](SequenceStep &q_, double x) { q_.step.v1 = x; });
+            vsBox(s->vsOcp);
+            num(QStringLiteral("Step"), s->vStep * 1e3, 0.1, 100, 1, QStringLiteral(" mV"), [](SequenceStep &q_, double x) { q_.step.vStep = x / 1e3; });
+            num(dpv ? QStringLiteral("Pulse height") : QStringLiteral("Amplitude"), s->pulseMv, 0.1, 1000, 1, QStringLiteral(" mV"),
+                [](SequenceStep &q_, double x) { q_.step.pulseMv = x; });
+            if (dpv) {
+                num(QStringLiteral("Pulse width"), s->pulseS * 1e3, 1, 10000, 0, QStringLiteral(" ms"), [](SequenceStep &q_, double x) { q_.step.pulseS = x / 1e3; });
+                num(QStringLiteral("Period"), s->periodS, 0.01, 100, 2, QStringLiteral(" s"), [](SequenceStep &q_, double x) { q_.step.periodS = x; });
+            } else {
+                num(QStringLiteral("Frequency"), 1 / (2 * s->pulseS), 0.1, 10000, 1, QStringLiteral(" Hz"), [](SequenceStep &q_, double x) { q_.step.pulseS = 1 / (2 * x); });
+            }
+            num(QStringLiteral("Concentration"), std::isfinite(s->conc) ? s->conc : -1, -1, 1e9, 3, QStringLiteral(" ") + s->concUnit,
+                [](SequenceStep &q_, double x) { q_.step.conc = x < 0 ? kNaN : x; })
+                ->setSpecialValueText(QStringLiteral("not stated"));
+            break;
+        }
         num(QStringLiteral("Start"), s->vInit, -10, 10, 3, QStringLiteral(" V"), [](SequenceStep &q_, double x) { q_.step.vInit = x; });
         num(s->lsv ? QStringLiteral("End") : QStringLiteral("Limit 1"), s->v1, -10, 10, 3, QStringLiteral(" V"), [](SequenceStep &q_, double x) { q_.step.v1 = x; });
         if (!s->lsv) {

@@ -47,6 +47,24 @@ struct Step {
     double areaCm2 = 1;
     double t0 = 0;                 // Hold: the cell has been held at this potential for t0 s already (continuing after a
                                    // spectrum taken at the same potential); times run on from t0
+    // pulse voltammetry (a Sweep with pulse set): a staircase vInit → v1 in vStep, one pulse per step
+    enum Pulse { NoPulse, Dpv, Swv };
+    Pulse pulse = NoPulse;
+    double pulseMv = 50;           // DPV: pulse height; SWV: square-wave amplitude (mV)
+    double pulseS = 0.05;          // DPV: pulse width; SWV: half a period, 1/(2f) (s)
+    double periodS = 0.5;          // DPV: time per step (s)
+    // chronocoulometry (a Hold with coulometry): the charge is recorded; a second step back to step2V if step2S > 0
+    bool coulometry = false;
+    double step2V = 0, step2S = 0;
+    // PITT (a Hold with steps > 0): `steps` potential steps of stepV from value, each held for duration
+    int steps = 0;
+    double stepV = 0.01;
+    // GITT (a Current with pulses > 0): `pulses` pulses of value for duration, each followed by restS at open circuit
+    int pulses = 0;
+    double restS = 0;
+    double tempC = kNaN;           // Eis: the cell's temperature (written to the file; the simulator's cell follows it)
+    double conc = kNaN;            // the solution's analyte concentration in concUnit (written to the file; the
+    QString concUnit = QStringLiteral("µM");   // simulator's redox cell follows it); NaN: none stated
 };
 
 struct Point {
@@ -56,6 +74,9 @@ struct Point {
     int range = -1;                        // current range (as Gamry numbers it)
     int cycle = 1;
     bool overload = false;
+    double q = kNaN;                       // C (chronocoulometry)
+    double vf = kNaN, vr = kNaN, iF = kNaN, iR = kNaN;   // pulse voltammetry: forward and reverse potential and current;
+                                           // v is the staircase potential, i the difference current
 };
 
 class Instrument {

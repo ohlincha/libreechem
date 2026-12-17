@@ -6,18 +6,25 @@
 // - sodium cell: Na | separator + electrolyte | Na (Bruce–Vincent): electrolyte resistance, an interface film that keeps
 //   growing, concentration polarisation relaxing with the separator's diffusion time
 // - redox cell: a 3 mm disc in 1 mM of a reversible one-electron couple (ferrocene-like, E° 0.40 V, D 2.4e-5 cm²/s),
-//   diffusion solved numerically, plus double-layer charging and 50 ohm uncompensated resistance (cyclic voltammetry)
+//   diffusion solved numerically, plus double-layer charging and 50 ohm uncompensated resistance (cyclic voltammetry);
+//   pulse voltammetry at the step's concentration (reversible: superposed potential steps), chronocoulometry with 2e-11
+//   mol/cm² of adsorbed reactant
+// - intercalation cell: a 10.5 µm dense insertion film (5 mg, M 97.87 g/mol, V_M 20.6 cm³/mol, 1 cm²) whose chemical
+//   diffusion coefficient varies with the stoichiometry x (GITT, PITT), solved numerically
+// Impedance spectra with a stated temperature see the blocking cell holding a polymer electrolyte film (2 kΩ at 25 °C,
+// VTF with B 1000 K, T0 200 K).
 #pragma once
 
 #include "core/acquire.h"
 
 #include <random>
+#include <vector>
 
 namespace echem {
 
 class SimInstrument : public Instrument {
 public:
-    enum Cell { TestCell, BlockingCell, SodiumCell, RedoxCell };
+    enum Cell { TestCell, BlockingCell, SodiumCell, RedoxCell, IntercalationCell };
     explicit SimInstrument(Cell cell, double speed = 100);   // speed: simulated seconds per real second
     QString name() const override;
     bool simulated() const override { return true; }
@@ -35,6 +42,10 @@ private:
     void wait(double simSeconds, const std::atomic_bool &stop);
     double noise(double scale);
     double interfaceR() const;               // grows with age (sodium)
+    bool runPulse(const Step &s, const std::function<void(const Point &)> &onPoint, const std::atomic_bool &stop, QString *error);
+    bool runCoulometry(const Step &s, const std::function<void(const Point &)> &onPoint, const std::atomic_bool &stop);
+    bool runInsertion(const Step &s, const std::function<void(const Point &)> &onPoint, const std::atomic_bool &stop);
+    double insertionStep(double dt, double current, double surfaceV);   // advances m_x; returns the current or the potential
     Cell m_cell;
     double m_speed;
     double m_age = 0;                        // s
@@ -43,6 +54,9 @@ private:
     double m_charge = 0;                     // C plated/stripped so far
     double m_current = 0;                    // A flowing while the clock runs (conditioning)
     std::mt19937 m_rng{12345};
+    double m_lastV = kNaN;                   // V: the last potential held (the start of a chronocoulometry step)
+    double m_tempC = kNaN;                   // °C stated by the spectrum's step (NaN: none; the blocking cell)
+    std::vector<double> m_x;                 // intercalation cell: stoichiometry across the film (surface first)
 };
 
 }  // namespace echem
