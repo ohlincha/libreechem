@@ -144,6 +144,7 @@ bool Runner::runStep(int k, Step s, const QString &file, const QString &title, Q
     saved.start();
     QString err;
     s.areaCm2 = cell_.areaCm2;
+    if (!s.started.isValid()) s.started = QDateTime::currentDateTime();
     // no file for a step stopped before its first point; a step cut short by Stop is marked as aborted in its file
     auto save = [&] {
         if (pts->isEmpty()) return true;
@@ -189,6 +190,7 @@ bool Runner::runRates(int k, Step s, const QString &file, QVector<Point> *pts) {
     // rates are skipped
     emit stepStarted(k, s.name);
     s.areaCm2 = cell_.areaCm2;
+    s.started = QDateTime::currentDateTime();
     const QString path = QDir(folder_).filePath(file);
     QElapsedTimer saved;
     saved.start();
@@ -207,7 +209,7 @@ bool Runner::runRates(int k, Step s, const QString &file, QVector<Point> *pts) {
     QVector<Point> kept, current;
     QVector<double> keptRates;
     const QVector<double> all = sweepRates(s);
-    int ri = 0;
+    int ri = 0, lastPart = 0;
     RateRun rr;
     QString err;
     const bool ok = runSweepRates(
@@ -223,7 +225,8 @@ bool Runner::runRates(int k, Step s, const QString &file, QVector<Point> *pts) {
             }
         },
         halt_, &rr, &err,
-        [&](bool overloaded, int) {
+        [&](bool overloaded, int n) {
+            if (!overloaded) lastPart = n;
             if (!overloaded) {
                 kept += current;
                 if (ri < all.size()) keptRates << all[ri];
@@ -239,12 +242,19 @@ bool Runner::runRates(int k, Step s, const QString &file, QVector<Point> *pts) {
         stopAll_ = true;
     }
     *pts = rr.pts;
-    const bool aborted = rr.cutShort || stopAll_ || halt_;
+    // "Finish step now" during a rate: the rates finished make the file; the one cut short is dropped (a voltammogram
+    // stopped part-way is not one). Stop keeps everything and marks the file incomplete.
+    if (rr.cutShort && !stopAll_ && ok && lastPart > 0 && lastPart < pts->size() && rr.done.size() > 1) {
+        pts->resize(pts->size() - lastPart);
+        rr.done.removeLast();
+        rr.cutShort = false;
+    }
+    const bool aborted = stopAll_ || !ok || rr.cutShort;
     const bool wrote = pts->isEmpty() ? (QFile::remove(path), true) : write(path, *pts, rr.done, aborted);
     if (!pts->isEmpty() && wrote && !files_.contains(file)) files_ << file;
     for (const RateRun::Overload &o : rr.overloads) {
         const QString of = QStringLiteral("%1 %2 overload %3 mVs.DTA").arg(k + 1, 2, 10, QChar('0')).arg(s.name).arg(o.rate * 1e3, 0, 'g', 4);
-        if (write(QDir(folder_).filePath(of), o.pts, {o.rate}, true))
+        if (write(QDir(folder_).filePath(of), o.pts, {o.rate}, true) && (files_.append(of), true))
             log(QStringLiteral("Current overload at %1 mV/s: that rate stopped; its data are in \"%2\".").arg(o.rate * 1e3, 0, 'g', 4).arg(of));
         else
             log(QStringLiteral("Current overload at %1 mV/s: that rate stopped; its data could not be saved.").arg(o.rate * 1e3, 0, 'g', 4));
@@ -287,7 +297,7 @@ void Runner::work() {
         if (stopAll_) break;   // a Stop between the check above and the reset: not lost
         QVector<Point> pts;
         const QString file = stepFileName(k, q);
-        if (q.step.kind == Technique::Current && q.stableIfPct > 0) {
+        if (q.inRounds()) {
             // conditioning: rounds of cycles, each followed by a spectrum, until the cell's resistance stops changing
             double last = kNaN;
             const int rounds = std::max(1, q.maxRounds);
@@ -324,6 +334,7 @@ void Runner::work() {
         if (q.step.kind == Technique::Hold && q.eisEveryS > 0 && q.eisEveryS < q.step.duration) {
             // the hold in parts, with a spectrum at the same potential between them; the hold's file runs on
             Step part = q.step;
+            part.started = QDateTime::currentDateTime();   // every part writes the one file: it started with the first
             int n = 0;
             QVector<double> estimates;
             // the cell stays polarised during each spectrum (taken at the hold's potential): its time counts, so the

@@ -270,7 +270,7 @@ MainWindow::MainWindow() {
     rep->setShortcut(QKeySequence::Save);
     file->addAction(QStringLiteral("Samples…"), this, &MainWindow::samplesDialog);
     file->addSeparator();
-    file->addAction(QStringLiteral("Quit"), QKeySequence::Quit, qApp, &QApplication::quit);
+    file->addAction(QStringLiteral("Quit"), QKeySequence::Quit, this, &QWidget::close);   // through closeEvent: a run asks first
     auto *help = menuBar()->addMenu(QStringLiteral("&Help"));
     QAction *h = help->addAction(QStringLiteral("Help for this method"), this, [this] { HelpWindow::show(page()->helpTopic(), this); });
     h->setShortcut(QKeySequence::HelpContents);

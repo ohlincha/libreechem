@@ -82,10 +82,23 @@ UsbLink::~UsbLink() { close(); }
 
 #ifdef Q_OS_LINUX
 
+namespace {
+// a usbfs request, repeated when a signal interrupts it before it started
+int xioctl(int fd, unsigned long request, void *arg) {
+    int r;
+    do r = ioctl(fd, request, arg);
+    while (r < 0 && errno == EINTR);
+    return r;
+}
+}  // namespace
+
 bool UsbLink::open(uint16_t vid, uint16_t pid, QString *error, int index) {
+    QString local;
+    if (!error) error = &local;
+    error->clear();
     close();
-    const QList<Found> found = scan(vid, pid);
-    if (index >= found.size()) {
+    const QList<Found> found = index < 0 ? QList<Found>() : scan(vid, pid);
+    if (index < 0 || index >= found.size()) {
         *error = QStringLiteral("The instrument was not found on USB. Check that it is switched on and plugged in.");
         return false;
     }
@@ -103,7 +116,7 @@ bool UsbLink::open(uint16_t vid, uint16_t pid, QString *error, int index) {
     ssize_t n = ::read(fd, d, sizeof d);
     if (n == 18) {   // not configured yet: choose configuration 1 (a standard USB request), then read again
         unsigned int cfg = 1;
-        ioctl(fd, USBDEVFS_SETCONFIGURATION, &cfg);
+        xioctl(fd, USBDEVFS_SETCONFIGURATION, &cfg);
         lseek(fd, 0, SEEK_SET);
         n = ::read(fd, d, sizeof d);
     }
@@ -141,7 +154,7 @@ bool UsbLink::open(uint16_t vid, uint16_t pid, QString *error, int index) {
         return false;
     }
     unsigned int ifn = unsigned(iface);
-    if (ioctl(fd, USBDEVFS_CLAIMINTERFACE, &ifn) < 0) {
+    if (xioctl(fd, USBDEVFS_CLAIMINTERFACE, &ifn) < 0) {
         const int e = errno;
         ::close(fd);
         *error = e == EBUSY ? QStringLiteral("The instrument is in use by another program.")
@@ -157,12 +170,15 @@ bool UsbLink::open(uint16_t vid, uint16_t pid, QString *error, int index) {
 void UsbLink::close() {
     if (fd_ < 0) return;
     unsigned int ifn = unsigned(iface_);
-    ioctl(fd_, USBDEVFS_RELEASEINTERFACE, &ifn);
+    xioctl(fd_, USBDEVFS_RELEASEINTERFACE, &ifn);
     ::close(fd_);
     fd_ = -1;
 }
 
 bool UsbLink::write(const QByteArray &bytes, int timeoutMs, QString *error) {
+    QString local;
+    if (!error) error = &local;
+    error->clear();
     if (fd_ < 0) {
         *error = QStringLiteral("The instrument is not connected.");
         return false;
@@ -172,18 +188,30 @@ bool UsbLink::write(const QByteArray &bytes, int timeoutMs, QString *error) {
     t.len = unsigned(bytes.size());
     t.timeout = unsigned(timeoutMs);
     t.data = const_cast<char *>(bytes.constData());
-    const int r = ioctl(fd_, USBDEVFS_BULK, &t);
+    const int r = xioctl(fd_, USBDEVFS_BULK, &t);
+    if (r < 0) {
+        const int e = errno;
+        *error = e == ETIMEDOUT ? QStringLiteral("The instrument did not take the command in time.")
+                                : QStringLiteral("Sending to the instrument failed: %1.").arg(QString::fromLocal8Bit(strerror(e)));
+        return false;
+    }
     if (r != bytes.size()) {
-        *error = r < 0 && errno == ETIMEDOUT ? QStringLiteral("The instrument did not take the command in time.")
-                                             : QStringLiteral("Sending to the instrument failed: %1.").arg(QString::fromLocal8Bit(strerror(errno)));
+        *error = QStringLiteral("Sending to the instrument failed: short write (%1 of %2 bytes).").arg(r).arg(bytes.size());
         return false;
     }
     return true;
 }
 
 QByteArray UsbLink::read(int max, int timeoutMs, QString *error) {
+    QString local;
+    if (!error) error = &local;
+    error->clear();
     if (fd_ < 0) {
         *error = QStringLiteral("The instrument is not connected.");
+        return {};
+    }
+    if (max <= 0) {
+        *error = QStringLiteral("Reading from the instrument failed: no room for the data.");
         return {};
     }
     QByteArray b(max, '\0');
@@ -192,9 +220,10 @@ QByteArray UsbLink::read(int max, int timeoutMs, QString *error) {
     t.len = unsigned(max);
     t.timeout = unsigned(timeoutMs);
     t.data = b.data();
-    const int r = ioctl(fd_, USBDEVFS_BULK, &t);
+    const int r = xioctl(fd_, USBDEVFS_BULK, &t);
     if (r < 0) {
-        if (errno != ETIMEDOUT) *error = QStringLiteral("Reading from the instrument failed: %1.").arg(QString::fromLocal8Bit(strerror(errno)));
+        const int e = errno;
+        if (e != ETIMEDOUT) *error = QStringLiteral("Reading from the instrument failed: %1.").arg(QString::fromLocal8Bit(strerror(e)));
         return {};
     }
     b.truncate(r);
@@ -234,7 +263,8 @@ Op *newOp() {
 }
 
 // waits up to timeoutMs for a request started on h; on a timeout cancels it and waits (bounded) until the driver has
-// finished with it. Failed and Stuck after a timeout leave ERROR_TIMEOUT as the last error.
+// finished with it (Ok after all if it had moved data by then). Failed and Stuck after a timeout leave ERROR_TIMEOUT
+// as the last error.
 Io finish(HANDLE h, Op *op, BOOL started, DWORD *done, DWORD timeoutMs) {
     if (started) return Io::Ok;
     if (GetLastError() != ERROR_IO_PENDING) return Io::Failed;
@@ -242,7 +272,8 @@ Io finish(HANDLE h, Op *op, BOOL started, DWORD *done, DWORD timeoutMs) {
         return GetOverlappedResult(h, &op->ov, done, FALSE) ? Io::Ok : Io::Failed;
     CancelIoEx(h, &op->ov);
     const bool ended = WaitForSingleObject(op->ov.hEvent, kIoctlTimeoutMs) == WAIT_OBJECT_0;
-    if (ended) GetOverlappedResult(h, &op->ov, done, FALSE);
+    // the request may have completed with data just before the cancel took: keep it
+    if (ended && GetOverlappedResult(h, &op->ov, done, FALSE) && *done > 0) return Io::Ok;
     *done = 0;
     SetLastError(ERROR_TIMEOUT);
     return ended ? Io::Failed : Io::Stuck;
@@ -276,7 +307,9 @@ HANDLE openPipe(const QString &path, uint8_t ep) {
     if (h == INVALID_HANDLE_VALUE) return nullptr;
     const uint32_t shortOk = 0x10000;   // a short packet ends a read
     if (!ioctl(h, kBindPipe, &ep, 1) || !ioctl(h, kResetPipe, nullptr, 0) || !ioctl(h, kPipeParameters, &shortOk, 4)) {
+        const DWORD e = GetLastError();
         CloseHandle(h);
+        SetLastError(e);
         return nullptr;
     }
     return h;
@@ -303,9 +336,12 @@ bool transfer(HANDLE h, bool out, QByteArray *data, DWORD len, DWORD *done, int 
 }  // namespace
 
 bool UsbLink::open(uint16_t vid, uint16_t pid, QString *error, int index) {
+    QString local;
+    if (!error) error = &local;
+    error->clear();
     close();
-    const QList<Found> found = scan(vid, pid);
-    if (index >= found.size()) {
+    const QList<Found> found = index < 0 ? QList<Found>() : scan(vid, pid);
+    if (index < 0 || index >= found.size()) {
         *error = QStringLiteral("No instrument found on USB (its driver must be installed).");
         return false;
     }
@@ -332,7 +368,7 @@ bool UsbLink::open(uint16_t vid, uint16_t pid, QString *error, int index) {
         return false;
     }
     hIn_ = openPipe(path_, in_);
-    hOut_ = openPipe(path_, out_);
+    if (hIn_) hOut_ = openPipe(path_, out_);   // not after a failure: it would replace the reason
     if (!hIn_ || !hOut_) {
         *error = QStringLiteral("The instrument's data pipes could not be opened (%1).").arg(lastError());
         close();
@@ -354,22 +390,37 @@ void UsbLink::close() {
 }
 
 bool UsbLink::write(const QByteArray &bytes, int timeoutMs, QString *error) {
+    QString local;
+    if (!error) error = &local;
+    error->clear();
     if (!hOut_) {
         *error = QStringLiteral("The instrument is not connected.");
         return false;
     }
     QByteArray b = bytes;
     DWORD done = 0;
-    if (!transfer(HANDLE(hOut_), true, &b, DWORD(b.size()), &done, timeoutMs) || done != DWORD(b.size())) {
-        *error = QStringLiteral("Sending to the instrument failed (%1).").arg(lastError());
+    if (!transfer(HANDLE(hOut_), true, &b, DWORD(b.size()), &done, timeoutMs)) {
+        *error = GetLastError() == ERROR_TIMEOUT ? QStringLiteral("The instrument did not take the command in time.")
+                                                 : QStringLiteral("Sending to the instrument failed (%1).").arg(lastError());
+        return false;
+    }
+    if (done != DWORD(b.size())) {
+        *error = QStringLiteral("Sending to the instrument failed: short write (%1 of %2 bytes).").arg(done).arg(b.size());
         return false;
     }
     return true;
 }
 
 QByteArray UsbLink::read(int max, int timeoutMs, QString *error) {
+    QString local;
+    if (!error) error = &local;
+    error->clear();
     if (!hIn_) {
         *error = QStringLiteral("The instrument is not connected.");
+        return {};
+    }
+    if (max <= 0) {
+        *error = QStringLiteral("Reading from the instrument failed: no room for the data.");
         return {};
     }
     QByteArray b;
@@ -385,16 +436,16 @@ QByteArray UsbLink::read(int max, int timeoutMs, QString *error) {
 #else
 
 bool UsbLink::open(uint16_t, uint16_t, QString *error, int) {
-    *error = QStringLiteral("Direct USB control is available on Linux and Windows so far.");
+    if (error) *error = QStringLiteral("Direct USB control is available on Linux and Windows so far.");
     return false;
 }
 void UsbLink::close() {}
 bool UsbLink::write(const QByteArray &, int, QString *error) {
-    *error = QStringLiteral("The instrument is not connected.");
+    if (error) *error = QStringLiteral("The instrument is not connected.");
     return false;
 }
 QByteArray UsbLink::read(int, int, QString *error) {
-    *error = QStringLiteral("The instrument is not connected.");
+    if (error) *error = QStringLiteral("The instrument is not connected.");
     return {};
 }
 

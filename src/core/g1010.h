@@ -40,7 +40,8 @@ uint32_t getUInt(const QByteArray &b, int at);
 uint16_t getShort(const QByteArray &b, int at);
 float getFloat(const QByteArray &b, int at);
 
-// splits the byte stream from the instrument into messages; bytes that cannot start one are skipped and counted
+// splits the byte stream from the instrument into messages; bytes that cannot start one, and messages whose sum is
+// wrong, are skipped (one byte at a time, so a message inside the bad bytes is still found) and counted
 class Reader {
 public:
     void feed(const QByteArray &bytes) { buf_ += bytes; }

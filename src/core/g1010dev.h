@@ -42,6 +42,7 @@ public:
     // sends one request (tag, code, the bytes after the request id) and waits for its answer (code + 1, same tag
     // and id); false with *error on a fault, a timeout, or a code not on the list. While experiments are switched
     // off, the message must be the next one of connectSequence(), byte for byte; anything else is refused unsent.
+    // *error is cleared on entry; error and answer may be null.
     bool request(uint8_t tag, uint16_t code, const QByteArray &params, g1010::Message *answer, int timeoutMs, QString *error);
     // messages that came without being asked for (points, status), oldest first
     QVector<g1010::Message> takeUnsolicited();

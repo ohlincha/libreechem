@@ -4,6 +4,7 @@
 
 #include "core/measure.h"
 
+#include <QDateTime>
 #include <QHash>
 #include <QString>
 #include <QVector>
@@ -25,6 +26,7 @@ QString techniqueName(Technique t);
 struct Step {
     Technique kind = Technique::Ocp;
     QString name;                  // e.g. "Spectrum before"
+    QDateTime started;             // when the measurement began (the file's DATE/TIME); invalid: worked out at writing
     // Ocp, Hold, Current
     double duration = 60;          // s
     double interval = 1;           // s between points

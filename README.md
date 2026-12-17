@@ -3,7 +3,7 @@
 Open software for electrochemistry instruments (the Gamry Interface 1010E potentiostat first). It starts with
 **DTA Converter**: Gamry data files (.DTA) to Excel and CSV, one file at a time or whole folders.
 
-**Latest release: [0.3.0](https://github.com/ohlincha/libreechem/releases/latest)** (17 December 2026): first release of
+**Latest release: [0.3.1](https://github.com/ohlincha/libreechem/releases/latest)** (17 December 2026): first release of
 LibreEchem itself (analyses, guided runs, simulator; measuring on the 1010E is still off), next to the DTA Converter.
 
 ![DTA Converter](docs/screenshot.png)

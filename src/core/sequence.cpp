@@ -68,7 +68,7 @@ QString stepSummary(const SequenceStep &q) {
         if (s.reverseS > 0) {
             QString t = QStringLiteral("±") + engineering(std::abs(s.value), QStringLiteral("A")) + dot +
                         QStringLiteral("reverse every ") + duration(s.reverseS) + dot + QStringLiteral("%1 cycles").arg(s.cycles);
-            if (q.stableIfPct > 0)
+            if (q.inRounds())
                 t += dot + QStringLiteral("until R steady to %1 % (≤ %2 rounds)").arg(q.stableIfPct).arg(q.maxRounds);
             return t;
         }
@@ -114,10 +114,10 @@ static double stepSeconds(const SequenceStep &q) {
 double Sequence::expectedSeconds() const {
     double t = 0;
     for (const SequenceStep &q : steps) {
-        t += stepSeconds(q) * (q.stableIfPct > 0 ? std::max(1, q.maxRounds) : 1);
+        t += stepSeconds(q) * (q.inRounds() ? std::max(1, q.maxRounds) : 1);
         // spectra between rounds use the sequence's first spectrum's settings, as the run does; during a hold they are
         // part of its time (the cell stays polarised)
-        if (q.step.kind == Technique::Current && q.stableIfPct > 0) {
+        if (q.inRounds()) {
             SequenceStep e;
             e.step.kind = Technique::Eis;
             for (const SequenceStep &o : steps)

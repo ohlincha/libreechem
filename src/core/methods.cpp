@@ -572,10 +572,16 @@ FitResult fitArcs(const Circuit &c, const EisData &e, double *fmin, double *fmax
 
 double tPlus(double dV, double i0, double iss, double r0, double rss) { return bruceVincent(dV, i0, iss, r0, rss); }
 
-// when a file's measurement started (DATE "2026-11-12" or "2026-1-5", TIME "8:25:55"); invalid if unknown
+// when a file's measurement started: DATE as we write it ("2026-11-12") or as Gamry's software does ("8/15/2019",
+// "10-2-2020", or "15.8.2019" on some systems), TIME "8:25:55" (or with AM/PM); invalid if unknown
 QDateTime startOf(const Meta &m) {
-    const QDate d = QDate::fromString(m.date.trimmed(), QStringLiteral("yyyy-M-d"));
-    const QTime t = QTime::fromString(m.time.trimmed(), QStringLiteral("H:mm:ss"));
+    const QString ds = m.date.trimmed(), ts = m.time.trimmed();
+    QDate d;
+    for (const char *f : {"yyyy-M-d", "M/d/yyyy", "M-d-yyyy", "d.M.yyyy"})
+        if (!d.isValid()) d = QDate::fromString(ds, QLatin1String(f));
+    QTime t;
+    for (const char *f : {"H:mm:ss", "h:mm:ss AP", "h:mm:ss ap", "H:mm"})
+        if (!t.isValid()) t = QTime::fromString(ts, QLatin1String(f));
     return d.isValid() && t.isValid() ? QDateTime(d, t) : QDateTime();
 }
 }  // namespace
@@ -734,7 +740,9 @@ Result bruceVincent(const BruceVincentInput &in, BruceVincentDetail *detail) {
         const bool clockKnown = !ca.meta.settings.value(QStringLiteral("PSTAT")).contains(QLatin1String("Simulator"));
         if (clockKnown && b.isValid() && c.isValid() && a.isValid() && !ca.t.isEmpty()) {
             const double runS = ca.t.last() - ca.t.first();
-            const double gapBefore = b.secsTo(c) / 60.0, gapAfter = (c.secsTo(a) - runS) / 60.0;
+            // the spectrum before takes its own time: the gap is from its end
+            const double beforeS = in.before.time.size() > 1 && std::isfinite(in.before.time.last()) ? std::max(0.0, in.before.time.last() - in.before.time.first()) : 0;
+            const double gapBefore = (b.secsTo(c) - beforeS) / 60.0, gapAfter = (c.secsTo(a) - runS) / 60.0;
             if (gapBefore < -1 || gapAfter < -5)
                 r.findings << make(Finding::Stop,
                                    QStringLiteral("The files are not in the order spectrum, polarisation, spectrum (by their "
