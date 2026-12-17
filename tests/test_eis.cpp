@@ -163,6 +163,26 @@ private slots:
         QVERIFY(r.unique);   // the two arcs swapping labels is not another solution
     }
 
+    // a resistance that runs off to ∞ during the fit must be brought back (from the usual starting values the second
+    // arc's R2 ran to 1e304 here, chi2 0.02 instead of 0; found against Echem Analyst on a lab spectrum)
+    void fitResistanceRunOff() {
+        const QVector<double> truth{4.38, 137, 8.16e-5, 0.903, 1.44e5, 1.26e-5, 0.868};
+        const Circuit c(QStringLiteral("R0-p(R1,Q1)-p(R2,Q2)"));
+        Spectrum s;
+        for (int i = 0; i < 61; ++i) {
+            const double f = 1e6 * std::pow(10.0, -i / 10.0);
+            s.freq << f;
+            s.z << c.impedance(f, truth);
+        }
+        QVector<Parameter> start = c.parameters();
+        const QVector<double> g = initialGuess(c, s);
+        for (int k = 0; k < start.size(); ++k) start[k].value = g[k];
+        const FitResult r = fit(c, s, start);
+        QVERIFY2(r.ok, qPrintable(r.message));
+        for (int k = 0; k < truth.size(); ++k)
+            QVERIFY2(std::abs(r.params[k].value / truth[k] - 1) < 1e-3, qPrintable(r.params[k].name + " " + QString::number(r.params[k].value)));
+    }
+
     void shapes() {
         QCOMPARE(suggestCircuit(synth(QStringLiteral("R0-p(R1,Q1)"), {10, 100, 1e-5, 0.9}, 1e5, 0.1).s).circuit, QStringLiteral("R0-p(R1,Q1)"));
         QCOMPARE(suggestCircuit(synth(QStringLiteral("R0-Q1"), {10, 1e-5, 0.92}, 1e6, 1).s).circuit, QStringLiteral("R0-Q1"));

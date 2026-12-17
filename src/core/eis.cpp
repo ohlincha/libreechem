@@ -752,6 +752,42 @@ FitResult fit(const Circuit &c, const Spectrum &s, const QVector<Parameter> &sta
         }
         if (!moved) break;
     }
+    // the same for a value that ran off on its log scale (a resistance to ∞ or 0, a CPE's Q with it): once far
+    // off, its element no longer changes the impedance and the fit cannot bring it back; a relative move (above)
+    // leaves it far off. Restart such values from their starting value (each alone, then all together) and keep
+    // the better fit. Echem Analyst found 2-10x lower chi2 for two-arc spectra where R2 had run to 1e304 here.
+    for (int round = 0; round < 3; ++round) {
+        bool moved = false;
+        const QVector<double> vb = P.values(best.u);
+        QVector<int> off;
+        for (int a = 0; a < n; ++a) {
+            const int k = P.free[a];
+            if (start[k].kind != Parameter::Positive || !(start[k].value > 0)) continue;
+            const double ratio = vb[k] / start[k].value;
+            if (ratio > 1e6 || ratio < 1e-6) off << a;
+        }
+        if (off.isEmpty()) break;
+        // exponents at a bound go back inside in the joint restart (an arc's Q and n run off together)
+        QVector<int> bound;
+        for (int a = 0; a < n; ++a) {
+            const int k = P.free[a];
+            if (start[k].kind == Parameter::Exponent && (vb[k] > 1 - 1e-4 || vb[k] < 1e-4)) bound << a;
+        }
+        for (double s : {1.0, 0.1, 10.0, 100.0}) {
+            for (int a : off) {
+                QVector<double> u = best.u;
+                u[a] = toU(start[P.free[a]], start[P.free[a]].value * s);
+                if (tryRun(u)) moved = true;
+            }
+            if (off.size() > 1 || !bound.isEmpty()) {
+                QVector<double> u = best.u;
+                for (int a : off) u[a] = toU(start[P.free[a]], start[P.free[a]].value * s);
+                for (int a : bound) u[a] = toU(start[P.free[a]], 0.8);
+                if (tryRun(u)) moved = true;
+            }
+        }
+        if (!moved) break;
+    }
     const QVector<double> v = P.values(best.u);
     for (int k = 0; k < start.size(); ++k) {
         out.params[k].value = v[k];
