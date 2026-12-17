@@ -98,7 +98,17 @@ struct WindowInput {
     double thresholdAcm2 = 1e-5;      // current density counted as breakdown (0.01 mA/cm²)
     QString metal = QStringLiteral("Na");   // the counter/reference metal: "Na" or "Li"
 };
-Result stabilityWindow(const WindowInput &in);
+struct WindowDetail {
+    bool anodic = true;
+    int end = 0;                      // the first sweep: points 0..end-1
+    double limit = kNaN;              // V, threshold method
+    // tangent method: baseline j = baseA + baseB·E over [base0, base1], tangent j = tanA + tanB·E over [tan0, tan1] (A/cm²)
+    double baseA = kNaN, baseB = kNaN, base0 = kNaN, base1 = kNaN;
+    double tanA = kNaN, tanB = kNaN, tan0 = kNaN, tan1 = kNaN;
+    double onset = kNaN;              // V, where they cross
+    double peak = kNaN;               // V, a current peak after the threshold (an electrode reaction), NaN: none
+};
+Result stabilityWindow(const WindowInput &in, WindowDetail *detail = nullptr);
 
 // ---- instrument check on a resistor of known value (measured with a multimeter)
 // curve: a CV or LSV across the resistor; per current range, the measured resistance and its deviation.

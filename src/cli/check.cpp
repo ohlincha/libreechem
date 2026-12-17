@@ -4,11 +4,16 @@
 //   echemcheck --bv --symmetric-cell [--lithium] BEFORE CURVE AFTER   Bruce-Vincent; --symmetric-cell confirms
 //                                 Na|..|Na (or Li|..|Li with --lithium)
 //   echemcheck --cv FILE...       cyclic voltammetry over the files (one per scan rate)
+//   echemcheck --window FILE      stability window from a linear sweep (threshold and tangent onset)
+//   echemcheck --ca [--electrons N --conc MM] FILE     chronoamperometry (Cottrell D with n and concentration in mM)
+//   echemcheck --cp [--resistor | --lithium] FILE      galvanostatic steps: symmetric Na (Li) cell, or a resistor
+//   echemcheck --gcd [--mass MG] FILE                  charge-discharge / self-discharge of a capacitor or battery
 //   Exit status: 0 done; 1 a file could not be read; 2 usage; 3 a result is not reportable (its values are withheld)
 #include "core/checks.h"
 #include "core/cv.h"
 #include "core/measure.h"
 #include "core/methods.h"
+#include "core/transients.h"
 
 #include <QCoreApplication>
 #include <QFile>
@@ -84,8 +89,64 @@ int main(int argc, char **argv) {
         print(r.findings);
         return r.reportable() ? 0 : 3;
     }
+    auto option = [&args](const QString &name) {   // --name VALUE, removed from args; NaN if absent
+        const int k = int(args.indexOf(name));
+        if (k < 0 || k + 1 >= args.size()) return kNaN;
+        const double v = args[k + 1].toDouble();
+        args.remove(k, 2);
+        return v;
+    };
+    auto report = [&](const Result &r, const QString &path) {
+        out << QFileInfo(path).fileName() << ": " << (r.reportable() ? "REPORTABLE" : "NOT REPORTABLE") << "\n";
+        if (r.reportable())
+            for (const Quantity &q : r.values) out << "  " << q.name << " = " << q.value << " ± " << q.error << " " << q.unit << "\n";
+        print(r.findings);
+        return r.reportable() ? 0 : 3;
+    };
+    if (!args.isEmpty() && (args[0] == QLatin1String("--window") || args[0] == QLatin1String("--ca") ||
+                            args[0] == QLatin1String("--cp") || args[0] == QLatin1String("--gcd"))) {
+        const QString mode = args.takeFirst();
+        const bool resistor = args.removeAll(QStringLiteral("--resistor")) > 0;
+        const double electrons = option(QStringLiteral("--electrons")), conc = option(QStringLiteral("--conc")),
+                     mass = option(QStringLiteral("--mass"));
+        int worst = 0;
+        for (const QString &p : args) {
+            try {
+                int st = 0;
+                if (mode == QLatin1String("--window")) {
+                    WindowInput in;
+                    in.sweep = loadCurve(p);
+                    in.metal = metalLi ? QStringLiteral("Li") : QStringLiteral("Na");
+                    st = report(stabilityWindow(in), p);
+                } else if (mode == QLatin1String("--ca")) {
+                    CaInput in;
+                    in.curve = loadTransient(p);
+                    in.electrons = std::isfinite(electrons) ? int(electrons) : 0;
+                    in.concMolL = conc * 1e-3;
+                    st = report(chronoamperometry(in), p);
+                } else if (mode == QLatin1String("--cp")) {
+                    CpInput in;
+                    in.curve = loadTransient(p);
+                    in.cell = resistor ? CpCell::Resistor : metalLi ? CpCell::LithiumSymmetric : CpCell::SodiumSymmetric;
+                    st = report(galvanostatic(in), p);
+                } else {
+                    GcdInput in;
+                    in.curve = loadTransient(p);
+                    in.massMg = mass;
+                    st = report(chargeDischarge(in), p);
+                }
+                worst = std::max(worst, st);
+            } catch (const LoadError &e) {
+                out << QFileInfo(p).fileName() << ": " << e.message() << "\n";
+                worst = std::max(worst, 1);
+            }
+        }
+        return worst;
+    }
     if (args.isEmpty()) {
-        out << "usage: echemcheck [--summary | --fit] FILE...\n       echemcheck --bv --symmetric-cell [--lithium] BEFORE CURVE AFTER\n       echemcheck --cv FILE...\n       echemcheck --fit-export DIR FILE...\n";
+        out << "usage: echemcheck [--summary | --fit] FILE...\n       echemcheck --bv --symmetric-cell [--lithium] BEFORE CURVE AFTER\n       echemcheck --cv FILE...\n       echemcheck --fit-export DIR FILE...\n"
+               "       echemcheck --window FILE...\n       echemcheck --ca [--electrons N --conc MM] FILE...\n"
+               "       echemcheck --cp [--resistor | --lithium] FILE...\n       echemcheck --gcd [--mass MG] FILE...\n";
         return 2;
     }
     for (const QString &path : args) {

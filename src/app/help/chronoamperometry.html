@@ -1,0 +1,40 @@
+<h2>Chronoamperometry</h2>
+<p>The current after a potential step or during a constant-voltage hold: the charge passed, the current at the end
+(steady state or not), the decay time and, for a diffusion-controlled reaction, the diffusion coefficient.</p>
+<h3>Measuring</h3>
+<ul>
+<li>A file may hold a pre-step and two steps; steps are found where the potential jumps. The longest step is
+analysed; the Steps table lists all of them.</li>
+<li>For a steady current (e.g. a polarisation of a symmetric cell) hold until the current is flat: at least five
+decay times and less than 2 %/h drift. Use a fixed current range if the current jumps at range changes.</li>
+<li>For Cottrell analysis: a planar electrode of known area, a solution with excess supporting electrolyte, a step to
+a potential where the reaction is diffusion-limited, and fast sampling (≤ 10 ms) over the first seconds.</li>
+</ul>
+<h3>Calculation</h3>
+<ul>
+<li><b>Charge</b>: the integral of the current over the file (trapezoids).</li>
+<li><b>Current at the end</b>: the mean of the last tenth of the step (k = 1 uncertainty from its scatter). It is
+called the steady-state current only when the drift over the last fifth of the step is below 2 %/h, the decay is
+faster than the step and the step lasted at least five decay times.</li>
+<li><b>Decay time constant</b>: I(t) = I<sub>∞</sub> + A·e<sup>−t/τ</sup> fitted over the step; its uncertainty is
+the range of τ that raises the squared residuals by one standard error. Real decays often hold several processes:
+τ is then an effective value (the fit's r² is reported).</li>
+<li><b>Cottrell</b> [1, 2]: I = nFAc√D / √(πt). The program looks for the widest stretch in which I falls linearly with
+t<sup>−½</sup> (at least 8 points, a factor 4 in time, r² ≥ 0.995, no significant curvature, the t<sup>−½</sup> part
+carrying most of the current) and gives D = π (slope / nFAc)², with the uncertainty from the slope. Without such a
+stretch no D is given. A t<sup>−½</sup> shape over minutes to hours (as in a symmetric cell) does not by itself
+show diffusion control.</li>
+</ul>
+<h3>What is checked</h3>
+<ul>
+<li>Overloads, jumps at current-range switches, the run stopped early.</li>
+<li>Too few points per step; the potential not constant within the step.</li>
+<li>Steady state reached; a current growing at constant potential (a short forming).</li>
+<li>A current flowing against a small applied voltage (the cell's own voltage drives it).</li>
+<li>Scatter of the current at the end.</li>
+</ul>
+<h3>References</h3>
+<p>[1] F. G. Cottrell, Der Reststrom bei galvanischer Polarisation, betrachtet als ein Diffusionsproblem,
+<i>Z. Phys. Chem.</i> 42 (1903) 385.<br>
+[2] A. J. Bard, L. R. Faulkner, <i>Electrochemical Methods: Fundamentals and Applications</i>, 2nd ed., Wiley,
+2001, ch. 5.</p>
