@@ -100,6 +100,10 @@ struct FitResult {
     int points = 0;
     bool converged = true;      // false: stopped at the iteration limit
     bool determined = true;     // false: some parameters cannot be told apart (no finite uncertainties)
+    bool unique = true;         // false: another set of values fits within 5 % of chi2 with a resistance >2x different
+    double altChi2 = 0;         // that other fit's chi2
+    QString altParam;           // the first resistance that differs
+    QVector<double> altValues;  // its values, in the circuit's order
 };
 
 // Fits the circuit to the points of s with fmin <= f <= fmax (0: no limit), from the starting values in start

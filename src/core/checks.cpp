@@ -244,6 +244,23 @@ Findings checkFit(const Circuit &c, const FitResult &r) {
                     QStringLiteral("Fix one of them (tick Fixed) or use a simpler circuit."));
     else if (!r.message.isEmpty())
         out << make(Finding::Warning, r.message.left(1).toUpper() + r.message.mid(1) + QLatin1Char('.'));
+    if (r.determined && !r.unique) {
+        double alt = 0, now = 0;
+        for (int k = 0; k < r.params.size() && k < r.altValues.size(); ++k)
+            if (r.params[k].name == r.altParam) {
+                alt = r.altValues[k];
+                now = r.params[k].value;
+            }
+        out << make(Finding::Stop,
+                    QStringLiteral("Another set of values fits as well (χ² within %1 %): %2 = %3 Ω instead of %4 Ω. The data do "
+                                   "not decide between them.")
+                        .arg(std::abs(r.altChi2 / r.chi2 - 1) * 100, 0, 'f', 1)
+                        .arg(r.altParam)
+                        .arg(alt, 0, 'g', 3)
+                        .arg(now, 0, 'g', 3),
+                    QStringLiteral("Do not report these values. Use a simpler circuit, fix a value known from another "
+                                   "measurement, or measure over a wider frequency range."));
+    }
     if (!r.converged)
         out << make(Finding::Stop, QStringLiteral("The fit stopped at its iteration limit without settling."),
                     QStringLiteral("Try other starting values (edit a parameter), a narrower range or a simpler circuit."));
@@ -252,7 +269,8 @@ Findings checkFit(const Circuit &c, const FitResult &r) {
         if (p.atLimit) {
             if (p.kind == Parameter::Exponent && p.value > 0.9)
                 out << make(Finding::Warning,
-                            QStringLiteral("%1 reached its upper limit (%2): the element acts as an ideal capacitor.")
+                            QStringLiteral("%1 reached its upper limit (%2): the element acts as an ideal capacitor; "
+                                           "the uncertainties of the other values hold with %1 at 1.")
                                 .arg(p.name).arg(p.value, 0, 'f', 3),
                             QStringLiteral("Replace the Q element with a C."));
             else
