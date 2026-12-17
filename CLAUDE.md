@@ -4,7 +4,13 @@ Open software for electrochemistry instruments: the lab's Gamry Interface 1010E 
 battery cycler possibly later). C++17/Qt6 (like LibreDrop); installers by GitHub Actions on a `vX.Y.Z` tag
 (Inno Setup .exe, universal .dmg, .deb for Debian 13 / Ubuntu 24.04). Version in CMakeLists.txt `project()`.
 
-- The repo holds two programs: **DTA Converter** (released; 0.1.0 was the same converter in Python/Tk under the name
+- **LibreCycler** (`src/cycler`, battery cyclers: Neware first; separate program, same core): `core/cycler.h` (data
+  model, SI units), `neware.*` (.nda v29/v130, .ndax ndc 2/5/11/14/16/17; own inflate+zip in `inflate.*`; checked
+  against NewareNDA's reference outputs: `NEWARE_SAMPLES=... NEWARE_REFS=... build/test_neware`), `cycling.*`
+  (analysis + findings), `cyclesim.*` (simulated cell), `cycfile.*` (our CSV record, xlsx export). Screenshots:
+  `LIBRECYCLER_SHOT=out.png,SECONDS[,VIEW]`, `LIBRECYCLER_RUN=1`, `LIBRECYCLER_SIM_SPEED`. Packaged as its own .deb and
+  .dmg; on Windows inside the LibreEchem installer. Cycler control (Neware BTSPLUS) later; must resume interrupted runs.
+- The repo also holds two programs: **DTA Converter** (released; 0.1.0 was the same converter in Python/Tk under the name
   LibreEchem) and **LibreEchem** (`src/app`; analysis first: impedance fit, conductivity/cell constant, MacMullin,
   Bruce–Vincent, stability window, instrument check; control of the potentiostat later).
 - LibreEchem analysis: `src/core/eis.*`, `measure.*`, `checks.*` (Findings: Note/Warning/Stop; a Stop blocks the

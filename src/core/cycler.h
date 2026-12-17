@@ -1,0 +1,63 @@
+#pragma once
+// Battery cycler data: one channel's record of a cycling test, whatever instrument or file it came from (Neware
+// .nda/.ndax, our own files). Units are SI throughout: s, V, A, Ah, Wh, °C. Shared by LibreCycler and LibreEchem.
+#include <QDateTime>
+#include <QString>
+#include <QStringList>
+#include <QVector>
+
+namespace echem {
+
+// what a step does (the cycler's own step types, mapped)
+enum class CycStep {
+    Rest,
+    CcCharge,
+    CcDischarge,
+    CvCharge,
+    CvDischarge,
+    CccvCharge,
+    CccvDischarge,
+    CpCharge,
+    CpDischarge,
+    CrDischarge,
+    Pulse,
+    Ocv,
+    Pause,
+    Other
+};
+bool isCharge(CycStep s);
+bool isDischarge(CycStep s);
+QString stepName(CycStep s);   // "CC charge", "Rest", ...
+
+struct CyclerData {
+    // where it came from
+    QString path;
+    QString instrument;      // e.g. "Neware BTS 8.0"
+    QString channel;         // e.g. "Unit 27 · channel 3-1" (empty if unknown)
+    QString barcode;         // the cell's barcode or name in the vendor software
+    QString remarks;
+    QDateTime started;       // first record (invalid if unknown)
+    double activeMassG = 0;  // g of active material as entered in the vendor software (0: unknown)
+    double nominalAh = 0;    // nominal capacity (0: unknown)
+    QStringList assumptions; // how the file was read where it was not certain (shown as notes)
+
+    // one entry per record, all the same length
+    QVector<int> cycle;        // from 1
+    QVector<int> step;         // the step number in the schedule
+    QVector<int> stepCount;    // counts each step run, from 1 (a new value every time a step starts)
+    QVector<CycStep> kind;
+    QVector<double> t;         // s since the start of the test
+    QVector<double> stepT;     // s since the start of this step
+    QVector<double> v;         // V
+    QVector<double> i;         // A, positive = charge
+    QVector<double> qCharge;   // Ah charged so far in this step (0 in discharge steps)
+    QVector<double> qDischarge;// Ah discharged so far in this step, positive
+    QVector<double> eCharge;   // Wh
+    QVector<double> eDischarge;// Wh
+    QVector<double> temp;      // °C from an auxiliary sensor (empty if none)
+
+    int size() const { return int(v.size()); }
+    bool isEmpty() const { return v.isEmpty(); }
+};
+
+}  // namespace echem

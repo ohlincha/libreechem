@@ -1,0 +1,63 @@
+#pragma once
+// Analyses of battery cycling: capacity and efficiency per cycle, retention and fade, rate steps, interruptions,
+// voltage profiles and dQ/dV. Each comes with the checks that keep a misleading number from being reported.
+#include "core/cycler.h"
+#include "core/methods.h"
+
+#include <QVector>
+
+namespace echem {
+
+struct CycleRow {
+    int cycle = 0;
+    bool complete = false;      // both a charge and a discharge in this cycle
+    bool chargeFirst = true;    // the cycle starts with a charge (a cathode or full cell) or a discharge (anode half cell)
+    double qCharge = 0, qDischarge = 0;   // Ah
+    double eCharge = 0, eDischarge = 0;   // Wh
+    double ce = kNaN;           // coulombic efficiency: the second half's charge over the first's (fraction)
+    double ee = kNaN;           // energy efficiency, likewise
+    double vCharge = kNaN, vDischarge = kNaN;   // V, mean (energy / charge)
+    double iCharge = kNaN, iDischarge = kNaN;   // A, the constant-current part's current (median |I|)
+    double cvShare = kNaN;      // fraction of the charge passed at constant voltage (CCCV charge)
+    double retention = kNaN;    // the cycle's capacity over the reference cycle's
+    double tStart = 0, tEnd = 0;   // s
+};
+
+struct CyclingInput {
+    CyclerData data;
+    double massG = 0;           // active material, g (0: from the file, or none)
+    int referenceCycle = 0;     // retention relative to this cycle (0: the first complete cycle)
+    bool running = false;       // still being measured: the last cycle is not finished
+};
+
+struct CyclingDetail {
+    QVector<CycleRow> rows;     // every cycle that has charge passed
+    bool chargeFirst = true;    // the test starts with a charge
+    double massG = 0;           // the mass used for specific capacities (0: none)
+    int referenceCycle = 0;
+    QVector<int> rateBreaks;    // cycles where the current changes (a rate test)
+    struct Gap { double at = 0, length = 0; int cycle = 0; };
+    QVector<Gap> gaps;          // interruptions: no record for longer than the test's rhythm explains
+    double fadePerCycle = kNaN; // fraction of the reference capacity lost per cycle (fit over the last cycles at one rate)
+    double fadeErr = 0;
+    int cyclesTo80 = 0;         // the first cycle below 80 % retention (0: not reached)
+    int cyclesTo80Extrapolated = 0;   // from the fade, when not reached and not too far ahead (0: none)
+};
+
+Result cycling(const CyclingInput &in, CyclingDetail *detail = nullptr);
+
+// the capacity (Ah, in the cycle's own direction from the start of each half) against voltage for one cycle:
+// x = capacity, y = voltage; charge and discharge separately
+struct Profile { QVector<double> q, v; bool charge = true; };
+QVector<Profile> voltageProfile(const CyclerData &d, int cycle);
+
+// dQ/dV against V for one cycle, from the constant-current parts (constant-voltage parts have no dV): bins of dv volts,
+// smoothed over three bins. Charge positive, discharge negative (the usual layout).
+struct Dqdv { QVector<double> v, dqdv; bool charge = true; };
+QVector<Dqdv> dqdv(const CyclerData &d, int cycle, double dv = 0.005);
+
+// several files of one cell (a test restarted after an interruption: the vendor software cannot resume) joined in
+// time order: times continue (with the real gap when both start times are known), cycles numbered on
+CyclerData joinRuns(QVector<CyclerData> parts);
+
+}  // namespace echem

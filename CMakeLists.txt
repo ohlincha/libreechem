@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(LibreEchem VERSION 0.3.1 LANGUAGES CXX)
+project(LibreEchem VERSION 0.4.0 LANGUAGES CXX)
 
 # LibreEchem: open software for electrochemistry. So far: DTA Converter (Gamry .DTA -> Excel/CSV).
 # Layout:  src/core  data files and their export (Qt Core): shared with the coming LibreEchem program
@@ -54,6 +54,20 @@ if(LIBREECHEM_GUI)
   set_target_properties(libreechem PROPERTIES OUTPUT_NAME LibreEchem)
   if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(libreechem PRIVATE -Wno-missing-field-initializers)   # View{...}, Series{...} leave the rest default
+  endif()
+  # LibreCycler: battery cycling; shares the core and the plot, theme and number formatting with LibreEchem
+  file(GLOB CYCLER_SOURCES CONFIGURE_DEPENDS src/cycler/*.cpp src/cycler/*.h)
+  qt_add_executable(librecycler WIN32 MACOSX_BUNDLE ${CYCLER_SOURCES} src/app/plot.cpp src/app/plot.h src/app/theme.cpp
+                    src/app/theme.h src/app/format.cpp src/app/format.h)
+  qt_add_resources(librecycler cyclericon PREFIX "/" BASE resources FILES resources/icon.png resources/theme.qss
+                   resources/fonts/Inter-Regular.ttf resources/fonts/Inter-Medium.ttf resources/fonts/Inter-SemiBold.ttf
+                   resources/fonts/Inter-Bold.ttf resources/fonts/JetBrainsMono-Regular.ttf resources/fonts/JetBrainsMono-SemiBold.ttf)
+  file(GLOB CYCLER_HELP CONFIGURE_DEPENDS src/cycler/help/*.html)
+  qt_add_resources(librecycler cyclerhelp PREFIX "/help" BASE src/cycler/help FILES ${CYCLER_HELP})
+  target_link_libraries(librecycler PRIVATE echem_core Qt6::Widgets)
+  set_target_properties(librecycler PROPERTIES OUTPUT_NAME LibreCycler)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(librecycler PRIVATE -Wno-missing-field-initializers)
   endif()
 endif()
 

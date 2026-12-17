@@ -1,10 +1,11 @@
 # LibreEchem
 
-Open software for electrochemistry instruments (the Gamry Interface 1010E potentiostat first). It starts with
-**DTA Converter**: Gamry data files (.DTA) to Excel and CSV, one file at a time or whole folders.
+Open software for electrochemistry instruments: **LibreEchem** (potentiostats, the Gamry Interface 1010E first),
+**LibreCycler** (battery cyclers, Neware first) and **DTA Converter** (Gamry .DTA files to Excel and CSV). The
+programs share one core and open each other's files.
 
-**Latest release: [0.3.1](https://github.com/ohlincha/libreechem/releases/latest)** (17 December 2026): first release of
-LibreEchem itself (analyses, guided runs, simulator; measuring on the 1010E is still off), next to the DTA Converter.
+**Latest release: [0.4.0](https://github.com/ohlincha/libreechem/releases/latest)** (17 December 2026): first release of
+LibreCycler (Neware .nda/.ndax files, capacity, efficiency, fade, rate tests, dQ/dV, simulated cell).
 
 ![DTA Converter](docs/screenshot.png)
 
@@ -24,6 +25,23 @@ it can be copied or reported, and the findings say what to do when it doesn't.
 ![LibreEchem: cyclic voltammetry over five scan rates (simulated redox couple)](docs/libreechem.png)
 
 Command line checker: `echemcheck --summary FILE…`, `echemcheck --cv FILE…`.
+
+## LibreCycler
+
+Battery cycling tests: open a Neware file (.ndax, .nda: BTS 7, 8 and 9) or LibreCycler's own record and read the
+verdict, the values and the findings.
+
+- Capacity and coulombic and energy efficiency per cycle (cells that start with a charge or with a discharge),
+  retention and fade per cycle with its uncertainty, cycles to 80 %, first-cycle loss, mean voltages and hysteresis.
+- Rate tests found by themselves: the capacity at each current; retention and fade only at one current.
+- Interruptions and pauses are listed; several files of one cell (a test restarted after a stop) join into one record.
+- Voltage profiles of chosen cycles, dQ/dV, voltage and current over time, the table of cycles; export to Excel.
+- A simulated cell (CCCV charge, CC discharge) for practice. Control of the cycler itself comes later.
+
+![LibreCycler: voltage profiles of a simulated cell](docs/librecycler.png)
+
+Neware file layout as worked out by the [NewareNDA](https://github.com/d-cogswell/NewareNDA) project (BSD-3-Clause);
+LibreCycler's reader is its own C++ code, checked against NewareNDA's reference outputs for its 12 sample files.
 
 ## DTA Converter
 
@@ -52,9 +70,9 @@ dtaconvert info FILE
 
 From the [releases](https://github.com/ohlincha/libreechem/releases): Windows (`LibreEchem-…-Windows-x64-Setup.exe`,
 `LibreEchem-…-Windows7-x64-Setup.exe` for Windows 7 SP1, `DTA-Converter-…-Windows-x64-Setup.exe`; no administrator
-rights needed), macOS 12+ (`LibreEchem-…-macOS-universal.dmg`, `DTA-Converter-…-macOS-universal.dmg`, Apple Silicon and
+rights needed; LibreCycler comes with LibreEchem), macOS 12+ (`LibreEchem-…`, `LibreCycler-…`, `DTA-Converter-…-macOS-universal.dmg`, Apple Silicon and
 Intel; not notarized: the first time, open it once, then *System Settings ▸ Privacy & Security ▸ Open Anyway*), Debian
-13 / Ubuntu 24.04 (`libreechem_…deb`, `dta-converter_…deb`, or `sudo apt install libreechem dta-converter` from the
+13 / Ubuntu 24.04 (`libreechem_…deb`, `librecycler_…deb`, `dta-converter_…deb`, or `sudo apt install libreechem librecycler dta-converter` from the
 [APT repository](https://ohlincha.github.io/apt)). On Linux the libreechem package gives the logged-in user access to
 the 1010E (udev rule); on Windows LibreEchem uses the instrument's installed Gamry USB driver.
 
@@ -70,5 +88,7 @@ Tested with: the lab's Gamry Interface 1010E data files (267 files: impedance, C
 chronopotentiometry, LSV, charge/discharge), public sample files and the simulator. The 1010E: LibreEchem connects
 and identifies it (tested against the vendor software's messages, not yet on the instrument); measuring on it is
 being added. Until then, measure with Gamry's software and analyse the files in LibreEchem.
+LibreCycler: tested with public Neware sample files (BTS 7.6, 8.0, 9.0, 9.1) and its simulator; not yet with the lab's
+own Neware files.
 
 C. André Ohlin, Umeå University. MIT licence.

@@ -157,6 +157,7 @@ QFrame#rule { background: {{border}}; border: 0; }
 QPushButton#clear { background: {{panel2}}; color: {{text}}; border: 2px solid {{border2}}; border-radius: 12px;
                     font-size: 15px; font-weight: 600; min-height: 50px; max-height: 50px; padding: 0 4px; }
 QPushButton#clear:hover { border-color: {{accent}}; }
+QPushButton#clear:disabled { color: {{faint}}; border-color: {{border}}; }
 
 /* users: the sign-in page, the user chip, the admin window */
 QWidget#loginPage { background: {{bg}}; }

@@ -43,7 +43,9 @@ Source: "..\..\dist\LibreEchem\*"; DestDir: "{app}"; Flags: ignoreversion recurs
 
 [Icons]
 Name: "{group}\LibreEchem"; Filename: "{app}\LibreEchem.exe"
+Name: "{group}\LibreCycler"; Filename: "{app}\LibreCycler.exe"
 Name: "{autodesktop}\LibreEchem"; Filename: "{app}\LibreEchem.exe"; Tasks: desktopicon
+Name: "{autodesktop}\LibreCycler"; Filename: "{app}\LibreCycler.exe"; Tasks: desktopicon
 
 [Run]
 Filename: "{app}\LibreEchem.exe"; Description: "Start LibreEchem"; Flags: nowait postinstall skipifsilent
