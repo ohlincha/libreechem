@@ -1,9 +1,10 @@
 name: LibreEchem Windows installers
-# LibreEchem (not yet released) for Windows 10/11 and Windows 7 SP1, as run artifacts. Run by hand (workflow_dispatch).
+# LibreEchem for Windows 10/11 and Windows 7 SP1. Called by release.yml (tags); also by hand (workflow_dispatch).
 # The Windows 7 build uses the official Qt SDK, then swaps the Qt DLLs for crystalidea/qt6windows7's patched build of
 # the same Qt version (LGPL-3.0, prebuilt DLLs only) and ships the VC++ runtime app-local from Visual Studio 2022
 # (14.4x; 14.50 and later dropped Windows 7). Same recipe as LibreUVVis.
 on:
+  workflow_call:
   workflow_dispatch:
 
 env:
