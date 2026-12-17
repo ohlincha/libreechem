@@ -79,7 +79,7 @@ MainWindow::MainWindow() {
     };
     header(QStringLiteral("Analysis"));
     for (int i = 0; i < pages_.size(); ++i) {
-        if (i == 5) header(QStringLiteral("Calibration"));
+        if (!pages_[i]->analysis() && (i == 0 || pages_[i - 1]->analysis())) header(QStringLiteral("Calibration"));
         QString t = pages_[i]->title();
         t.remove(QStringLiteral("Calibration: "));
         new QListWidgetItem(t.left(1).toUpper() + t.mid(1), list_);

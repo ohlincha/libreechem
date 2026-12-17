@@ -1,4 +1,5 @@
 #include "app/pages.h"
+#include "core/cv.h"
 
 #include <QCheckBox>
 #include <QComboBox>
@@ -1197,6 +1198,250 @@ private:
     bool loaded_ = false;
 };
 
+// ---- Cyclic voltammetry
+class CvPage : public Page {
+public:
+    QString helpTopic() const override { return QStringLiteral("cv"); }
+    explicit CvPage(QWidget *p) : Page(p) {
+        sampleStep();
+        table_ = new QTableWidget(0, 2, this);
+        table_->setHorizontalHeaderLabels({QStringLiteral("Voltammogram"), QStringLiteral("Scan rate")});
+        table_->verticalHeader()->hide();
+        table_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
+        table_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
+        table_->setSelectionBehavior(QAbstractItemView::SelectRows);
+        table_->setMinimumHeight(140);
+        auto *box = new QWidget(this);
+        auto *bl = new QVBoxLayout(box);
+        bl->setContentsMargins(0, 0, 0, 0);
+        bl->addWidget(table_);
+        auto *buttons = new QHBoxLayout;
+        add_ = new QPushButton(QStringLiteral("Add voltammograms…"), this);
+        remove_ = new QPushButton(QStringLiteral("Remove"), this);
+        buttons->addWidget(add_);
+        buttons->addWidget(remove_);
+        buttons->addStretch(1);
+        bl->addLayout(buttons);
+        step(QStringLiteral("Voltammograms (one per scan rate)"), box);
+        area_ = number("cv/area", 0, 0, 1000, 4, QStringLiteral(" cm²"), QStringLiteral("From the file"));
+        step(QStringLiteral("Working electrode area"), area_);
+        ru_ = number("cv/ru", 0, 0, 1e6, 2, QStringLiteral(" Ω"), QStringLiteral("— (optional)"));
+        ru_->setToolTip(QStringLiteral("High-frequency intercept of an impedance spectrum of the same cell"));
+        step(QStringLiteral("Cell resistance"), ru_);
+        n_ = new QSpinBox(this);
+        n_->setRange(0, 6);
+        n_->setSpecialValueText(QStringLiteral("— (no D)"));
+        n_->setValue(QSettings().value("cv/n", 0).toInt());
+        conc_ = number("cv/conc", 0, 0, 10000, 3, QStringLiteral(" mM"), QStringLiteral("—"));
+        step(QStringLiteral("Electrons n, concentration"), pair(n_, conc_));
+        temp_ = number("cv/temp", 25, -40, 150, 1, QStringLiteral(" °C"));
+        step(QStringLiteral("Temperature"), temp_);
+        note(QStringLiteral("Three or more scan rates spanning a factor of four give b and the capacitive share; "
+                            "n and the concentration give the diffusion coefficient."));
+        remove_->setEnabled(false);
+        connect(n_, &QSpinBox::valueChanged, this, [this](int v) {
+            QSettings().setValue("cv/n", v);
+            recompute();
+        });
+        connect(add_, &QPushButton::clicked, this, [this] {
+            QSettings s;
+            const QStringList ps = QFileDialog::getOpenFileNames(this, QStringLiteral("Add voltammograms"), s.value("lastDir").toString(),
+                                                                 QStringLiteral("Data (*.DTA *.dta *.csv *.CSV *.txt);;All files (*)"));
+            if (ps.isEmpty()) return;
+            s.setValue("lastDir", QFileInfo(ps.first()).absolutePath());
+            openFiles(ps);
+        });
+        connect(remove_, &QPushButton::clicked, this, [this] {
+            QList<int> rows;
+            for (const QModelIndex &i : table_->selectionModel()->selectedRows()) rows << i.row();
+            std::sort(rows.begin(), rows.end(), std::greater<int>());
+            for (int r : rows) {
+                table_->removeRow(r);
+                data_.removeAt(r);
+            }
+            recompute();
+        });
+        connect(table_, &QTableWidget::itemSelectionChanged, this, [this] { remove_->setEnabled(!table_->selectedItems().isEmpty()); });
+    }
+    QString title() const override { return QStringLiteral("Cyclic voltammetry"); }
+    bool hasData() const override { return !data_.isEmpty(); }
+    void clearData() override {
+        table_->setRowCount(0);
+        data_.clear();
+        detail_ = CvDetail{};
+        errors_.clear();
+        recompute();
+    }
+    QVector<FileSlot *> slots_() const override { return {}; }
+    void openFiles(const QStringList &files) override {
+        errors_.clear();
+        for (const QString &p : files) addFile(p);
+        recompute();
+    }
+    QStringList inputs() const override {
+        QStringList l;
+        for (int r = 0; r < data_.size(); ++r)
+            l << QStringLiteral("Voltammogram, %1 mV/s: %2").arg(rate(r) * 1e3, 0, 'g', 4).arg(data_[r].meta.path);
+        l << QStringLiteral("Area: %1 cm²; cell resistance: %2 Ω; %3 °C").arg(areaUsed()).arg(ru_->value()).arg(temp_->value());
+        if (n_->value() > 0) l << QStringLiteral("n = %1; concentration %2 mM").arg(n_->value()).arg(conc_->value());
+        return l;
+    }
+    QVector<View> views() const override {
+        const QString empty = QStringLiteral("Add the voltammograms");
+        const double area = areaUsed();
+        const bool dens = area > 0;
+        const double scale = dens ? 1e3 / area : 1e3;
+        const QString iLabel = dens ? QStringLiteral("Current density (mA/cm²)") : QStringLiteral("Current (mA)");
+        View cv{QStringLiteral("Voltammograms"), {}, QStringLiteral("Potential (V)"), iLabel, false, false, false, empty};
+        View bv{QStringLiteral("b-value"), {}, QStringLiteral("Scan rate (mV/s)"), QStringLiteral("Peak current (mA)"), true, true,
+                false, QStringLiteral("Needs three or more scan rates")};
+        View dunn{QStringLiteral("Capacitive share"), {}, QStringLiteral("Scan rate (mV/s)"), QStringLiteral("Capacitive share (%)"),
+                  false, false, false, QStringLiteral("Needs three or more scan rates")};
+        View tab{QStringLiteral("Peaks"), {}, {}, {}, false, false, false, empty};
+        tab.tableHeaders = {QStringLiteral("Scan rate (mV/s)"), QStringLiteral("File"), QStringLiteral("Cycle"),
+                            QStringLiteral("Epa (V)"), QStringLiteral("ipa (mA)"), QStringLiteral("Epc (V)"), QStringLiteral("ipc (mA)"),
+                            QStringLiteral("ΔEp (mV)")};
+        const CvDetail &d = detail_;
+        Plot::Series peaks{{}, QColor(40, 40, 40), false, true, QStringLiteral("Peaks"), {}, {}};
+        peaks.ring = true;
+        peaks.size = 6;
+        auto fmt = [](double x, char f, int p) { return std::isfinite(x) ? QString::number(x, f, p) : QStringLiteral("—"); };
+        for (int r = 0; r < data_.size(); ++r) {
+            const Curve &c = data_[r];
+            const CvCurveDetail *cd = r < d.curves.size() ? &d.curves[r] : nullptr;
+            const QColor col = palette6[r % palette6.size()];
+            Plot::Series s{{}, col, true, false, QStringLiteral("%1 mV/s").arg(rate(r) * 1e3, 0, 'g', 3), {}, {}};
+            // the cycle used, else everything
+            int first = 0, last = int(c.v.size()) - 1;
+            if (cd && !cd->sweeps.isEmpty()) first = cd->sweeps.first().first, last = cd->sweeps.last().last;
+            for (int k = first; k <= last && k < c.v.size(); ++k) s.pts << QPointF(c.v[k], c.i[k] * scale);
+            cv.series << s;
+            if (cd) {
+                for (const CvPeak *p : {&cd->anodic, &cd->cathodic}) {
+                    if (!p->found) continue;
+                    peaks.pts << QPointF(p->ep, p->iRaw * scale);
+                    if (std::isfinite(p->eBase0) && std::isfinite(p->baseA)) {
+                        const double e0 = p->eBase0, e1 = p->ep;
+                        cv.series << Plot::Series{{QPointF(e0, (p->baseA + p->baseB * e0) * scale), QPointF(e1, (p->baseA + p->baseB * e1) * scale)},
+                                                  cRef, true, false, QString(), {}, {}};
+                    }
+                }
+                tab.tableRows << QStringList{QString::number(rate(r) * 1e3, 'g', 4), displayName(c.meta.path),
+                                             cd->cycle > 0 ? QStringLiteral("%1 of %2").arg(cd->cycle).arg(cd->cycles) : QStringLiteral("—"),
+                                             cd->anodic.found ? fmt(cd->anodic.ep, 'f', 3) : QStringLiteral("—"),
+                                             cd->anodic.found ? fmt(cd->anodic.ip * 1e3, 'g', 4) : QStringLiteral("—"),
+                                             cd->cathodic.found ? fmt(cd->cathodic.ep, 'f', 3) : QStringLiteral("—"),
+                                             cd->cathodic.found ? fmt(cd->cathodic.ip * 1e3, 'g', 4) : QStringLiteral("—"),
+                                             cd->anodic.found && cd->cathodic.found ? fmt((cd->anodic.ep - cd->cathodic.ep) * 1e3, 'f', 0)
+                                                                                     : QStringLiteral("—")};
+            }
+        }
+        if (!peaks.pts.isEmpty()) cv.series << peaks;
+        // b-value: log ip against log v
+        double vmin = INFINITY, vmax = 0;
+        for (int dir = 0; dir < 2; ++dir) {
+            const bool an = dir == 0;
+            Plot::Series s{{}, an ? cData : cFit, false, true, an ? QStringLiteral("Anodic") : QStringLiteral("Cathodic"), {}, {}};
+            s.size = 5;
+            for (const CvCurveDetail &cd : d.curves) {
+                const CvPeak &p = an ? cd.anodic : cd.cathodic;
+                if (p.found && cd.rate > 0) {
+                    s.pts << QPointF(cd.rate * 1e3, p.ip * 1e3);
+                    vmin = std::min(vmin, cd.rate), vmax = std::max(vmax, cd.rate);
+                }
+            }
+            const double b = an ? d.bA : d.bC, la = an ? d.logaA : d.logaC;
+            if (std::isfinite(b) && s.pts.size() >= 3) {
+                Plot::Series l{{}, s.color, true, false, QStringLiteral("b = %1").arg(b, 0, 'f', 2), {}, {}};
+                for (double v : {vmin, vmax}) l.pts << QPointF(v * 1e3, std::pow(10, la + b * std::log10(v)) * 1e3);
+                bv.series << l;
+            }
+            if (std::isfinite(b)) bv.series << s;
+        }
+        // capacitive share per scan rate
+        QVector<int> order;
+        for (int f = 0; f < d.capShare.size(); ++f)
+            if (std::isfinite(d.capShare[f]) && f < d.curves.size()) order << f;
+        std::sort(order.begin(), order.end(), [&](int a, int b) { return d.curves[a].rate < d.curves[b].rate; });
+        if (!order.isEmpty()) {
+            Plot::Series s{{}, cData, true, true, QStringLiteral("k₁·v share"), {}, {}};
+            s.size = 5;
+            for (int f : order) {
+                s.pts << QPointF(d.curves[f].rate * 1e3, d.capShare[f] * 100);
+                s.text << QStringLiteral("%1 %").arg(std::round(d.capShare[f] * 100));
+            }
+            dunn.series << Plot::Series{{QPointF(0, 0), QPointF(0, 100)}, cData, false, false, QString(), {}, {}};   // 0..100 %
+            dunn.series << s;
+        }
+        return {cv, bv, dunn, tab};
+    }
+    QString firstFile() const override { return data_.isEmpty() ? QString() : data_.first().meta.path; }
+
+protected:
+    void compute() override {
+        detail_ = CvDetail{};
+        if (data_.isEmpty()) {
+            for (const QString &e : errors_) result_.findings << stopFinding(e);
+            return;
+        }
+        CvInput in;
+        for (int r = 0; r < data_.size(); ++r) {
+            in.curves << data_[r];
+            in.rates << rate(r);
+        }
+        in.areaCm2 = area_->value() > 0 ? area_->value() : kNaN;
+        in.ruOhm = ru_->value() > 0 ? ru_->value() : kNaN;
+        in.electrons = n_->value();
+        in.concMolL = conc_->value() > 0 ? conc_->value() * 1e-3 : kNaN;
+        in.tempC = temp_->value();
+        result_ = cyclicVoltammetry(in, &detail_);
+        for (const QString &e : errors_) result_.findings.prepend(stopFinding(e));
+    }
+
+private:
+    double areaUsed() const { return area_->value() > 0 ? area_->value() : (data_.isEmpty() ? kNaN : data_.first().meta.areaCm2); }
+    // V/s: typed in the table (mV/s), else from the file
+    double rate(int row) const {
+        auto *s = qobject_cast<QDoubleSpinBox *>(table_->cellWidget(row, 1));
+        if (s && s->value() > 0) return s->value() * 1e-3;
+        return row < data_.size() ? scanRateOf(data_[row]) : kNaN;
+    }
+    void addFile(const QString &p) {
+        Curve c;
+        QString err;
+        if (!tryLoad(p, &c, &err)) {
+            errors_ << err;
+            return;
+        }
+        const int row = table_->rowCount();
+        table_->insertRow(row);
+        auto *it = new QTableWidgetItem(displayName(p));
+        it->setToolTip(p);
+        it->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable);
+        table_->setItem(row, 0, it);
+        auto *sp = new QDoubleSpinBox(this);
+        sp->setRange(0, 100000);
+        sp->setDecimals(3);
+        sp->setSuffix(QStringLiteral(" mV/s"));
+        const double fromFile = scanRateOf(c);
+        const bool known = std::isfinite(fromFile) && fromFile > 0;
+        sp->setSpecialValueText(known ? QStringLiteral("%1 mV/s").arg(fromFile * 1e3, 0, 'g', 4) : QStringLiteral("— enter"));
+        sp->setToolTip(known ? QStringLiteral("From the file; type another value to override") : QStringLiteral("Not in the file: enter it"));
+        sp->setMinimumWidth(sp->fontMetrics().horizontalAdvance(QStringLiteral("10000.000 mV/s")) + 30);
+        sp->setValue(0);
+        connect(sp, &QDoubleSpinBox::valueChanged, this, &Page::recompute);
+        table_->setCellWidget(row, 1, sp);
+        data_ << c;
+    }
+    QTableWidget *table_;
+    QPushButton *add_, *remove_;
+    QDoubleSpinBox *area_, *ru_, *conc_, *temp_;
+    QSpinBox *n_;
+    QVector<Curve> data_;
+    CvDetail detail_;
+    QStringList errors_;
+};
+
 // ---- Calibration: cell constant
 class CellConstantPage : public Page {
 public:
@@ -1387,5 +1632,6 @@ private:
 
 QVector<Page *> makePages(QWidget *parent) {
     return {new ImpedancePage(parent),    new ConductivityPage(parent), new MacMullinPage(parent), new TransferencePage(parent),
-            new WindowPage(parent),       new CellConstantPage(parent), new InstrumentPage(parent)};
+            new WindowPage(parent),       new CvPage(parent),
+            new CellConstantPage(parent), new InstrumentPage(parent)};
 }
