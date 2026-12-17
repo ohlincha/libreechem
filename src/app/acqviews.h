@@ -24,6 +24,7 @@ struct MethodEntry {
     QString title;
     int page = -1;              // analysis page; -1: a single technique
     echem::Technique technique = echem::Technique::Eis;
+    QString key;                // not empty: a corrosion / kinetics sequence (echem::kineticsSequence)
 };
 QVector<MethodEntry> methodEntries();
 
