@@ -137,6 +137,20 @@ LibreCycler names a channel `<unit address, last number>-<sub-unit>-<channel>`, 
 "Unit 37 · channel 1-8" as the .ndax files do (DevID equals the last number of the unit's address in both setups).
 Cycle numbers are shown from 1 (the field + 1), as LibreCycler counts cycles in the test's .ndax file.
 
+## BTS's own files (BTSServer 8.0)
+
+BTSServer keeps the data under its folder (default `C:\Program Files (x86)\NEWARE\BTSServer80`): every 5 minutes it
+writes the records received to a temporary file `TmpFile/<device>/<time>_<from>_<to>.raw` (the numbers are the 7F15
+byte positions, not record numbers), about 20 s later adds them to the test's .ndc under `NdcFile/<yyyymmdd>/`
+(seen as `<yyyymmdd_hhmmss>_<device>_<sub-unit>_<channel>_<test ID>.ndc` plus `…_log.ndc`) and renames the temporary
+file to `…tmp.raw`, deleted later. An .ndax export holds the same .ndc parts. LibreCycler does not rely on the names:
+an .ndc of file type 1 is read as data (version 2 records carry test ID, sub-unit and channel; versions 5 and 11 to 17
+do not, and 11 to 17 need the runInfo (type 18) and step (type 7) parts beside them, found by name prefix and type),
+and matched to a test heard when at least three records of the same number agree in voltage and current (and no
+other test fits). The .raw files are scanned for layout-A records passing every check (marker, current range, clock,
+step type); if none pass, the file is skipped without a message. Not yet seen: a real .raw file and a standalone
+BTSServer .ndc of version 11 (whether its runInfo and step parts lie beside it).
+
 ## Open
 
 - Start, stop, continue and schedule download (needed for Drive mode): not yet captured.

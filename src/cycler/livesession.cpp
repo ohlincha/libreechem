@@ -22,11 +22,39 @@ bool LiveSession::start(QString *error) {
     }
     running_ = true;
     worker_ = std::make_unique<std::thread>([this] { run(); });
+    if (!o_.btsDir.isEmpty()) {
+        BtsFileHistory::Options fo;
+        if (o_.btsAllFiles) fo.recentHours = 0;
+        files_ = std::make_unique<BtsFileHistory>(o_.btsDir, fo);
+        filesWorker_ = std::make_unique<std::thread>([this] { runFiles(); });
+    }
     return true;
 }
 
+// BTS's own files, looked at every 30 s (LIBRECYCLER_BTSPOLL=seconds for tests); reads happen outside the listener's
+// lock, which is taken only to match and merge
+void LiveSession::runFiles() {
+    const int every = qEnvironmentVariableIsSet("LIBRECYCLER_BTSPOLL") ? std::max(1, qEnvironmentVariableIntValue("LIBRECYCLER_BTSPOLL")) : 30;
+    int wait = std::min(every, 3);   // the first look soon after the first records
+    while (!stop_) {
+        {
+            std::unique_lock<std::mutex> g(filesMx_);
+            filesWake_.wait_for(g, std::chrono::seconds(wait), [this] { return bool(stop_); });
+        }
+        if (stop_) break;
+        files_->poll(listener_, mx_);
+        wait = files_->polls() == 0 ? std::min(every, 3) : every;
+    }
+}
+
 void LiveSession::stop() {
-    stop_ = true;
+    {
+        std::lock_guard<std::mutex> g(filesMx_);
+        stop_ = true;
+    }
+    filesWake_.notify_all();
+    if (filesWorker_ && filesWorker_->joinable()) filesWorker_->join();
+    filesWorker_.reset();
     if (worker_ && worker_->joinable()) worker_->join();
     worker_.reset();
     cap_.close();
@@ -173,7 +201,12 @@ std::optional<LiveSession::TestSnapshot> LiveSession::testSnapshot(
                           stats.holes, stats.lostBytes};
     if (previous && state.version == previous->version && state.unfinished == previous->unfinished &&
         state.holes == previous->holes && state.lostBytes == previous->lostBytes) return std::nullopt;
-    return TestSnapshot{state, listener_.data(k), listener_.mergedFiles(k), listener_.gaps(k)};
+    TestSnapshot snap{state, listener_.data(k), listener_.mergedFiles(k), listener_.gaps(k), {}, {}};
+    if (files_) {
+        snap.history = files_->notes(k);
+        snap.fileProblems = files_->problems();
+    }
+    return snap;
 }
 bool LiveSession::merge(const CyclerData &file, BtsTestKey *matched) {
     std::lock_guard<std::mutex> g(mx_);

@@ -257,7 +257,8 @@ QWidget *CyclerWindow::buildRight() {
     liveSource_ = new QLabel(QStringLiteral("—"), liveBox_);
     liveRec_ = new QLabel(QStringLiteral("—"), liveBox_);
     liveUnknown_ = new QLabel(QStringLiteral("—"), liveBox_);
-    for (QLabel *x : {liveSource_, liveRec_, liveUnknown_}) {
+    liveBts_ = new QLabel(QStringLiteral("—"), liveBox_);
+    for (QLabel *x : {liveSource_, liveRec_, liveUnknown_, liveBts_}) {
         x->setWordWrap(true);
         x->setTextInteractionFlags(Qt::TextSelectableByMouse);
     }
@@ -265,6 +266,7 @@ QWidget *CyclerWindow::buildRight() {
     liveDetails_->addRow(QStringLiteral("Source"), liveSource_);
     liveDetails_->addRow(QStringLiteral("Recording"), liveRec_);
     liveDetails_->addRow(QStringLiteral("Unknown types"), liveUnknown_);
+    liveDetails_->addRow(QStringLiteral("BTS files"), liveBts_);
     lb->addLayout(liveDetails_);
     l->addWidget(liveBox_);
 
@@ -472,7 +474,7 @@ void CyclerWindow::clearOverview() {
     liveTimer_->stop();
     pendingChannel_.clear();
     overview_->setChannels({}, 0, QStringLiteral("Start a live session or open cycling data."));
-    for (QLabel *label : {liveSource_, liveRec_, liveUnknown_}) label->setText(QStringLiteral("—"));
+    for (QLabel *label : {liveSource_, liveRec_, liveUnknown_, liveBts_}) label->setText(QStringLiteral("—"));
     cell_->clear();
     updateBanner();
     statusRight_->clear();
@@ -503,6 +505,8 @@ void CyclerWindow::sourceChanged() {
     showFormRow(liveDetails_, liveSource_, session_ != nullptr);
     showFormRow(liveDetails_, liveRec_, session_ && session_->options().source == LiveSession::Network);
     showFormRow(liveDetails_, liveUnknown_, session_ && !session_->stats().unknown.isEmpty());
+    showFormRow(liveDetails_, liveBts_, session_ && (session_->options().source == LiveSession::Network ||
+                                                     !session_->btsFolder().isEmpty()));
     if (overview_) updateButtons();
 }
 
@@ -544,8 +548,19 @@ void CyclerWindow::startReplay(const QString &path, double speed) {
     startSession(o);
 }
 
-void CyclerWindow::startSession(const LiveSession::Options &o) {
+void CyclerWindow::startSession(const LiveSession::Options &options) {
     if (running_ || liveRunning()) return;
+    // BTS's own files on this PC fill in the history: found automatically when listening on the network (or the
+    // folder set in the live-session dialog); LIBRECYCLER_BTSDIR=folder for replays and tests
+    LiveSession::Options o = options;
+    if (o.btsDir.isEmpty()) {
+        if (o.source == LiveSession::Network) {
+            o.btsDir = LiveDialog::btsFolder();
+        } else if (qEnvironmentVariableIsSet("LIBRECYCLER_BTSDIR")) {
+            o.btsDir = locateBtsFolder();
+            o.btsAllFiles = true;
+        }
+    }
     auto session = std::make_unique<LiveSession>(o);
     QString err;
     if (!session->start(&err)) {
@@ -575,6 +590,8 @@ void CyclerWindow::startSession(const LiveSession::Options &o) {
         liveRec_->setText(QStringLiteral("—"));
     }
     liveUnknown_->setText(QStringLiteral("none"));
+    liveBts_->setText(o.btsDir.isEmpty() ? QStringLiteral("not found on this PC")
+                                         : QStringLiteral("found in %1").arg(QDir::toNativeSeparators(o.btsDir)));
     updateBanner();
     statusLeft_->setText(sessionEmpty_);
     statusRight_->clear();
@@ -603,11 +620,16 @@ void CyclerWindow::refreshLiveRun(const BtsTestKey &key, LiveTab &tab) {
 QVector<Finding> CyclerWindow::liveFindings(const LiveSession::TestSnapshot &snapshot) const {
     QVector<Finding> findings;
     auto hm = [](double s) { return QStringLiteral("%1 h").arg(s / 3600, 0, 'f', 1); };
-    const QString advice = QStringLiteral("Open the test's .ndax file (File ▸ Open) to fill them in.");
+    const bool btsFiles = session_ && !session_->btsFolder().isEmpty();
+    const QString advice = btsFiles ? QStringLiteral("BTS's own file for this test fills them in once it is found (looked "
+                                                     "for every 30 s); or open the test's .ndax (File ▸ Open).")
+                                    : QStringLiteral("Open the test's .ndax file (File ▸ Open) to fill them in.");
+    bool before = false;
     int missed = 0;
     QString missedText;
     for (const BtsGap &g : snapshot.gaps) {
         if (g.beforeListening) {
+            before = true;
             findings << Finding{Finding::Warning,
                                         QStringLiteral("Records 1–%1 (test time 0–%2) were made before listening began: "
                                                        "retention and fade are relative to the first cycle heard.")
@@ -622,6 +644,9 @@ QVector<Finding> CyclerWindow::liveFindings(const LiveSession::TestSnapshot &sna
     }
     if (missed > 0)
         findings << Finding{Finding::Warning, QStringLiteral("%1 records missed while listening: %2.").arg(missed).arg(missedText), advice};
+    for (const QString &h : snapshot.history) findings << Finding{Finding::Note, h, QString()};
+    if (before || missed > 0)
+        for (const QString &p : snapshot.fileProblems) findings << Finding{Finding::Note, p, QString()};
     const auto &st = snapshot.state;
     if (st.holes > 0)
         findings << Finding{Finding::Note,

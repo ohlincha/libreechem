@@ -26,6 +26,8 @@ public:
     quint16 port() const;
     QString recordDir() const;
     static QString savedCaptureDir();
+    // BTS's folder on this PC: the one set here, else found automatically (empty: none); *how says which
+    static QString btsFolder(QString *how = nullptr);
     double simSpeed() const;
     int simChannels() const;
 
@@ -35,9 +37,9 @@ private:
     QRadioButton *listen_ = nullptr, *drive_ = nullptr;
     QComboBox *source_ = nullptr, *speed_ = nullptr;
     QSpinBox *port_ = nullptr;
-    QLineEdit *dir_ = nullptr;
-    QPushButton *browse_ = nullptr, *start_ = nullptr;
-    QLabel *found_ = nullptr, *dirLabel_ = nullptr, *speedLabel_ = nullptr;
+    QLineEdit *dir_ = nullptr, *bts_ = nullptr;
+    QPushButton *browse_ = nullptr, *btsBrowse_ = nullptr, *start_ = nullptr;
+    QLabel *found_ = nullptr, *dirLabel_ = nullptr, *speedLabel_ = nullptr, *btsNote_ = nullptr, *btsLabel_ = nullptr;
     QVector<echem::CaptureInterface> ifs_;
     std::unique_ptr<std::thread> prober_;
     std::atomic_bool stopProbe_{false};

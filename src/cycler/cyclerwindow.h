@@ -89,6 +89,6 @@ private:
     QRadioButton *srcSim_ = nullptr, *srcLive_ = nullptr;
     QWidget *scheduleBox_ = nullptr, *liveBox_ = nullptr;
     QFormLayout *liveDetails_ = nullptr;
-    QLabel *liveSource_ = nullptr, *liveRec_ = nullptr, *liveUnknown_ = nullptr;
+    QLabel *liveSource_ = nullptr, *liveRec_ = nullptr, *liveUnknown_ = nullptr, *liveBts_ = nullptr;
     QAction *replayAct_ = nullptr;
 };

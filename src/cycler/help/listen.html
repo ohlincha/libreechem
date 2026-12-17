@@ -24,9 +24,16 @@ Stale tiles are dimmed and show the minutes since the last data arrived.</p>
 
 <h3>Records before listening and missed records</h3>
 <p>Only the records sent while LibreCycler listens are heard. The records made earlier (and any missed while the PC
-was off or LibreCycler closed) are listed in the findings by record number. Export the test from BTS as .ndax and
-open it with File ▸ Open while the session is shown: its records fill the gaps, matched by record number, and the
-test is analysed from its start.</p>
+was off or LibreCycler closed) are listed in the findings by record number.</p>
+<p>On the PC where BTS runs, LibreCycler fills them in by itself from BTS's own files: it finds the BTS folder
+(BTSServer80; shown in the Live session dialog, where another folder can be set), looks every 30 s at the files
+that changed, and works out from their records which test heard each file belongs to. The findings then say
+"History from BTS's file …: records 1–N". A file is matched once BTS has saved records that were also heard
+(BTS saves every few minutes), so the history appears a few minutes after listening begins. BTS is not disturbed:
+its files are only read, with full sharing, and closed at once. A file in a format LibreCycler does not read is
+named in the findings and listening goes on.</p>
+<p>On another PC, export the test from BTS as .ndax and open it with File ▸ Open while the session is shown: its
+records fill the gaps, matched by record number, and the test is analysed from its start.</p>
 <p>Cycle numbers are the cycler's own (counted from 1). They are the same as LibreCycler gives when it reads the test's
 .ndax file; BTS's data view may number the cycles of a schedule that begins with a discharge differently.</p>
 

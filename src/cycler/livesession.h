@@ -3,11 +3,13 @@
 // the simulated cycler, fed to the BTS decoder in a worker thread. While listening on the network everything heard on
 // the port is also kept in pcapng files (a ring in the recording folder), and message types the decoder does not know
 // are listed in unknown-messages.csv there. Nothing is ever sent.
+#include "core/btsfiles.h"
 #include "core/btslive.h"
 #include "core/pcaplive.h"
 
 #include <QString>
 #include <atomic>
+#include <condition_variable>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -24,6 +26,8 @@ public:
         double speed = 60;           // Replay, Simulated: × real time (0: as fast as possible)
         QString recordDir;           // Network: where the recording goes
         echem::BtsSimOptions sim;    // Simulated
+        QString btsDir;              // BTS's folder on this PC: its files fill in each test's history (empty: none)
+        bool btsAllFiles = false;    // look at every file there, not only those changed in the last hours (tests)
     };
     explicit LiveSession(const Options &o);
     ~LiveSession();
@@ -50,6 +54,8 @@ public:
         echem::CyclerData data;
         QStringList files;
         QVector<echem::BtsGap> gaps;
+        QStringList history;     // from BTS's files: "History from BTS's file …: records 1–N"
+        QStringList fileProblems;   // BTS's files that could not be used
     };
     OverviewSnapshot overviewSnapshot() const;
     std::optional<TestSnapshot> testSnapshot(const echem::BtsTestKey &k, const std::optional<TestState> &previous) const;
@@ -59,9 +65,11 @@ public:
     QString recordingFile() const;
     qint64 dropped() const { return dropped_; }
     QString unknownFile() const;
+    QString btsFolder() const { return o_.btsDir; }
 
 private:
     void run();
+    void runFiles();
     void writeUnknown();
     Options o_;
     mutable std::mutex mx_;
@@ -74,4 +82,8 @@ private:
     QString error_, recording_;
     echem::LiveCapture cap_;
     echem::PcapReader reader_;
+    std::unique_ptr<echem::BtsFileHistory> files_;
+    std::unique_ptr<std::thread> filesWorker_;
+    std::mutex filesMx_;
+    std::condition_variable filesWake_;
 };
