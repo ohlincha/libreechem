@@ -14,6 +14,8 @@ struct SequenceStep {
     bool untilSteady = false; // Hold with spectra: end once t₊ estimated from the last two spectra agrees (duration = at most)
     double stableIfPct = 0;   // Current (conditioning): after each round a spectrum; repeat until the cell's resistance
     int maxRounds = 1;        //   changes less than this (%) between rounds, at most maxRounds rounds (0: one round)
+    // conditioning in rounds: a reversing current with a steadiness target (a current that never reverses has no rounds)
+    bool inRounds() const { return step.kind == Technique::Current && step.reverseS > 0 && stableIfPct > 0; }
 };
 
 struct Sequence {

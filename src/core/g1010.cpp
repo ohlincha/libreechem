@@ -74,14 +74,20 @@ QByteArray setFloat(uint8_t tag, uint16_t code, float value) {
 }
 
 bool Reader::next(Message *m) {
-    // a message starts with a length of at least 6, the tag twice and a code whose high byte is a known group
+    // a message starts with a length of at least 6, the tag twice and a code whose high byte is a known group, and
+    // its sum must match once it is all here
     int i = 0;
     while (i + 6 <= buf_.size()) {
         const int n = uint8_t(buf_[i]);
         const uint8_t hi = uint8_t(buf_[i + 4]);
         if (n >= 6 && buf_[i + 2] == buf_[i + 3] && hi >= 1 && hi <= 0x2f) {
             if (i + n > buf_.size()) break;   // the rest comes with the next transfer
-            m->bytes = buf_.mid(i, n);
+            const QByteArray frame = buf_.mid(i, n);
+            if (!checksumOk(frame)) {   // corrupted, or stray bytes that only looked like a start: scan on
+                ++i;
+                continue;
+            }
+            m->bytes = frame;
             m->tag = uint8_t(buf_[i + 2]);
             m->code = getShort(buf_, i + 4);
             skipped_ += i;

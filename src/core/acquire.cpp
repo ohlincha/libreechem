@@ -140,7 +140,10 @@ bool writeDta(const QString &path, const Step &s, const QVector<Point> &pts, con
         return false;
     }
     QTextStream o(&f);
-    const QDateTime now = QDateTime::currentDateTime();
+    // the file's date and time are when the measurement started (as in the vendor's files), not when it was written
+    const QDateTime now = s.started.isValid() || pts.isEmpty()
+                              ? (s.started.isValid() ? s.started : QDateTime::currentDateTime())
+                              : QDateTime::currentDateTime().addMSecs(-qint64(1000 * (pts.last().t - pts.first().t)));
     const char *tag = s.kind == Technique::Eis       ? "EISPOT"
                       : s.kind == Technique::Ocp     ? "CORPOT"
                       : s.kind == Technique::Hold    ? "CHRONOA"

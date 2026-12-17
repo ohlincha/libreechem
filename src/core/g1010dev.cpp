@@ -55,6 +55,9 @@ const QVector<QByteArray> &G1010Link::connectSequence() {
 }
 
 bool G1010Link::request(uint8_t tag, uint16_t code, const QByteArray &params, Message *answer, int timeoutMs, QString *error) {
+    QString local;
+    if (!error) error = &local;
+    error->clear();
     const QString refused = QStringLiteral("Message %1 is not sent to the instrument.").arg(code, 4, 16, QLatin1Char('0'));
     if (!allowed(code)) {
         *error = refused;
@@ -79,20 +82,26 @@ bool G1010Link::request(uint8_t tag, uint16_t code, const QByteArray &params, Me
     nextId_[tag] = id + 1;
     ++step_;
     if (!t_->write(frame, error)) return false;
-    QElapsedTimer clock;
-    clock.start();
-    while (clock.elapsed() < timeoutMs) {
+    // the answer, if it is already buffered; everything else goes to the unsolicited messages
+    auto drain = [&]() {
         Message m;
         while (reader_.next(&m)) {
             if (m.tag == tag && m.code == code + 1 && m.bytes.size() >= 12 && uint8_t(m.bytes[8]) == (id & 0xff)) {
-                *answer = m;
+                if (answer) *answer = m;
                 return true;
             }
             unsolicited_ << m;
         }
+        return false;
+    };
+    QElapsedTimer clock;
+    clock.start();
+    if (drain()) return true;
+    while (clock.elapsed() < timeoutMs) {
         const QByteArray b = t_->read(50, error);
         if (!error->isEmpty()) return false;
         reader_.feed(b);
+        if (drain()) return true;   // before the clock is checked: an answer on the last read still counts
     }
     *error = QStringLiteral("The instrument did not answer.");
     return false;
@@ -105,12 +114,18 @@ QVector<Message> G1010Link::takeUnsolicited() {
 }
 
 bool G1010Instrument::connectUsb(QString *error) {
+    QString local;
+    if (!error) error = &local;
+    error->clear();
     auto t = std::make_unique<UsbTransport>();
     if (!t->open(error)) return false;
     return connectOver(std::move(t), error);
 }
 
 bool G1010Instrument::connectOver(std::unique_ptr<G1010Link::Transport> t, QString *error) {
+    QString local;
+    if (!error) error = &local;
+    error->clear();
     link_ = std::make_unique<G1010Link>(std::move(t));
     id_ = {};
     return handshake(error);
@@ -171,7 +186,7 @@ QString G1010Instrument::name() const {
 bool G1010Instrument::experimentsEnabled() { return false; }
 
 bool G1010Instrument::run(const Step &, double, const std::function<void(const Point &)> &, const std::atomic_bool &, QString *error) {
-    *error = QStringLiteral("Measurements on the Interface 1010E are not available in this version.");
+    if (error) *error = QStringLiteral("Measurements on the Interface 1010E are not available in this version.");
     return false;
 }
 

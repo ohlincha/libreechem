@@ -158,6 +158,79 @@ private slots:
         QCOMPARE(r.skipped(), 2);
         QCOMPARE(r.pending(), 0);
     }
+    // a message with a wrong sum is dropped and the stream resynchronised: a stray start pattern in garbage, or a
+    // corrupted message, must not swallow the valid messages after it
+    void readerChecksum() {
+        auto filled = [](QByteArray m) {
+            m[1] = char(checksum(m));
+            return m;
+        };
+        const QByteArray good1 = filled(setInt(5, 0x040e, 7)), good2 = filled(setFloat(7, 0x045b, 2.0f));
+        QByteArray bad = good1;
+        bad[11] = char(uint8_t(bad[11]) ^ 0x40);   // one bit flipped in transit
+        // garbage that looks like the start of a 0x20-byte message (length, sum, tag twice, a known group)
+        const QByteArray stray = QByteArray::fromHex("20990303");
+        Reader r;
+        r.feed(stray + QByteArray::fromHex("0401") + bad + good1 + good2);
+        Message m;
+        QVERIFY(r.next(&m));
+        QCOMPARE(m.bytes, good1);
+        QVERIFY(r.next(&m));
+        QCOMPARE(m.bytes, good2);
+        QVERIFY(!r.next(&m));
+        QCOMPARE(r.skipped(), 6 + bad.size());
+        QCOMPARE(r.pending(), 0);
+
+        // a corrupted message alone, then a good one in a later transfer
+        Reader r2;
+        r2.feed(bad);
+        QVERIFY(!r2.next(&m));
+        r2.feed(good2);
+        QVERIFY(r2.next(&m));
+        QCOMPARE(m.bytes, good2);
+    }
+
+    // error may be null, a reused non-empty error does not fail the request, and an answer that arrives on the last
+    // read before the time is up still counts
+    void requestErrors() {
+        {
+            echem::G1010Link link(std::make_unique<Fake>());
+            Message a;
+            QVERIFY(link.request(1, 0x036d, {}, &a, 200, nullptr));
+            QCOMPARE(a.code, uint16_t(0x036e));
+            QVERIFY(!link.request(1, 0x0483, {}, &a, 200, nullptr));   // refused, no crash
+        }
+        {
+            echem::G1010Link link(std::make_unique<Fake>());
+            Message a;
+            QString error = QStringLiteral("left over from before");
+            QVERIFY2(link.request(1, 0x036d, {}, &a, 200, &error), qPrintable(error));
+            QVERIFY(error.isEmpty());
+        }
+        {
+            // the answer comes only with a read that ends after the time is up
+            struct Slow : Fake {
+                QByteArray read(int, QString *e) override {
+                    QThread::msleep(150);
+                    return Fake::read(0, e);
+                }
+            };
+            echem::G1010Link link(std::make_unique<Slow>());
+            Message a;
+            QString error;
+            QVERIFY2(link.request(1, 0x036d, {}, &a, 100, &error), qPrintable(error));
+            QCOMPARE(a.code, uint16_t(0x036e));
+        }
+        {
+            echem::G1010Instrument inst;
+            QVERIFY(inst.connectOver(std::make_unique<Fake>(), nullptr));
+            QString error = QStringLiteral("stale");
+            echem::G1010Instrument inst2;
+            QVERIFY(inst2.connectOver(std::make_unique<Fake>(), &error));
+            QVERIFY(error.isEmpty());
+        }
+    }
+
     void point() {
         QByteArray p(0x34, '\0');
         p[0] = 0x34;

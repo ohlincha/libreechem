@@ -40,6 +40,17 @@ QVector<MethodEntry> methodEntries() {
 }
 
 namespace {
+// a list of scan rates as typed: "10 20 50", "10, 20, 50", "10,20,50", or with decimal commas "0,1; 0,2" or "0,1 0,2".
+// A comma followed by a space separates; with ';' or spaces present, a comma inside a number is a decimal comma;
+// "10,20,50" alone is a list, but "0,5" is one number
+QStringList rateTokens(QString text) {
+    text.replace(QRegularExpression(QStringLiteral(",(?=\\s)")), QStringLiteral(" "));
+    QStringList toks = text.split(QRegularExpression(QStringLiteral("[;\\s]+")), Qt::SkipEmptyParts);
+    if (toks.size() == 1 && !text.contains(QLatin1Char(';')) && toks[0].contains(QLatin1Char(',')) &&
+        !QRegularExpression(QStringLiteral("^0,\\d+$")).match(toks[0]).hasMatch())
+        toks = toks[0].split(QLatin1Char(','), Qt::SkipEmptyParts);
+    return toks;
+}
 QLabel *section(const QString &t, QWidget *parent) {
     auto *l = new QLabel(t.toUpper(), parent);
     l->setProperty("role", "section");
@@ -457,9 +468,9 @@ void SetupView::rebuildSettings() {
             connect(e, &QLineEdit::editingFinished, this, [this, k, e, changed] {
                 if (k >= seq_.steps.size()) return;
                 QVector<double> rs;
-                for (QString t : e->text().split(QRegularExpression(QStringLiteral("[,;\\s]+")), Qt::SkipEmptyParts)) {
+                for (const QString &t : rateTokens(e->text())) {
                     bool ok = false;
-                    const double x = t.replace(QLatin1Char(','), QLatin1Char('.')).toDouble(&ok);
+                    const double x = QString(t).replace(QLatin1Char(','), QLatin1Char('.')).toDouble(&ok);
                     if (ok && x >= 0.001 && x <= 100000) rs << x / 1e3;
                 }
                 Step &st = seq_.steps[k].step;
@@ -539,7 +550,7 @@ void SetupView::updateChecks() {
 // "up to" when a step ends by itself (a rest until stable, conditioning or a polarisation until t₊ is steady)
 QString timeWord(const Sequence &s) {
     for (const SequenceStep &q : s.steps)
-        if (q.untilSteady || q.stableIfPct > 0 || q.step.settleMvPerMin > 0) return QStringLiteral("up to");
+        if (q.untilSteady || q.inRounds() || q.step.settleMvPerMin > 0) return QStringLiteral("up to");
     return QStringLiteral("about");
 }
 
@@ -697,9 +708,10 @@ void MeasureView::onStep(int k, const QString &title) {
     const bool newStep = k != step_ || title != stepTitle_;
     if (!newStep) return;
     const bool resumeHold = k == step_ && kind_ == Technique::Eis && seq_.steps[k].step.kind == Technique::Hold &&
-                            !title.startsWith(QLatin1String("Spectrum during"));
+                            !title.startsWith(QLatin1String("Spectrum "));
     const Technique was = kind_;
-    kind_ = title.startsWith(QLatin1String("Spectrum during")) ? Technique::Eis : seq_.steps[k].step.kind;
+    // spectra inside a step (during a hold, after each conditioning round) are impedance, whatever the step is
+    kind_ = title.startsWith(QLatin1String("Spectrum ")) ? Technique::Eis : seq_.steps[k].step.kind;
     prevT_ = NAN;
     // a hold interrupted by spectra: keep its points, show them again when it continues
     if (was == Technique::Hold && kind_ == Technique::Eis && k == step_) holdPts_ = pts_;

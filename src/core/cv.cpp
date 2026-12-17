@@ -264,7 +264,30 @@ double sweepRate(const Curve &c, const CvSweep &s) {
 }
 }  // namespace
 
-QVector<Curve> splitByRate(const Curve &c) {
+// the curve without its unreadable rows (a potential or current that is not a number: empty cells, text)
+Curve readableRows(const Curve &c) {
+    const int n = int(c.v.size());
+    bool all = c.i.size() == n;
+    for (int k = 0; k < n && all; ++k) all = std::isfinite(c.v[k]) && std::isfinite(c.i[k]);
+    if (all) return c;
+    Curve o = c;
+    auto keep = [&](const auto &src, auto &dst) {
+        if (src.size() != n) return;
+        dst.clear();
+        for (int k = 0; k < n; ++k)
+            if (std::isfinite(c.v[k]) && k < c.i.size() && std::isfinite(c.i[k])) dst << src[k];
+    };
+    keep(c.t, o.t);
+    keep(c.v, o.v);
+    keep(c.i, o.i);
+    keep(c.cycle, o.cycle);
+    keep(c.range, o.range);
+    keep(c.over, o.over);
+    return o;
+}
+
+QVector<Curve> splitByRate(const Curve &c0) {
+    const Curve c = readableRows(c0);
     const int n = int(c.v.size());
     if (n < 6 || c.t.size() != n || c.meta.experiment == QLatin1String("LSV")) return {c};
     // our own files: the rates in turn (SCANRATES) and each rate's cycles numbered on (CYCLES per rate): exact
@@ -359,9 +382,11 @@ Result cyclicVoltammetry(const CvInput &in, CvDetail *detail) {
     const bool multi = nc > 1;
     auto tag = [&](const Curve &c, const QString &t) { return multi ? fileTag(c) + QStringLiteral(": ") + t : t; };
 
-    // ---- each curve: sweeps, complete cycles, peaks
+    // ---- each curve: sweeps, complete cycles, peaks (the sweeps index the readable rows)
+    QVector<Curve> rows;
+    for (const Curve &c : in.curves) rows << readableRows(c);
     for (int f = 0; f < nc; ++f) {
-        const Curve &c = in.curves[f];
+        const Curve &c = rows[f];
         CvCurveDetail cd;
         cd.rate = f < in.rates.size() && in.rates[f] > 0 ? in.rates[f] : scanRateOf(c);
         for (const Finding &x : checkCurve(c)) r.findings << Finding{x.level, tag(c, x.text), x.advice};
@@ -583,7 +608,7 @@ Result cyclicVoltammetry(const CvInput &in, CvDetail *detail) {
             for (const CvSweep &x : cd.sweeps)
                 if (x.anodic) s = &x;
             if (!s) break;
-            ip << Interp(in.curves[f], *s);
+            ip << Interp(rows[f], *s);
             if (ip.last().e.size() < 2) break;
             lo = std::max(lo, ip.last().e.first());
             hi = std::min(hi, ip.last().e.last());

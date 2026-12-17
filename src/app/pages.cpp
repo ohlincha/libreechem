@@ -79,8 +79,14 @@ QString formatValue(const Quantity &q) {
         const int place = lead < 3 ? mag - 1 : mag;
         const int edig = place < mag ? 2 : 1;
         const double unit = std::pow(10.0, place);
-        const double v = std::round(q.value / unit) * unit, e = std::round(q.error / unit) * unit;
-        const int ex = q.value != 0 ? int(std::floor(std::log10(std::abs(q.value)))) : place;
+        double v = std::round(q.value / unit) * unit;
+        if (v == 0) v = 0;   // no "-0"
+        const double e = std::round(q.error / unit) * unit;
+        // the size that decides the layout: the rounded value, or the uncertainty when the value is near zero
+        // (1e-6 ± 0.01 is 0.000 ± 0.010, not (0 ± 10000) × 10⁻⁶); 9.96e-5 ± 1e-5 rounds to 1.00e-4
+        const double scale = std::max(std::abs(v), e);
+        const int ex = scale > 0 ? int(std::floor(std::log10(scale))) : place;
+        const bool big = scale >= 1e5 || scale < 1e-3;
         if (ex - place >= 5) {
             // the uncertainty is tiny next to the value: the uncertainty in scientific notation, the value to five
             // significant digits (0.50000 ± 7 × 10⁻⁸), more when that would move it by more than half the uncertainty

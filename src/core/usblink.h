@@ -20,7 +20,8 @@ public:
 
     // devices with this vendor and product id plugged in now ("bus 1, device 7")
     static QStringList find(uint16_t vid, uint16_t pid);
-    // opens the first (or the index-th) such device and claims its first interface; *error says why not
+    // every call clears *error on entry (error may be null)
+    // opens the first (or the index-th, from 0) such device and claims its first interface; *error says why not
     bool open(uint16_t vid, uint16_t pid, QString *error, int index = 0);
     void close();
     bool isOpen() const { return fd_ >= 0; }
@@ -31,7 +32,7 @@ public:
 
     // a whole bulk transfer out; false with *error on a fault or timeout
     bool write(const QByteArray &bytes, int timeoutMs, QString *error);
-    // one bulk transfer in (up to max bytes); empty on a timeout (then *error stays empty) or a fault
+    // one bulk transfer in (up to max bytes, max > 0); empty on a timeout (then *error is empty) or a fault
     QByteArray read(int max, int timeoutMs, QString *error);
 
 private:
