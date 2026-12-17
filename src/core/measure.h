@@ -52,9 +52,13 @@ struct Curve {
     QStringList over;              // Gamry overload flags per point
     double scanRate = kNaN;        // V/s (sweeps)
     QString part;                  // one part of a file, e.g. "20 mV/s" of a file with several scan rates
-    double maxCurrent = kNaN;      // A, the "max current" setting
+    double maxCurrent = kNaN;      // A, the "max current" setting; NaN when autoranging (it limits nothing then)
+    bool autoRange = false;        // Gamry IERANGEMODE T: the current range follows the current
     int overloaded() const;        // points with a current overload flag
     bool overloadedAt(int k) const;   // this point has one
+    // the current range changes at this point (next to it): an overload flag here is the switching transient of one
+    // point, not a current beyond what the instrument measures (Gamry's "....ih..i..": I/E, history and ADC flags)
+    bool rangeSwitchAt(int k) const;
 };
 
 class LoadError : public std::runtime_error {

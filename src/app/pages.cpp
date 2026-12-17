@@ -1328,7 +1328,7 @@ public:
                     }
                 }
                 tab.tableRows << QStringList{QString::number(rate(r) * 1e3, 'g', 4), displayName(c.meta.path),
-                                             cd->cycle > 0 ? QStringLiteral("%1 of %2").arg(cd->cycle).arg(cd->cycles) : QStringLiteral("—"),
+                                             cd->cycle > 0 ? QString::number(cd->cycle) : QStringLiteral("—"),   // as the file numbers it
                                              cd->anodic.found ? fmt(cd->anodic.ep, 'f', 3) : QStringLiteral("—"),
                                              cd->anodic.found ? fmt(cd->anodic.ip * 1e3, 'g', 4) : QStringLiteral("—"),
                                              cd->cathodic.found ? fmt(cd->cathodic.ep, 'f', 3) : QStringLiteral("—"),

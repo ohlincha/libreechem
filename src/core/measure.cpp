@@ -15,6 +15,12 @@ double Meta::setting(const QString &name) const {
     return v.isNum ? v.num : kNaN;
 }
 
+bool Curve::rangeSwitchAt(int k) const {
+    const int n = int(range.size());
+    if (k < 0 || k >= n || range[k] < 0) return false;
+    return (k > 0 && range[k - 1] >= 0 && range[k - 1] != range[k]) || (k + 1 < n && range[k + 1] >= 0 && range[k + 1] != range[k]);
+}
+
 bool Curve::overloadedAt(int k) const {
     if (k < 0 || k >= over.size()) return false;
     const QString &o = over[k];
@@ -361,8 +367,11 @@ Curve loadCurve(const QString &path) {
         }
         const double sr = c.meta.setting("SCANRATE");   // mV/s
         if (sr > 0) c.scanRate = sr * 1e-3;
-        const double ir = c.meta.setting("IRANGE");     // "Max current", mA
-        if (ir > 0) c.maxCurrent = ir * 1e-3;
+        // "Max current" (IRANGE, mA) limits the current only on a fixed range; autoranging (IERANGEMODE T) goes past it
+        // (files with 0.1 mA reach mA on range 10), so saturation is then read from the Over flags and the range in use
+        c.autoRange = c.meta.settings.value(QStringLiteral("IERANGEMODE")).trimmed().toUpper().startsWith('T');
+        const double ir = c.meta.setting("IRANGE");
+        if (ir > 0 && !c.autoRange) c.maxCurrent = ir * 1e-3;
         if (c.t.isEmpty()) throw LoadError(QStringLiteral("%1: no points").arg(path));
         return c;
     }

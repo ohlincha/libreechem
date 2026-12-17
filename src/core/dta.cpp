@@ -324,6 +324,16 @@ DtaFile read(const QString &path) {
     return parse(decode(data), path);
 }
 
-bool isDta(const QString &path) { return QFileInfo(path).suffix().compare(QLatin1String("dta"), Qt::CaseInsensitive) == 0; }
+bool isDta(const QString &path) {
+    const QFileInfo fi(path);
+    if (fi.suffix().compare(QLatin1String("dta"), Qt::CaseInsensitive) == 0) return true;
+    // by content: users rename Gamry files ("NAME.DTA 0.5 mV", "GFA.DTA  1mV"); the file starts with EXPLAIN and
+    // names its experiment on a TAG line
+    if (!fi.isFile()) return false;
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly)) return false;
+    const QString head = decode(f.read(4096)).trimmed();
+    return head.startsWith(QLatin1String("EXPLAIN")) && (head.contains(QLatin1String("\nTAG\t")) || head.contains(QLatin1String("\rTAG\t")));
+}
 
 }  // namespace echem
