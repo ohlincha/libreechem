@@ -25,7 +25,7 @@ add_library(echem_core STATIC ${CORE_SOURCES})
 target_include_directories(echem_core PUBLIC src)
 target_link_libraries(echem_core PUBLIC Qt6::Core)
 if(WIN32)
-  target_link_libraries(echem_core PUBLIC setupapi iphlpapi)
+  target_link_libraries(echem_core PUBLIC setupapi iphlpapi advapi32)
 else()
   # libpcap is loaded at run time (dlopen) for listening to the cycler; no build-time dependency
   target_link_libraries(echem_core PUBLIC ${CMAKE_DL_LIBS})

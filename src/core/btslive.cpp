@@ -702,7 +702,56 @@ bool BtsListener::merge(const CyclerData &file, BtsTestKey *matched) {
         const QString full = btsChannelLabel(k.ch);
         const QString plain = QStringLiteral("Unit %1 · channel %2").arg(k.ch.ip & 0xff).arg(k.ch.channel);
         if (!file.channel.isEmpty() && file.channel != full && file.channel != plain) continue;
-        Test &t = kv.second;
+        if (matched) *matched = k;
+        return mergeInto(k, file);
+    }
+    return false;
+}
+
+std::optional<BtsTestKey> BtsListener::matchById(int unit, int channel, quint32 testId) const {
+    std::optional<BtsTestKey> found;
+    for (const auto &kv : tests_) {
+        const BtsTestKey &k = kv.first;
+        if (k.testId != testId || k.ch.unit != unit || k.ch.channel != channel || kv.second.heard == 0) continue;
+        if (found) return std::nullopt;   // the same test number on two cycler units: not by number alone
+        found = k;
+    }
+    return found;
+}
+
+std::optional<BtsTestKey> BtsListener::matchByContent(const CyclerData &file, int *agreeing) const {
+    if (agreeing) *agreeing = 0;
+    if (file.seq.size() != file.size() || file.isEmpty()) return std::nullopt;
+    std::optional<BtsTestKey> found;
+    int best = 0;
+    for (const auto &kv : tests_) {
+        const Test &t = kv.second;
+        if (t.heard == 0) continue;
+        int agree = 0, differ = 0;
+        // the heard records are the newest: walk the file from its end
+        for (int j = file.size() - 1; j >= 0 && agree + differ < 200; --j) {
+            const auto r = t.rows.find(quint32(file.seq[j]));
+            if (r == t.rows.end() || r->second.fromFile) continue;
+            const Row &h = r->second;
+            const bool same = std::fabs(h.v - file.v[j]) <= 2.5e-4 &&
+                              std::fabs(h.i - file.i[j]) <= 2e-3 * std::fabs(h.i) + 2e-7;
+            ++(same ? agree : differ);
+        }
+        if (agree < 3 || differ * 10 > agree + differ) continue;
+        if (found) return std::nullopt;   // two tests fit: leave it
+        found = kv.first;
+        best = agree;
+    }
+    if (agreeing) *agreeing = best;
+    return found;
+}
+
+bool BtsListener::mergeInto(const BtsTestKey &k, const CyclerData &file) {
+    if (file.seq.size() != file.size() || file.isEmpty()) return false;
+    {
+        const auto found = tests_.find(k);
+        if (found == tests_.end()) return false;
+        Test &t = found->second;
         const auto channel = channels_.find(k.ch);
         // align the file's cycle numbers and times with the network's where both hold a record
         QVector<int> dc;
@@ -748,10 +797,8 @@ bool BtsListener::merge(const CyclerData &file, BtsTestKey *matched) {
         if (file.started.isValid()) t.fileStarted = file.started;
         if (!file.voltageLimits.isEmpty()) setVoltageLimits(k, file.voltageLimits);
         ++t.version;
-        if (matched) *matched = k;
         return true;
     }
-    return false;
 }
 
 void BtsListener::setVoltageLimits(const BtsTestKey &key, const StepVoltageLimits &limits) {

@@ -1,5 +1,7 @@
 #include "cycler/livedialog.h"
 
+#include "core/btsfiles.h"
+
 #include <QComboBox>
 #include <QDialogButtonBox>
 #include <QDir>
@@ -72,6 +74,26 @@ LiveDialog::LiveDialog(QWidget *parent) : QDialog(parent) {
     auto *dirRow = new QHBoxLayout;
     dirRow->addWidget(dir_, 1);
     dirRow->addWidget(browse_);
+    // BTS's own files fill in each test's history from before listening began
+    bts_ = new QLineEdit(QSettings().value(QStringLiteral("live/btsDir")).toString(), this);
+    bts_->setToolTip(QStringLiteral("BTS's folder on this PC (BTSServer80); its files fill in each test's history. "
+                                    "Empty: found automatically."));
+    btsBrowse_ = new QPushButton(QStringLiteral("Change…"), this);
+    auto *btsRow = new QHBoxLayout;
+    btsRow->addWidget(bts_, 1);
+    btsRow->addWidget(btsBrowse_);
+    btsNote_ = new QLabel(this);
+    btsNote_->setProperty("role", "muted");
+    btsNote_->setWordWrap(true);
+    {
+        QString how;
+        const QString autoDir = locateBtsFolder(&how);
+        bts_->setPlaceholderText(autoDir.isEmpty() ? QStringLiteral("not found") : QDir::toNativeSeparators(autoDir));
+        btsNote_->setText(autoDir.isEmpty() ? QStringLiteral("BTS's files not found on this PC: the history before "
+                                                             "listening comes only from files you open.")
+                                            : how.startsWith(QLatin1String("found")) ? QStringLiteral("Found automatically.")
+                                                                                     : how);
+    }
     speed_ = new QComboBox(this);
     for (const auto &[name, v] : {std::pair{"× 60", 60.0}, {"× 600", 600.0}, {"× 3600", 3600.0}, {"As fast as possible", 0.0}})
         speed_->addItem(QString::fromUtf8(name), v);
@@ -80,9 +102,12 @@ LiveDialog::LiveDialog(QWidget *parent) : QDialog(parent) {
     f->addRow(QString(), found_);
     f->addRow(QStringLiteral("Port"), port_);
     f->addRow(QStringLiteral("Recording folder"), dirRow);
+    f->addRow(QStringLiteral("BTS folder"), btsRow);
+    f->addRow(QString(), btsNote_);
     f->addRow(QStringLiteral("Speed"), speed_);
     dirLabel_ = qobject_cast<QLabel *>(f->labelForField(dirRow));
     speedLabel_ = qobject_cast<QLabel *>(f->labelForField(speed_));
+    btsLabel_ = qobject_cast<QLabel *>(f->labelForField(btsRow));
     l->addLayout(f);
 
     auto *bb = new QDialogButtonBox(this);
@@ -93,6 +118,7 @@ LiveDialog::LiveDialog(QWidget *parent) : QDialog(parent) {
     connect(bb, &QDialogButtonBox::accepted, this, [this] {
         QSettings().setValue(QStringLiteral("live/port"), port_->value());
         QSettings().setValue(QStringLiteral("live/recordDir"), dir_->text().trimmed());
+        QSettings().setValue(QStringLiteral("live/btsDir"), bts_->text().trimmed());
         if (!simulated()) QSettings().setValue(QStringLiteral("live/iface"), iface());
         accept();
     });
@@ -100,6 +126,16 @@ LiveDialog::LiveDialog(QWidget *parent) : QDialog(parent) {
     connect(browse_, &QPushButton::clicked, this, [this] {
         const QString d = QFileDialog::getExistingDirectory(this, QStringLiteral("Recording folder"), dir_->text());
         if (!d.isEmpty()) dir_->setText(d);
+    });
+    connect(btsBrowse_, &QPushButton::clicked, this, [this] {
+        const QString start = bts_->text().isEmpty() ? bts_->placeholderText() : bts_->text();
+        const QString d = QFileDialog::getExistingDirectory(this, QStringLiteral("BTS folder"), start);
+        if (d.isEmpty()) return;
+        const QString root = btsRootOf(d);
+        bts_->setText(QDir::toNativeSeparators(root.isEmpty() ? d : root));
+        btsNote_->setText(root.isEmpty() ? QStringLiteral("No BTS data folder (NdcFile, Data, TmpFile) there: its own "
+                                                          "files are looked at.")
+                                         : QStringLiteral("Set by hand."));
     });
     connect(source_, &QComboBox::currentIndexChanged, this, &LiveDialog::sourceChanged);
     connect(port_, &QSpinBox::editingFinished, this, &LiveDialog::probe);
@@ -125,6 +161,9 @@ void LiveDialog::sourceChanged() {
     browse_->setEnabled(!sim);
     speed_->setVisible(sim);
     if (speedLabel_) speedLabel_->setVisible(sim);
+    for (QWidget *w : {static_cast<QWidget *>(bts_), static_cast<QWidget *>(btsBrowse_), static_cast<QWidget *>(btsNote_),
+                       static_cast<QWidget *>(btsLabel_)})
+        if (w) w->setVisible(!sim);
     found_->setVisible(!sim && !found_->text().isEmpty());
     adjustSize();
 }
@@ -179,6 +218,16 @@ QString LiveDialog::savedCaptureDir() {
     const QString dir = QSettings().value(QStringLiteral("live/recordDir")).toString().trimmed();
     return dir.isEmpty() ? defaultDir() : dir;
 }
+QString LiveDialog::btsFolder(QString *how) {
+    const QString set = QSettings().value(QStringLiteral("live/btsDir")).toString().trimmed();
+    if (!set.isEmpty() && !qEnvironmentVariableIsSet("LIBRECYCLER_BTSDIR")) {
+        if (how) *how = QStringLiteral("set by hand");
+        const QString root = btsRootOf(set);
+        return QDir::fromNativeSeparators(root.isEmpty() ? set : root);
+    }
+    return locateBtsFolder(how);
+}
+
 double LiveDialog::simSpeed() const { return speed_->currentData().toDouble(); }
 
 int LiveDialog::simChannels() const { return -source_->currentData().toInt(); }

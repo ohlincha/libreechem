@@ -6,7 +6,9 @@
 #include "core/pcapfile.h"
 #include "core/pcaplive.h"
 
+#include <QDir>
 #include <QFile>
+#include <QRegularExpression>
 #include <QTemporaryDir>
 #include <QtEndian>
 #include <QtTest>
@@ -652,6 +654,35 @@ private slots:
         QVERIFY(!src.contains("\"pcap_inject\""));
         QVERIFY(!src.contains("sendqueue"));
         QVERIFY(src.contains("\"pcap_open_live\""));
+    }
+
+    // LibreCycler is listen-only: none of its sources (comments aside) uses anything that sends, and Drive stays off
+    void listenOnly() {
+        const QDir root(QStringLiteral(TEST_DATA "/../../src"));
+        QStringList files;
+        for (const QFileInfo &fi : QDir(root.filePath(QStringLiteral("cycler"))).entryInfoList({QStringLiteral("*.cpp"), QStringLiteral("*.h")}, QDir::Files))
+            files << fi.absoluteFilePath();
+        for (const QFileInfo &fi : QDir(root.filePath(QStringLiteral("core"))).entryInfoList(
+                 {QStringLiteral("btslive.*"), QStringLiteral("btsfiles.*"), QStringLiteral("pcap*.*")}, QDir::Files))
+            files << fi.absoluteFilePath();
+        QVERIFY(files.size() >= 16);
+        static const char *banned[] = {"QTcpSocket", "QUdpSocket", "QAbstractSocket", "QNetworkAccessManager",
+                                       "connectToHost", "pcap_sendpacket", "pcap_inject", "WSASend", "sendto",
+                                       "::send(", "socket("};
+        for (const QString &path : files) {
+            QFile f(path);
+            QVERIFY(f.open(QIODevice::ReadOnly));
+            QString src = QString::fromUtf8(f.readAll());
+            src.remove(QRegularExpression(QStringLiteral("/\\*.*?\\*/"), QRegularExpression::DotMatchesEverythingOption));
+            src.remove(QRegularExpression(QStringLiteral("//[^\\n]*")));
+            for (const char *b : banned)
+                QVERIFY2(!src.contains(QLatin1String(b)), qPrintable(QStringLiteral("%1 uses %2").arg(QFileInfo(path).fileName(), QLatin1String(b))));
+            if (path.endsWith(QLatin1String("livedialog.cpp"))) {
+                QVERIFY(src.contains(QLatin1String("drive_->setEnabled(false)")));
+                QVERIFY(!src.contains(QLatin1String("drive_->setEnabled(true)")));
+                QVERIFY(!src.contains(QLatin1String("drive_->setChecked")));
+            }
+        }
     }
 
     // live capture on the loopback interface, with a real TCP connection carrying the simulated cycler's frames.

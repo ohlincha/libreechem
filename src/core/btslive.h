@@ -195,6 +195,13 @@ public:
     // a file of one of the tests heard (a Neware .ndax with the same test ID and channel): its records fill the gaps,
     // matched by sequence number. Returns false if the file belongs to no test heard.
     bool merge(const CyclerData &file, BtsTestKey *matched = nullptr);
+    // the same for a file whose test is known (matched by the two functions below)
+    bool mergeInto(const BtsTestKey &k, const CyclerData &file);
+    // the test heard with this sub-unit, channel and test ID (none if no test or more than one fits)
+    std::optional<BtsTestKey> matchById(int unit, int channel, quint32 testId) const;
+    // the one test whose records heard agree with the file's of the same number (voltage and current; at least three
+    // agree, at most one in ten differs); none if no test or more than one fits
+    std::optional<BtsTestKey> matchByContent(const CyclerData &file, int *agreeing = nullptr) const;
     void setVoltageLimits(const BtsTestKey &key, const StepVoltageLimits &limits);
     QStringList mergedFiles(const BtsTestKey &k) const;
     BtsStats stats() const;

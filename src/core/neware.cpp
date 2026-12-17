@@ -445,7 +445,7 @@ bool parseNdcFull(const char *b, Rec *r, QString *error) {
     return true;
 }
 
-bool readNdcFull(const QByteArray &d, int version, QVector<Rec> *out, QString *error) {
+bool readNdcFull(const QByteArray &d, int version, QVector<Rec> *out, QString *error, bool lenient = false) {
     QString why;
     if (version == 2) {
         if (d.size() < 525) return fail(error, QStringLiteral("data.ndc is cut short"));
@@ -455,7 +455,10 @@ bool readNdcFull(const QByteArray &d, int version, QVector<Rec> *out, QString *e
             const char *b = d.constData() + h;
             if (uchar(b[0]) == 0x55) {
                 Rec r;
-                if (!parseNdcFull(b, &r, error)) return false;
+                if (!parseNdcFull(b, &r, error)) {
+                    if (!lenient) return false;
+                    break;
+                }
                 *out << r;
             }
             h = d.indexOf(ident, h + 94);
@@ -467,7 +470,11 @@ bool readNdcFull(const QByteArray &d, int version, QVector<Rec> *out, QString *e
                 const char *b = page + o;
                 if (uchar(b[7]) == 0x55) {
                     Rec r;
-                    if (!parseNdcFull(b, &r, error)) return false;
+                    if (!parseNdcFull(b, &r, error)) {
+                        if (!lenient) return false;
+                        p = d.size();
+                        break;
+                    }
                     *out << r;
                 }
             }
@@ -696,10 +703,128 @@ bool ndcHeader(const QByteArray &d, Ndc *h) {
     return true;
 }
 
-bool readNdax(const QString &path, CyclerData *out, QVector<Rec> *recsOut, QString *error) {
+bool ndcNeedsParts(int version) { return version == 11 || version == 14 || version == 16 || version == 17; }
+
+// the records of a data.ndc (file type 1), with its runInfo and step parts for versions 11 to 17. lenient: a record
+// that does not parse ends the data (a file still being written) instead of failing it
+bool readNdcRecords(const QByteArray &data, const QByteArray *runInfo, const QByteArray *step, QVector<Rec> *recsOut,
+                    QStringList *assumptions, QString *error, bool lenient) {
+    Ndc dh;
+    if (!ndcHeader(data, &dh)) return fail(error, QStringLiteral("data.ndc is empty"));
+    QVector<Rec> &recs = *recsOut;
+    if (dh.version == 2 || dh.version == 5) {
+        if (!readNdcFull(data, dh.version, &recs, error, lenient)) return false;
+    } else if (dh.version == 11 || dh.version == 14 || dh.version == 16 || dh.version == 17) {
+        readNdcVI(data, dh.version, &recs);
+        if (!runInfo || !step)
+            return fail(error, QStringLiteral("ndc version %1 needs its runInfo and step parts").arg(dh.version));
+        const QByteArray &rb = *runInfo, &sb = *step;
+        Ndc rh, sh;
+        ndcHeader(rb, &rh);
+        ndcHeader(sb, &sh);
+        QVector<RunInfo> run;
+        QVector<StepRow> steps;
+        if (rh.filetype != 18 || !readRunInfo(rb, rh.version, &run))
+            return fail(error, QStringLiteral("ndc version %1 file type %2 (runInfo) is not supported")
+                                   .arg(rh.version).arg(rh.filetype));
+        if (sh.filetype != 7 || !readStepFile(sb, sh.version, &steps))
+            return fail(error, QStringLiteral("ndc version %1 file type %2 (step) is not supported")
+                                   .arg(sh.version).arg(sh.filetype));
+        // runInfo by index; versions 11, 14 and 17 keep the first of duplicate indices, 16 keeps all
+        const bool dedupe = rh.version != 16;
+        QHash<quint32, QVector<int>> byIndex;
+        for (int k = 0; k < run.size(); ++k) {
+            QVector<int> &v = byIndex[run[k].index];
+            if (!dedupe || v.isEmpty()) v << k;
+        }
+        QVector<Rec> merged;
+        merged.reserve(recs.size());
+        int lastStep = 0;   // forward fill of the step counter
+        for (const Rec &r0 : std::as_const(recs)) {
+            const auto it = byIndex.constFind(r0.index);
+            if (it == byIndex.constEnd()) {
+                Rec r = r0;
+                r.hasTime = false;
+                r.stepCount = lastStep;
+                merged << r;
+            } else {
+                for (int k : *it) {
+                    const RunInfo &ri = run[k];
+                    Rec r = r0;
+                    r.time = ri.time;
+                    r.dt = ri.dt;
+                    r.qc = ri.qc; r.qd = ri.qd; r.ec = ri.ec; r.ed = ri.ed;
+                    r.tsMs = ri.tsMs;
+                    r.stepCount = ri.stepCount;
+                    lastStep = ri.stepCount;
+                    merged << r;
+                }
+            }
+        }
+        recs.swap(merged);
+        // leading records before the first runInfo record take the first step
+        int firstStep = 0;
+        for (const Rec &r : std::as_const(recs))
+            if (r.stepCount > 0) { firstStep = r.stepCount; break; }
+        bool missingStep = false;
+        for (Rec &r : recs) {
+            if (r.stepCount == 0) r.stepCount = firstStep;
+            if (r.stepCount >= 1 && r.stepCount <= steps.size()) {
+                const StepRow &s = steps[r.stepCount - 1];
+                r.stepIndex = s.stepIndex;
+                r.status = s.status;
+            } else {
+                missingStep = true;
+            }
+            r.stepRaw = quint32(r.stepCount);
+        }
+        if (missingStep) assumptions->append( QStringLiteral("Some records have no step information."));
+
+        // records without runInfo (sparse recording): interpolate time, capacity and energy as NewareNDA does
+        bool anyMissing = false;
+        for (const Rec &r : std::as_const(recs))
+            if (!r.hasTime) { anyMissing = true; break; }
+        if (anyMissing) {
+            // records between the stored step points: time, capacity and energy filled in from the interval and current
+            double lastT = kNaN, lastQc = kNaN, lastQd = kNaN, lastEc = kNaN, lastEd = kNaN, dt = kNaN;
+            qint64 lastTs = std::numeric_limits<qint64>::min();
+            double tInc = 0, qInc = 0, eInc = 0;
+            for (Rec &r : recs) {
+                if (!std::isnan(r.dt)) dt = r.dt;
+                if (r.hasTime) {
+                    lastT = r.time; lastQc = r.qc; lastQd = r.qd; lastEc = r.ec; lastEd = r.ed; lastTs = r.tsMs;
+                    tInc = qInc = eInc = 0;
+                    r.qc = std::fabs(r.qc); r.qd = std::fabs(r.qd); r.ec = std::fabs(r.ec); r.ed = std::fabs(r.ed);
+                } else {
+                    const double cap = dt * r.iMa / 3600;
+                    tInc += dt;
+                    qInc += cap;
+                    eInc += cap * r.v;
+                    r.time = lastT + tInc;
+                    if (lastTs != std::numeric_limits<qint64>::min()) r.tsMs = lastTs + qint64(std::llround(tInc * 1000));
+                    r.qc = std::fabs(lastQc) + std::fabs(std::max(qInc, 0.0));
+                    r.qd = std::fabs(lastQd) + std::fabs(std::min(qInc, 0.0));
+                    r.ec = std::fabs(lastEc) + std::fabs(std::max(eInc, 0.0));
+                    r.ed = std::fabs(lastEd) + std::fabs(std::min(eInc, 0.0));
+                    if (std::isnan(r.time)) {   // before any stored point
+                        r.time = 0; r.qc = r.qd = r.ec = r.ed = 0;
+                    }
+                }
+            }
+        }
+    } else {
+        return fail(error, QStringLiteral("ndc version %1 is not supported (versions 2, 5, 11, 14, 16 and 17 are)")
+                               .arg(dh.version));
+    }
+    return true;
+}
+
+bool readNdax(const QString &path, CyclerData *out, QVector<Rec> *recsOut, QString *error,
+              const QByteArray *bytes = nullptr) {
     ZipReader zip;
     QString why;
-    if (!zip.open(path, &why)) return fail(error, QStringLiteral("cannot read the .ndax archive: %1").arg(why));
+    if (!(bytes ? zip.setData(*bytes, &why) : zip.open(path, &why)))
+        return fail(error, QStringLiteral("cannot read the .ndax archive: %1").arg(why));
     auto get = [&](const QString &name, QByteArray *b) -> bool {
         if (!zip.read(name, b, &why)) return fail(error, why);
         return true;
@@ -771,112 +896,17 @@ bool readNdax(const QString &path, CyclerData *out, QVector<Rec> *recsOut, QStri
     if (dh.filetype != 1)
         return fail(error, QStringLiteral("data.ndc file type %1 is not supported").arg(dh.filetype));
 
-    QVector<Rec> &recs = *recsOut;
-    if (dh.version == 2 || dh.version == 5) {
-        if (!readNdcFull(data, dh.version, &recs, error)) return false;
-    } else if (dh.version == 11 || dh.version == 14 || dh.version == 16 || dh.version == 17) {
-        readNdcVI(data, dh.version, &recs);
+    const bool needsParts = ndcNeedsParts(dh.version);
+    QByteArray rb, sb;
+    if (needsParts) {
         if (!zip.contains(QStringLiteral("data_runInfo.ndc")) || !zip.contains(QStringLiteral("data_step.ndc")))
             return fail(error, QStringLiteral("ndc version %1 needs data_runInfo.ndc and data_step.ndc").arg(dh.version));
-        QByteArray rb, sb;
         if (!get(QStringLiteral("data_runInfo.ndc"), &rb) || !get(QStringLiteral("data_step.ndc"), &sb)) return false;
-        Ndc rh, sh;
-        ndcHeader(rb, &rh);
-        ndcHeader(sb, &sh);
-        QVector<RunInfo> run;
-        QVector<StepRow> steps;
-        if (rh.filetype != 18 || !readRunInfo(rb, rh.version, &run))
-            return fail(error, QStringLiteral("ndc version %1 file type %2 (runInfo) is not supported")
-                                   .arg(rh.version).arg(rh.filetype));
-        if (sh.filetype != 7 || !readStepFile(sb, sh.version, &steps))
-            return fail(error, QStringLiteral("ndc version %1 file type %2 (step) is not supported")
-                                   .arg(sh.version).arg(sh.filetype));
-        // runInfo by index; versions 11, 14 and 17 keep the first of duplicate indices, 16 keeps all
-        const bool dedupe = rh.version != 16;
-        QHash<quint32, QVector<int>> byIndex;
-        for (int k = 0; k < run.size(); ++k) {
-            QVector<int> &v = byIndex[run[k].index];
-            if (!dedupe || v.isEmpty()) v << k;
-        }
-        QVector<Rec> merged;
-        merged.reserve(recs.size());
-        int lastStep = 0;   // forward fill of the step counter
-        for (const Rec &r0 : std::as_const(recs)) {
-            const auto it = byIndex.constFind(r0.index);
-            if (it == byIndex.constEnd()) {
-                Rec r = r0;
-                r.hasTime = false;
-                r.stepCount = lastStep;
-                merged << r;
-            } else {
-                for (int k : *it) {
-                    const RunInfo &ri = run[k];
-                    Rec r = r0;
-                    r.time = ri.time;
-                    r.dt = ri.dt;
-                    r.qc = ri.qc; r.qd = ri.qd; r.ec = ri.ec; r.ed = ri.ed;
-                    r.tsMs = ri.tsMs;
-                    r.stepCount = ri.stepCount;
-                    lastStep = ri.stepCount;
-                    merged << r;
-                }
-            }
-        }
-        recs.swap(merged);
-        // leading records before the first runInfo record take the first step
-        int firstStep = 0;
-        for (const Rec &r : std::as_const(recs))
-            if (r.stepCount > 0) { firstStep = r.stepCount; break; }
-        bool missingStep = false;
-        for (Rec &r : recs) {
-            if (r.stepCount == 0) r.stepCount = firstStep;
-            if (r.stepCount >= 1 && r.stepCount <= steps.size()) {
-                const StepRow &s = steps[r.stepCount - 1];
-                r.stepIndex = s.stepIndex;
-                r.status = s.status;
-            } else {
-                missingStep = true;
-            }
-            r.stepRaw = quint32(r.stepCount);
-        }
-        if (missingStep) out->assumptions << QStringLiteral("Some records have no step information.");
-
-        // records without runInfo (sparse recording): interpolate time, capacity and energy as NewareNDA does
-        bool anyMissing = false;
-        for (const Rec &r : std::as_const(recs))
-            if (!r.hasTime) { anyMissing = true; break; }
-        if (anyMissing) {
-            // records between the stored step points: time, capacity and energy filled in from the interval and current
-            double lastT = kNaN, lastQc = kNaN, lastQd = kNaN, lastEc = kNaN, lastEd = kNaN, dt = kNaN;
-            qint64 lastTs = std::numeric_limits<qint64>::min();
-            double tInc = 0, qInc = 0, eInc = 0;
-            for (Rec &r : recs) {
-                if (!std::isnan(r.dt)) dt = r.dt;
-                if (r.hasTime) {
-                    lastT = r.time; lastQc = r.qc; lastQd = r.qd; lastEc = r.ec; lastEd = r.ed; lastTs = r.tsMs;
-                    tInc = qInc = eInc = 0;
-                    r.qc = std::fabs(r.qc); r.qd = std::fabs(r.qd); r.ec = std::fabs(r.ec); r.ed = std::fabs(r.ed);
-                } else {
-                    const double cap = dt * r.iMa / 3600;
-                    tInc += dt;
-                    qInc += cap;
-                    eInc += cap * r.v;
-                    r.time = lastT + tInc;
-                    if (lastTs != std::numeric_limits<qint64>::min()) r.tsMs = lastTs + qint64(std::llround(tInc * 1000));
-                    r.qc = std::fabs(lastQc) + std::fabs(std::max(qInc, 0.0));
-                    r.qd = std::fabs(lastQd) + std::fabs(std::min(qInc, 0.0));
-                    r.ec = std::fabs(lastEc) + std::fabs(std::max(eInc, 0.0));
-                    r.ed = std::fabs(lastEd) + std::fabs(std::min(eInc, 0.0));
-                    if (std::isnan(r.time)) {   // before any stored point
-                        r.time = 0; r.qc = r.qd = r.ec = r.ed = 0;
-                    }
-                }
-            }
-        }
-    } else {
-        return fail(error, QStringLiteral("ndc version %1 is not supported (versions 2, 5, 11, 14, 16 and 17 are)")
-                               .arg(dh.version));
     }
+    if (!readNdcRecords(data, needsParts ? &rb : nullptr, needsParts ? &sb : nullptr, recsOut, &out->assumptions,
+                        error, false))
+        return false;
+    QVector<Rec> &recs = *recsOut;
 
     // auxiliary channels: data_AUX_a_b_c.ndc or data_N.ndc, sorted by their numbers, matched in order to TestInfo
     struct AuxFile {
@@ -1000,6 +1030,50 @@ int newareCode(CycStep kind) {
 double newareRangeMa(qint32 range) {
     const auto m = rangeMultiplier(range);
     return m ? *m : kNaN;
+}
+
+bool ndcFileInfo(const QByteArray &d, int *fileType, int *version) {
+    Ndc h;
+    if (d.size() < 4 || !ndcHeader(d, &h)) return false;
+    if (fileType) *fileType = h.filetype;
+    if (version) *version = h.version;
+    return true;
+}
+
+bool newareNdcNeedsParts(int version) { return ndcNeedsParts(version); }
+
+bool readNdcData(const QByteArray &data, const QByteArray *runInfo, const QByteArray *step, CyclerData *out,
+                 QString *error, NdcIdentity *id) {
+    *out = CyclerData();
+    Ndc h;
+    if (!ndcHeader(data, &h)) return fail(error, QStringLiteral("the file is empty"));
+    if (h.filetype != 1) return fail(error, QStringLiteral("ndc file type %1 holds no records").arg(h.filetype));
+    if (h.version != 2 && h.version != 5 && !ndcNeedsParts(h.version))
+        return fail(error, QStringLiteral("ndc version %1 is not supported (versions 2, 5, 11, 14, 16 and 17 are)")
+                               .arg(h.version));
+    QVector<Rec> recs;
+    if (!readNdcRecords(data, runInfo, step, &recs, &out->assumptions, error, true)) return false;
+    if (recs.isEmpty()) return fail(error, QStringLiteral("the file holds no records yet"));
+    if (id) {
+        *id = NdcIdentity();
+        if (h.version == 2 && data.size() >= 525 && uchar(data[517]) == 0x55) {
+            id->unit = uchar(data[518]);
+            id->channel = le<quint16>(data.constData() + 519);
+            id->testId = le<quint32>(data.constData() + 521);
+        }
+    }
+    fill(recs, true, out);
+    return true;
+}
+
+bool readNdaxData(const QString &path, const QByteArray &bytes, CyclerData *out, QString *error) {
+    *out = CyclerData();
+    out->path = path;
+    QVector<Rec> recs;
+    if (!readNdax(path, out, &recs, error, &bytes)) return false;
+    if (recs.isEmpty()) return fail(error, QStringLiteral("the file holds no records"));
+    fill(recs, true, out);
+    return true;
 }
 
 bool readNeware(const QString &path, CyclerData *out, QString *error) {

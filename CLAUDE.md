@@ -19,6 +19,12 @@ battery cycler possibly later). C++17/Qt6 (like LibreDrop); installers by GitHub
   holds a file or live test, and the cycle range drives the plots. Other hooks: `LIBRECYCLER_LISTEN=iface`, `LIBRECYCLER_SHOT_DIALOG`. Tests: `test_btslive` (synthetic);
   `BTS_CAPTURE=a.pcapng,b.pcapng` (private captures, beryllium `~/work/instruments/bts/`); live path:
   `BTS_LIVE_LO=1 unshare -rn sh -c 'ip link set lo up; ./test_btslive liveLoopback'`. Captures are private: never commit.
+  BTS's own files (`core/btsfiles.*`, on the BTS PC): BTS folder from registry/service/default paths (or the dialog's
+  setting), polled every 30 s, read with full sharing and closed at once (never written or locked), .ndc/.ndax/.raw
+  matched to tests heard by identity or by records that agree, merged by record number; `test_btsfiles`
+  (`BTS_NDAX=a.ndax,... ` runs real files laid out as BTSServer keeps them); hooks `LIBRECYCLER_BTSDIR=folder`
+  (also for replays), `LIBRECYCLER_BTSPOLL=seconds`.
+  LibreCycler is listen-only: no sending code exists; a test enforces it (`test_btslive listenOnly`).
 - The repo also holds two programs: **DTA Converter** (released; 0.1.0 was the same converter in Python/Tk under the name
   LibreEchem) and **LibreEchem** (`src/app`; analysis first: impedance fit, conductivity/cell constant, MacMullin,
   Bruce–Vincent, stability window, CV, chronoamperometry, galvanostatic cycling, charge–discharge, instrument check;
