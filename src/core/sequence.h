@@ -7,12 +7,19 @@
 
 namespace echem {
 
-// LibreEchem's method pages, in the window's order (Sequence::page)
+// LibreEchem's method pages, in the window's order (Sequence::page), in groups: impedance and transport, voltammetry
+// and steps, batteries, corrosion and kinetics, calibration
 enum PageId {
-    PageImpedance = 0, PageConductivity, PageMacMullin, PageTransference, PageWindow, PageCv, PageChrono, PageGalvanostatic,
-    PageChargeDischarge, PageCorrosion, PageRde, PageMottSchottky, PageChargeTransfer, PageCellConstant, PageInstrument,
-    PageCount
+    PageImpedance = 0, PageDrt, PageConductivity, PageArrhenius, PageMacMullin, PageTransference, PageWindow,
+    PageCv, PageCdl, PageElectronTransfer, PagePulse, PageChrono, PageChronocoulometry,
+    PageGalvanostatic, PageChargeDischarge, PageGitt,
+    PageCorrosion, PageRde, PageMottSchottky, PageChargeTransfer,
+    PageCellConstant, PageInstrument, PageCount
 };
+// the help topic of each page (the page's helpTopic(); makePages orders the pages by it) and its group's name
+QString pageTopic(int page);
+QString pageGroup(int page);
+int pageOfTopic(const QString &topic);   // -1: none
 
 struct SequenceStep {
     Step step;
@@ -42,6 +49,8 @@ Sequence kineticsSequence(const QString &key);
 QStringList kineticsKeys();
 // the checks before Start for those sequences (by topic): lines that pass and warnings
 void kineticsChecks(const Sequence &s, QStringList *ok, QStringList *warn);
+// the analyses added in 0.7 (PageDrt ... PageArrhenius); false for other pages
+bool extraSequence(int page, Sequence *out);
 // one line describing a step's settings, e.g. "1 MHz → 0.1 Hz · 10 points/decade · 10 mV rms · at OCP"
 QString stepSummary(const SequenceStep &s);
 // a short label of the technique: OCP, EIS, CA, CP, CV, LSV

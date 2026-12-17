@@ -7,7 +7,9 @@
 //   growing, concentration polarisation relaxing with the separator's diffusion time
 // - redox cell: a 3 mm disc in 1 mM of a reversible one-electron couple (ferrocene-like, E° 0.40 V, D 2.4e-5 cm²/s),
 //   diffusion solved numerically, plus double-layer charging and 50 ohm uncompensated resistance (cyclic voltammetry); a
-//   potential step past E° gives the Cottrell current (chronoamperometry)
+//   potential step past E° gives the Cottrell current (chronoamperometry);
+//   pulse voltammetry at the step's concentration (reversible: superposed potential steps), chronocoulometry with 2e-11
+//   mol/cm² of adsorbed reactant
 // - capacitor: 0.5 F with 2 ohm series resistance and 50 kohm leakage (charge-discharge, self-discharge)
 // - resistor: 1 kohm with 20 pF across the leads (instrument check)
 // - corroding steel: Butler-Volmer anodic and cathodic reactions (icorr 5 µA/cm², βa 70, βc 120 mV/decade) behind 2 ohm,
@@ -18,18 +20,23 @@
 //   (Levich, Koutecký-Levich)
 // - semiconductor: an n-type oxide electrode, space-charge capacitance by the Mott-Schottky law with slight frequency
 //   dispersion (Mott-Schottky)
+// - intercalation cell: a 10.5 µm dense insertion film (5 mg, M 97.87 g/mol, V_M 20.6 cm³/mol, 1 cm²) whose chemical
+//   diffusion coefficient varies with the stoichiometry x (GITT, PITT), solved numerically
+// Impedance spectra with a stated temperature see the blocking cell holding a polymer electrolyte film (2 kΩ at 25 °C,
+// VTF with B 1000 K, T0 200 K).
 #pragma once
 
 #include "core/acquire.h"
 
 #include <random>
+#include <vector>
 
 namespace echem {
 
 class SimInstrument : public Instrument {
 public:
     enum Cell { TestCell, BlockingCell, SodiumCell, RedoxCell, CapacitorCell, ResistorCell, CorrodingCell, PassiveCell, RdeCell,
-                SemiconductorCell };
+                SemiconductorCell, IntercalationCell };
     explicit SimInstrument(Cell cell, double speed = 100);   // speed: simulated seconds per real second
     QString name() const override;
     bool simulated() const override { return true; }
@@ -54,6 +61,10 @@ private:
     double kineticCurrent(double e, double rpm, double dt);   // A at electrode potential e (after iR), pits grown over dt
     double m_area = 1;                       // kinetic cells: the run's electrode area, cm² (as written to the file)
     double m_pitArea = 0;                    // passive alloy: active pit area, cm²
+    bool runPulse(const Step &s, const std::function<void(const Point &)> &onPoint, const std::atomic_bool &stop, QString *error);
+    bool runCoulometry(const Step &s, const std::function<void(const Point &)> &onPoint, const std::atomic_bool &stop);
+    bool runInsertion(const Step &s, const std::function<void(const Point &)> &onPoint, const std::atomic_bool &stop);
+    double insertionStep(double dt, double current, double surfaceV);   // advances m_x; returns the current or the potential
     Cell m_cell;
     double m_speed;
     double m_age = 0;                        // s
@@ -63,6 +74,9 @@ private:
     double m_current = 0;                    // A flowing while the clock runs (conditioning)
     double m_vc = 0;                         // V across the capacitor (capacitor cell)
     std::mt19937 m_rng{12345};
+    double m_lastV = kNaN;                   // V: the last potential held (the start of a chronocoulometry step)
+    double m_tempC = kNaN;                   // °C stated by the spectrum's step (NaN: none; the blocking cell)
+    std::vector<double> m_x;                 // intercalation cell: stoichiometry across the film (surface first)
 };
 
 }  // namespace echem

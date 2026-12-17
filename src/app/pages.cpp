@@ -2,6 +2,7 @@
 #include "app/pages.h"
 #include "app/transientpages.h"
 #include "app/corrosionpages.h"
+#include "app/extrapages.h"
 #include "core/cv.h"
 #include "core/sequence.h"
 
@@ -1802,6 +1803,14 @@ QVector<Page *> makePages(QWidget *parent) {
             new WindowPage(parent),       new CvPage(parent)};
     pages << makeTransientPages(parent);   // chronoamperometry, galvanostatic cycling, charge-discharge
     pages << makeCorrosionPages(parent);   // corrosion, rotating disc, Mott-Schottky, charge transfer
+    pages << makeExtraPages(parent);       // DRT, Cdl, electron transfer, chronocoulometry, pulse, GITT, Arrhenius
     pages << QVector<Page *>{new CellConstantPage(parent), new InstrumentPage(parent)};
-    return pages;
+    // in the window's order (PageId): by help topic
+    QVector<Page *> ordered(PageCount, nullptr);
+    for (Page *p : pages) {
+        const int k = pageOfTopic(p->helpTopic());
+        Q_ASSERT(k >= 0 && !ordered[k]);
+        ordered[k] = p;
+    }
+    return ordered;
 }

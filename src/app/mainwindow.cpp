@@ -126,9 +126,8 @@ MainWindow::MainWindow() {
         it->setFlags(Qt::NoItemFlags);
         rowToPage_ << -1;
     };
-    header(QStringLiteral("Analysis"));
     for (int i = 0; i < pages_.size(); ++i) {
-        if (!pages_[i]->analysis() && (i == 0 || pages_[i - 1]->analysis())) header(QStringLiteral("Calibration"));
+        if (i == 0 || pageGroup(i) != pageGroup(i - 1)) header(pageGroup(i));
         QString t = pages_[i]->title();
         t.remove(QStringLiteral("Calibration: "));
         new QListWidgetItem(t.left(1).toUpper() + t.mid(1), list_);
@@ -504,7 +503,14 @@ bool MainWindow::openRun(const QStringList &files) {
     QFile f(dir.filePath(QStringLiteral("cell.json")));
     if (!f.open(QIODevice::ReadOnly)) return false;
     const QJsonObject o = QJsonDocument::fromJson(f.readAll()).object();
-    const int pg = o.value(QStringLiteral("page")).toInt(-1);
+    // the page by its topic; runs of 0.6.x carry only the page number of that version's order
+    int pg = pageOfTopic(o.value(QStringLiteral("topic")).toString());
+    if (pg < 0) {
+        static const char *old[] = {"impedance", "conductivity", "macmullin", "transference", "window", "cv",
+                                    "chronoamperometry", "galvanostatic", "chargedischarge", "cellconstant", "instrument"};
+        const int k = o.value(QStringLiteral("page")).toInt(-1);
+        if (k >= 0 && k < 11) pg = pageOfTopic(QString::fromLatin1(old[k]));
+    }
     QStringList analysed;
     for (const QJsonValue &v : o.value(QStringLiteral("analysed")).toArray()) analysed << v.toString();
     if (pg < 0 || pg >= pages_.size() || analysed.isEmpty()) return false;

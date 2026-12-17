@@ -17,7 +17,8 @@ Analysis and measurement in one window: **Set up** a method, **Measure** (the Ga
 simulator for practice), **Results** with numbered steps, plots and findings. Every result passes its checks before
 it can be copied or reported, and the findings say what to do when it doesn't.
 
-- Impedance fit (equivalent circuits, Kramers–Kronig check), conductivity, MacMullin number (stacks of 1, 2, 3
+- Impedance fit (equivalent circuits with R, C, L, CPE, Warburg (semi-infinite, short, open), Gerischer, transmission
+  line of porous electrodes (with and without reaction), Havriliak–Negami; presets for common cells; Kramers–Kronig check), conductivity, MacMullin number (stacks of 1, 2, 3
   layers), transference number (Bruce–Vincent, with conditioning and spectra during the polarisation), stability
   window (threshold and tangent onset), cyclic voltammetry (peaks, b-value, capacitive share, Randles–Ševčík D),
   chronoamperometry (charge, steady state, decay time, Cottrell D), galvanostatic cycling of symmetric Na/Li cells

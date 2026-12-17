@@ -32,6 +32,28 @@ constexpr double kR0 = 100, kR1 = 1000, kC1 = 1e-6;
 constexpr double kCap = 0.5, kEsr = 2.0, kLeak = 5e4;
 // resistor
 constexpr double kRes = 1000, kStray = 20e-12;
+// redox cell: adsorbed reactant (chronocoulometry)
+constexpr double kGammaAds = 2e-11;   // mol/cm²
+// intercalation cell: a dense film, 5 mg of a host of M 97.87 g/mol and V_M 20.6 cm³/mol on 1 cm²
+constexpr double kInsMassG = 5e-3, kInsMolar = 97.87, kInsVm = 20.6, kInsArea = 1.0;
+constexpr double kInsL = kInsMassG * kInsVm / (kInsMolar * kInsArea);   // cm (about 10.5 µm)
+constexpr double kInsR = 20;          // ohm, electrolyte and contacts
+constexpr double kInsX0 = 0.9;        // stoichiometry at assembly
+constexpr int kInsNodes = 200;
+double insOcv(double x) {             // V: falls as the host fills (x up)
+    x = std::clamp(x, 1e-6, 1 - 1e-6);
+    return 3.9 - 0.0257 * std::log(x / (1 - x)) - 0.25 * (x - 0.5);
+}
+double insD(double x) { return 1e-9 * std::pow(10.0, -1.2 * (x - 0.6)); }   // cm²/s
+// the concentration a step states, mol/cm³ (NaN: none)
+double molPerCm3(double conc, const QString &unit) {
+    if (!std::isfinite(conc)) return kNaN;
+    const QString u = unit.trimmed();
+    if (u == QLatin1String("M") || u == QLatin1String("mol/L")) return conc * 1e-3;
+    if (u == QLatin1String("mM")) return conc * 1e-6;
+    if (u == QLatin1String("nM")) return conc * 1e-12;
+    return conc * 1e-9;   // µM
+}
 }  // namespace
 
 SimInstrument::SimInstrument(Cell cell, double speed) : m_cell(cell), m_speed(speed) {}
@@ -48,6 +70,7 @@ QString SimInstrument::name() const {
     case PassiveCell: return QStringLiteral("Simulator: stainless steel in chloride (1 cm²)");
     case RdeCell: return QStringLiteral("Simulator: rotating disc (1 mM, 5 mm disc)");
     case SemiconductorCell: return QStringLiteral("Simulator: n-type oxide electrode (1 cm²)");
+    case IntercalationCell: return QStringLiteral("Simulator: insertion electrode (10 µm film)");
     }
     return {};
 }
@@ -72,6 +95,7 @@ double SimInstrument::ocpNow() const {
     case PassiveCell: return -0.15 + 0.05 * (1 - std::exp(-m_age / 1200));   // the passive film thickening
     case RdeCell: return 0.05;
     case SemiconductorCell: return -0.2;
+    case IntercalationCell: return insOcv(m_x.empty() ? kInsX0 : m_x.front());
     }
     return 0;
 }
@@ -82,9 +106,25 @@ cd SimInstrument::impedance(double f) const {
     switch (m_cell) {
     case TestCell:
     case RedoxCell: return kR0 + 1.0 / (1.0 / kR1 + jw * kC1);
-    case BlockingCell: return jw * kLeads + kRbBlock + 1.0 / (kQb * std::pow(jw, kNb));
     case CapacitorCell: return kEsr + 1.0 / (jw * kCap + 1.0 / kLeak);
     case ResistorCell: return 1.0 / (1.0 / kRes + jw * kStray);
+    case BlockingCell: {
+        if (std::isnan(m_tempC)) return jw * kLeads + kRbBlock + 1.0 / (kQb * std::pow(jw, kNb));
+        // with a stated temperature: a polymer electrolyte film, 2 kΩ at 25 °C, following VTF (σ ∝ T^-½ exp(−B/(T − T0)))
+        const double T = m_tempC + 273.15, T25 = 298.15, B = 1000, T0 = 200;
+        const double ratio = std::sqrt(T25 / T) * std::exp(-B / (T - T0) + B / (T25 - T0));   // σ(T)/σ(25 °C)
+        return jw * kLeads + 2000 / ratio + 1.0 / (2e-6 * std::pow(jw, kNb));
+    }
+    case IntercalationCell: {
+        // electrolyte, charge transfer ‖ double layer, then finite diffusion into the film (reflective end)
+        const double x = m_x.empty() ? kInsX0 : m_x.front();
+        const double rct = 30, cdl = 2e-5, dEdx = 0.0257 / (x * (1 - x)) + 0.25;
+        const double rd = dEdx * kInsL * kInsVm / (kF * insD(x) * kInsArea);   // ohm
+        const double td = kInsL * kInsL / insD(x);
+        const cd sq = std::sqrt(jw * td);
+        const cd zd = rd * (std::cosh(sq) / std::sinh(sq)) / sq;
+        return kInsR + 1.0 / (1.0 / (rct + zd) + jw * cdl);
+    }
     case SodiumCell: {
         const cd zq = 1.0 / (kQi * std::pow(jw, kNi));
         return kRb + 1.0 / (1.0 / interfaceR() + 1.0 / zq) + kSigmaW * cd(1, -1) / std::sqrt(w);
@@ -122,7 +162,7 @@ void SimInstrument::wait(double simSeconds, const std::atomic_bool &stop) {
 bool SimInstrument::run(const Step &s, double ocp, const std::function<void(const Point &)> &onPoint, const std::atomic_bool &stop,
                         QString *error) {
     if (error) error->clear();
-    if (m_cell >= CorrodingCell) return runKinetics(s, ocp, onPoint, stop, error);
+    if (m_cell >= CorrodingCell && m_cell <= SemiconductorCell) return runKinetics(s, ocp, onPoint, stop, error);
     auto abs = [&](double v) { return s.vsOcp ? v + ocp : v; };
     switch (s.kind) {
     case Technique::Ocp: {
@@ -150,6 +190,7 @@ bool SimInstrument::run(const Step &s, double ocp, const std::function<void(cons
         return !stop;
     }
     case Technique::Eis: {
+        m_tempC = s.tempC;
         const int n = std::max(2, int(std::round(std::abs(std::log10(s.fStart / s.fEnd)) * s.perDecade)) + 1);
         double t = 0;
         for (int k = 0; k < n && !stop; ++k) {
@@ -170,6 +211,9 @@ bool SimInstrument::run(const Step &s, double ocp, const std::function<void(cons
         return !stop;
     }
     case Technique::Hold: {
+        if (m_cell == IntercalationCell) return runInsertion(s, onPoint, stop);
+        if (s.coulometry && m_cell == RedoxCell) return runCoulometry(s, onPoint, stop);
+        m_lastV = abs(s.value);
         // against the open circuit measured at the start of the sequence (the cell's emf is taken as constant within it)
         const double dv = s.vsOcp ? s.value : s.value - ocpNow();
         double t = s.t0;
@@ -199,6 +243,7 @@ bool SimInstrument::run(const Step &s, double ocp, const std::function<void(cons
                 m_vc = v - (v - m_vc) * std::exp(-s.interval / (kEsr * kCap));
                 break;
             }
+            case IntercalationCell: break;
             case SodiumCell: {
                 // steady: the electrolyte's resistance raised by concentration polarisation, Rb/t+; relaxing from
                 // dV/(Rb+Ri) with the separator's diffusion time; the interface keeps growing
@@ -221,6 +266,7 @@ bool SimInstrument::run(const Step &s, double ocp, const std::function<void(cons
         return !stop;
     }
     case Technique::Current: {
+        if (m_cell == IntercalationCell) return runInsertion(s, onPoint, stop);
         double t = 0;
         const double total = s.reverseS > 0 ? 2 * s.reverseS * s.cycles : s.duration;
         // reversing: the last point closes the last half (no point at the very end that starts a half of its own)
@@ -257,6 +303,7 @@ bool SimInstrument::run(const Step &s, double ocp, const std::function<void(cons
         return !stop;
     }
     case Technique::Sweep: {
+        if (s.pulse != Step::NoPulse) return runPulse(s, onPoint, stop, error);
         const QVector<double> rates = sweepRates(s);
         for (double r : rates)
             if (!(r > 0)) {
@@ -340,6 +387,7 @@ bool SimInstrument::run(const Step &s, double ocp, const std::function<void(cons
                     case SodiumCell: i = (e - ocpNow()) / (kRb + interfaceR()) + 5e-6 * rate * dir; break;
                     case CapacitorCell: i = kCap * rate * dir + e / kLeak; m_vc = e; break;
                     case ResistorCell: i = e / kRes; break;
+                    case IntercalationCell: i = 2e-5 * rate * dir + (e - ocpNow()) / 2000; break;
                     case RedoxCell: {
                         // the electrode sees e less the iR drop of this current: the diffusion step is linear in the
                         // surface concentration, so solve for surface held empty and full, then find the surface
@@ -589,6 +637,212 @@ bool SimInstrument::runKinetics(const Step &s, double ocp, const std::function<v
     }
     }
     return false;
+}
+
+// ---- pulse voltammetry on the redox cell: reversible, so the surface holds the Nernst ratio of each potential and the
+// current is the sum of the Cottrell responses to every change of it (equal diffusion coefficients)
+bool SimInstrument::runPulse(const Step &s, const std::function<void(const Point &)> &onPoint, const std::atomic_bool &stop,
+                             QString *error) {
+    if (!(s.vStep > 0) || !(s.pulseS > 0) || (s.pulse == Step::Dpv && !(s.periodS > s.pulseS))) {
+        if (error) *error = QStringLiteral("The step, pulse width and period must be positive (period longer than the pulse).");
+        return false;
+    }
+    const double area = s.areaCm2 > 0 ? s.areaCm2 : 1;
+    const double c = m_cell == RedoxCell ? (std::isfinite(s.conc) ? molPerCm3(s.conc, s.concUnit) : kConc) : 0;
+    const double k = kF * area * c * std::sqrt(kDiff / kPi2);
+    auto theta = [](double e) { return 1 / (1 + std::exp(-kF * (e - kE0) / kRT)); };   // fraction oxidised at the surface
+    struct Change {
+        double t, d;
+    };
+    std::vector<Change> ch;
+    double last = theta(kOcpRedox);
+    auto setE = [&](double t, double e) {
+        const double th = theta(e);
+        if (th != last) ch.push_back({t, th - last});
+        last = th;
+    };
+    auto current = [&](double t) {
+        double i = 0;
+        for (const Change &x : ch)
+            if (t > x.t) i += x.d / std::sqrt(t - x.t);
+        return k * i;
+    };
+    // a background that rises toward the anodic end (the electrolyte), the same with and without analyte
+    auto background = [&](double e) { return area * (2e-7 + 1.5e-7 * std::exp((e - 0.4) / 0.2)); };
+    const double dir = s.v1 >= s.vInit ? 1 : -1;
+    const int n = std::max(1, int(std::round(std::abs(s.v1 - s.vInit) / s.vStep)));
+    const double amp = s.pulseMv * 1e-3 * dir;
+    const double period = s.pulse == Step::Dpv ? s.periodS : 2 * s.pulseS;
+    double t = 0;
+    for (int j = 0; j <= n && !stop; ++j) {
+        const double eb = s.vInit + dir * s.vStep * j;
+        Point p;
+        if (s.pulse == Step::Dpv) {
+            setE(t, eb);
+            const double tr = t + period - s.pulseS;   // the base current is sampled just before the pulse
+            const double ir = current(tr - 1e-6) + background(eb);
+            setE(tr, eb + amp);
+            const double tf = t + period;
+            const double iF = current(tf - 1e-6) + background(eb + amp);
+            p.vf = eb + amp, p.vr = eb;
+            p.iF = iF + noise(1e-9), p.iR = ir + noise(1e-9);
+        } else {
+            setE(t, eb + amp);
+            const double iF = current(t + s.pulseS - 1e-6) + background(eb + amp);
+            setE(t + s.pulseS, eb - amp);
+            const double ir = current(t + period - 1e-6) + background(eb - amp);
+            p.vf = eb + amp, p.vr = eb - amp;
+            p.iF = iF + noise(1e-9), p.iR = ir + noise(1e-9);
+        }
+        t += period;
+        p.t = t;
+        p.v = eb;
+        p.i = p.iF - p.iR;
+        p.range = rangeFor(std::max(std::abs(p.iF), std::abs(p.iR)));
+        onPoint(p);
+        wait(period, stop);
+    }
+    return !stop;
+}
+
+// ---- chronocoulometry on the redox cell: a step from the last potential held to the step's, then (double step) to
+// step2V; Cottrell charge of the dissolved couple, the double layer through the cell resistance, and adsorbed reactant
+// oxidised with the forward step (its product leaves the surface)
+bool SimInstrument::runCoulometry(const Step &s, const std::function<void(const Point &)> &onPoint, const std::atomic_bool &stop) {
+    const double area = s.areaCm2 > 0 ? s.areaCm2 : 1;
+    const double c = std::isfinite(s.conc) ? molPerCm3(s.conc, s.concUnit) : kConc;
+    const double k = 2 * kF * area * c * std::sqrt(kDiff / kPi2);
+    auto theta = [](double e) { return 1 / (1 + std::exp(-kF * (e - kE0) / kRT)); };
+    const double e0 = std::isfinite(m_lastV) ? m_lastV : kOcpRedox;
+    const double e1 = s.vsOcp ? s.value + kOcpRedox : s.value, e2 = s.vsOcp ? s.step2V + kOcpRedox : s.step2V;
+    const double th0 = theta(e0), th1 = theta(e1), th2 = theta(e2);
+    const double tau = s.duration, total = s.step2S > 0 ? tau + s.step2S : tau;
+    const double rc = kRu * kCdl * area;
+    const double qdl1 = kCdl * area * (e1 - e0), qdl2 = kCdl * area * (e2 - e1);
+    const double qads = kF * area * kGammaAds * (th1 - th0);
+    auto charge = [&](double t) {
+        double q = k * (th1 - th0) * std::sqrt(std::max(0.0, t)) + (qdl1 + qads) * (1 - std::exp(-t / rc));
+        if (s.step2S > 0 && t > tau) q += k * (th2 - th1) * std::sqrt(t - tau) + qdl2 * (1 - std::exp(-(t - tau) / rc));
+        return q;
+    };
+    auto currentAt = [&](double t) {
+        double i = k * (th1 - th0) * 0.5 / std::sqrt(t) + (qdl1 + qads) / rc * std::exp(-t / rc);
+        if (s.step2S > 0 && t > tau) i += k * (th2 - th1) * 0.5 / std::sqrt(t - tau) + qdl2 / rc * std::exp(-(t - tau) / rc);
+        return i;
+    };
+    double qnoise = 0;
+    const int count = int(std::round(total / s.interval));
+    for (int j = 1; j <= count && !stop; ++j) {
+        const double t = j * s.interval;
+        Point p;
+        p.t = t;
+        p.v = (s.step2S > 0 && t > tau + 1e-12 ? e2 : e1) + noise(2e-6);
+        p.i = currentAt(t) * (1 + noise(0.001));
+        qnoise = 0.9 * qnoise + noise(3e-10);
+        p.q = charge(t) + qnoise;
+        p.range = rangeFor(p.i);
+        onPoint(p);
+        wait(s.interval, stop);
+    }
+    m_lastV = s.step2S > 0 ? e2 : e1;
+    return !stop;
+}
+
+// ---- the intercalation cell: diffusion in the film (implicit), flux set by the current at the surface, no flux at the
+// back. current: A (> 0 empties the host, x falls); returns the potential. With a finite surfaceV the surface is held at
+// the stoichiometry of that potential instead and the current is returned.
+double SimInstrument::insertionStep(double dt, double current, double surfaceV) {
+    const int n = kInsNodes;
+    if (m_x.empty()) m_x.assign(n, kInsX0);
+    const double dz = kInsL / (n - 1), cHost = 1 / kInsVm;   // mol/cm³
+    std::vector<double> a(n), b(n), c(n), r(n);
+    for (int j = 0; j < n; ++j) {
+        const double dl = j > 0 ? insD(0.5 * (m_x[j] + m_x[j - 1])) : 0, dr = j + 1 < n ? insD(0.5 * (m_x[j] + m_x[j + 1])) : 0;
+        const double w = (j == 0 || j == n - 1) ? 2 : 1;   // half cells at the faces
+        a[j] = -w * dl * dt / (dz * dz);
+        c[j] = -w * dr * dt / (dz * dz);
+        b[j] = 1 - a[j] - c[j];
+        r[j] = m_x[j];
+    }
+    const bool held = std::isfinite(surfaceV);
+    const std::vector<double> before = m_x;
+    if (held) {   // the surface at the stoichiometry whose OCV is surfaceV (bisection; OCV falls with x)
+        double lo = 1e-6, hi = 1 - 1e-6;
+        for (int it = 0; it < 60; ++it) {
+            const double mid = 0.5 * (lo + hi);
+            (insOcv(mid) > surfaceV ? lo : hi) = mid;
+        }
+        a[0] = 0, c[0] = 0, b[0] = 1, r[0] = 0.5 * (lo + hi);
+    } else {
+        // flux at z = 0: ions leave at I/(F S) mol/(cm² s) for a positive current
+        r[0] -= 2 * dt / dz * current / (kF * kInsArea * cHost);
+    }
+    for (int j = 1; j < n; ++j) {   // Thomas algorithm
+        const double m = a[j] / b[j - 1];
+        b[j] -= m * c[j - 1];
+        r[j] -= m * r[j - 1];
+    }
+    m_x[n - 1] = r[n - 1] / b[n - 1];
+    for (int j = n - 2; j >= 0; --j) m_x[j] = (r[j] - c[j] * m_x[j + 1]) / b[j];
+    for (double &x : m_x) x = std::clamp(x, 1e-6, 1 - 1e-6);
+    if (held) {
+        // the current from the change of the film's content (ions in: negative current)
+        double dn = 0;
+        for (int j = 0; j < n; ++j) dn += (m_x[j] - before[j]) * ((j == 0 || j == n - 1) ? 0.5 : 1.0);
+        return -dn * dz * cHost * kInsArea * kF / dt;
+    }
+    return insOcv(m_x[0]) + current * kInsR;
+}
+
+bool SimInstrument::runInsertion(const Step &s, const std::function<void(const Point &)> &onPoint, const std::atomic_bool &stop) {
+    const int sub = 4;
+    if (s.kind == Technique::Current) {
+        // GITT: pulses of the current, each followed by a rest (or one constant-current step)
+        const bool gitt = s.pulses > 0;
+        const double per = s.duration + (gitt ? s.restS : 0), total = gitt ? s.pulses * per : s.duration;
+        double v = ocpNow();
+        const int count = int(std::round(total / s.interval));
+        for (int j = 0; j <= count && !stop; ++j) {
+            const double t = j * s.interval;
+            const double inCycle = gitt ? t - std::floor((t - 1e-9) / per) * per : t;
+            const bool on = t > 0 && inCycle <= s.duration + 1e-9;
+            const double i = on ? s.value : 0;
+            if (t > 0)
+                for (int k = 0; k < sub; ++k) v = insertionStep(s.interval / sub, i, kNaN);
+            Point p;
+            p.t = t;
+            p.v = v + noise(5e-5);
+            p.i = i;
+            p.range = rangeFor(i);
+            onPoint(p);
+            m_current = i;
+            wait(s.interval, stop);
+        }
+        m_current = 0;
+        return !stop;
+    }
+    // PITT: potential steps (or one hold), the current from the film's uptake
+    const int steps = std::max(1, s.steps);
+    const double e0 = s.vsOcp ? s.value + ocpNow() : s.value;
+    const double total = steps * s.duration;
+    double i = 0;
+    const int count = int(std::round(total / s.interval));
+    for (int j = 0; j <= count && !stop; ++j) {
+        const double t = j * s.interval;
+        const int k = t > 0 ? std::min(steps - 1, int((t - 1e-9) / s.duration)) : 0;
+        const double e = e0 + (s.steps > 0 ? k * s.stepV : 0);
+        if (t > 0)
+            for (int q = 0; q < sub; ++q) i = insertionStep(s.interval / sub, 0, e);
+        Point p;
+        p.t = t;
+        p.v = e + noise(2e-6);
+        p.i = i * (1 + noise(0.002)) + noise(2e-10);
+        p.range = rangeFor(i);
+        onPoint(p);
+        wait(s.interval, stop);
+    }
+    m_lastV = e0;
+    return !stop;
 }
 
 }  // namespace echem

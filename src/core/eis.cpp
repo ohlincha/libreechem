@@ -14,7 +14,7 @@ static constexpr double kPi = 3.14159265358979323846;
 // ------------------------------------------------------------------ circuit tree
 
 struct Circuit::Node {
-    enum Type { Series, Parallel, R, C, L, Q, W, Ws, Wo } type;
+    enum Type { Series, Parallel, R, C, L, Q, W, Ws, Wo, G, T, Tb, H } type;
     int first = 0;   // index of the element's first parameter
     std::vector<std::unique_ptr<Node>> kids;
 
@@ -52,6 +52,20 @@ struct Circuit::Node {
             const cplx x = std::sqrt(jw * p[first + 1]);
             return p[first] / (std::tanh(x) * x);
         }
+        case G:   // Gerischer: R/√(1 + jωτ) (= Z0/√(k + jω) with R = Z0/√k, τ = 1/k)
+            return p[first] / std::sqrt(1.0 + jw * p[first + 1]);
+        case T:   // transmission line (de Levie): √(Rion·Zs)·coth√(Rion/Zs), Zs = Rct ‖ Q (whole pore wall)
+        case Tb: {   // the same with a blocking wall: Zs = Q
+            const double rion = p[first];
+            const int q = type == T ? first + 2 : first + 1;
+            const cplx zq = 1.0 / (p[q] * std::pow(jw, p[q + 1]));
+            const cplx zs = type == T ? 1.0 / (1.0 / p[first + 1] + 1.0 / zq) : zq;
+            const cplx x = std::sqrt(rion / zs);
+            if (std::abs(x) < 1e-4) return zs + rion / 3.0;   // coth x ≈ 1/x + x/3
+            return std::sqrt(rion * zs) / std::tanh(x);
+        }
+        case H:   // Havriliak–Negami: R/(1 + (jωτ)^α)^β
+            return p[first] / std::pow(1.0 + std::pow(jw * p[first + 1], p[first + 2]), p[first + 3]);
         }
         return 0;
     }
@@ -116,7 +130,7 @@ struct Parser {
         const int numStart = i;
         while (i < s.size() && (s[i].isDigit() || s[i] == '_')) ++i;
         const QString label = s.mid(start, i - start);
-        if (kind.isEmpty()) fail(QStringLiteral("an element (R, C, L, Q, W, Ws, Wo) or p( was expected"));
+        if (kind.isEmpty()) fail(QStringLiteral("an element (R, C, L, Q, W, Ws, Wo, G, T, Tb, H) or p( was expected"));
         if (numStart == i) fail(QStringLiteral("give each element a number, e.g. R1"));
         if (names.contains(label)) fail(QStringLiteral("%1 appears twice").arg(label));
         names << label;
@@ -144,9 +158,25 @@ struct Parser {
             n->type = kind == QLatin1String("Ws") ? Circuit::Node::Ws : Circuit::Node::Wo;
             add(*n, label + QStringLiteral("_R"), QStringLiteral("Ω"), Parameter::Positive, 100);
             add(*n, label + QStringLiteral("_tau"), QStringLiteral("s"), Parameter::Positive, 1);
+        } else if (kind == QLatin1String("G")) {
+            n->type = Circuit::Node::G;
+            add(*n, label + QStringLiteral("_R"), QStringLiteral("Ω"), Parameter::Positive, 100);
+            add(*n, label + QStringLiteral("_tau"), QStringLiteral("s"), Parameter::Positive, 1e-3);
+        } else if (kind == QLatin1String("T") || kind == QLatin1String("Tb")) {
+            n->type = kind == QLatin1String("T") ? Circuit::Node::T : Circuit::Node::Tb;
+            add(*n, label + QStringLiteral("_Rion"), QStringLiteral("Ω"), Parameter::Positive, 10);
+            if (kind == QLatin1String("T")) add(*n, label + QStringLiteral("_Rct"), QStringLiteral("Ω"), Parameter::Positive, 100);
+            add(*n, label + QStringLiteral("_Q"), QStringLiteral("S·sⁿ"), Parameter::Positive, 1e-3);
+            add(*n, label + QStringLiteral("_n"), QString(), Parameter::Exponent, 0.9);
+        } else if (kind == QLatin1String("H")) {
+            n->type = Circuit::Node::H;
+            add(*n, label + QStringLiteral("_R"), QStringLiteral("Ω"), Parameter::Positive, 100);
+            add(*n, label + QStringLiteral("_tau"), QStringLiteral("s"), Parameter::Positive, 1e-3);
+            add(*n, label + QStringLiteral("_a"), QString(), Parameter::Exponent, 0.8);
+            add(*n, label + QStringLiteral("_b"), QString(), Parameter::Exponent, 0.8);
         } else {
             i = start;
-            fail(QStringLiteral("unknown element \"%1\" (R, C, L, Q, W, Ws, Wo)").arg(kind));
+            fail(QStringLiteral("unknown element \"%1\" (R, C, L, Q, W, Ws, Wo, G, T, Tb, H)").arg(kind));
         }
         return n;
     }
@@ -225,7 +255,7 @@ QString displaySeries(const QString &s) {
 QString circuitDisplay(const QString &code) { return displaySeries(code); }
 
 QString subscriptNames(const QString &text) {
-    static const QRegularExpression re(QStringLiteral("\\b(Ws|Wo|R|Q|C|W|L|n)(\\d+)\\b"));
+    static const QRegularExpression re(QStringLiteral("\\b(Ws|Wo|Tb|R|Q|C|W|L|G|T|H|n)(\\d+)\\b"));
     QString o;
     qsizetype last = 0;
     for (auto it = re.globalMatch(text); it.hasNext();) {
@@ -245,7 +275,7 @@ QVector<Preset> presets() {
          QStringLiteral("bulk arc, then the electrodes' blocking line")},
         {QStringLiteral("R + R‖Q + R‖Q"), QStringLiteral("R0-p(R1,Q1)-p(R2,Q2)"),
          QStringLiteral("two arcs, e.g. surface film and charge transfer in a symmetric cell")},
-        {QStringLiteral("Randles (R + (R + W)‖Q)"), QStringLiteral("R0-p(R1-W1,Q1)"),
+        {QStringLiteral("Randles with CPE (R + (R + W)‖Q)"), QStringLiteral("R0-p(R1-W1,Q1)"),
          QStringLiteral("charge transfer with semi-infinite diffusion")},
         {QStringLiteral("R + R‖Q + Ws"), QStringLiteral("R0-p(R1,Q1)-Ws1"),
          QStringLiteral("charge transfer, then diffusion through a finite layer")},
@@ -253,6 +283,27 @@ QVector<Preset> presets() {
         {QStringLiteral("R + R‖Q + R‖Q + W"), QStringLiteral("R0-p(R1,Q1)-p(R2,Q2)-W1"),
          QStringLiteral("two arcs, then a diffusion tail (e.g. an electrode with a surface film)")},
         {QStringLiteral("R + R‖C"), QStringLiteral("R0-p(R1,C1)"), QStringLiteral("an ideal arc (resistor and capacitor)")},
+        {QStringLiteral("Coated metal (R + Q‖(R + R‖Q))"), QStringLiteral("R0-p(Q1,R1-p(R2,Q2))"),
+         QStringLiteral("a coating on a metal: coating capacitance Q1, pore resistance R1, then charge transfer R2 and double "
+                        "layer Q2 at the metal under the coating")},
+        {QStringLiteral("Inductive loop (R + R‖Q‖(R + L))"), QStringLiteral("R0-p(R1,Q1,R2-L2)"),
+         QStringLiteral("an arc followed by a low-frequency loop below the real axis: adsorbed intermediates, e.g. in "
+                        "corrosion or pitting")},
+        {QStringLiteral("Battery (R + R‖Q + (R + Wo)‖Q)"), QStringLiteral("R0-p(R1,Q1)-p(R2-Wo1,Q2)"),
+         QStringLiteral("an intercalation electrode: surface film (SEI) R1‖Q1, charge transfer R2 with double layer Q2, "
+                        "solid-state diffusion into particles of finite size (Wo1, reflective)")},
+        {QStringLiteral("R + G (Gerischer)"), QStringLiteral("R0-G1"),
+         QStringLiteral("a reaction coupled to diffusion in a porous or mixed-conducting electrode (e.g. an SOFC cathode): "
+                        "45° at high frequency, an arc at low frequency")},
+        {QStringLiteral("R + T (porous electrode)"), QStringLiteral("R0-T1"),
+         QStringLiteral("a porous electrode with a reaction at the pore walls (transmission line): 45° line, then an arc of "
+                        "Rct + Rion/3")},
+        {QStringLiteral("R + Tb (porous, blocking)"), QStringLiteral("R0-Tb1"),
+         QStringLiteral("a porous electrode without reaction (supercapacitor carbon): 45° line, then a capacitive line; "
+                        "the real part rises by Rion/3")},
+        {QStringLiteral("R + H (Havriliak–Negami)"), QStringLiteral("R0-H1"),
+         QStringLiteral("a broad, asymmetric relaxation arc (polymer or glass electrolytes); with H1_b = 1 it is a Cole–Cole "
+                        "arc, the same as R‖Q")},
     };
 }
 
@@ -431,7 +482,13 @@ QVector<double> initialGuess(const Circuit &c, const Spectrum &s) {
         } else if (p.kind == Parameter::Exponent) {
             v[k] = 0.9;
         } else if (p.unit == QStringLiteral("H")) {
-            v[k] = 1e-7;
+            // an inductive loop (an R in series with the L inside a branch: R2-L2): its time constant within the range
+            const QString r = QStringLiteral("R") + num, l = p.name;
+            if (c.text().contains(r + '-' + l) || c.text().contains(l + '-' + r))
+                v[k] = rArc / (2 * kPi * std::sqrt(fmin * std::max(fmin, fmax * 1e-3)));
+            else v[k] = 1e-7;
+        } else if (p.unit == QStringLiteral("s") && (p.name.startsWith('G') || p.name.startsWith('H'))) {
+            v[k] = 1.0 / (2 * kPi * std::sqrt(fmin * fmax));   // Gerischer, Havriliak–Negami: mid-range
         } else if (p.unit == QStringLiteral("Ω·s⁻½")) {
             v[k] = zImLow * std::sqrt(2 * kPi * fmin) / 2;
         } else if (p.unit == QStringLiteral("s")) {

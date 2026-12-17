@@ -5,7 +5,13 @@
 //     R0-p(R1-W1,Q1)     Randles with a Warburg element
 // Elements (the number after the letter only names it): R resistance, C capacitance, L inductance, Q constant-phase
 // element (parameters Q and n), W semi-infinite Warburg (sigma), Ws finite-length Warburg with a transmissive
-// boundary (R, tau), Wo finite-length Warburg with a reflective boundary (R, tau).
+// boundary (R, tau): R·tanh√(jωτ)/√(jωτ), Wo finite-length Warburg with a reflective boundary (R, tau):
+// R·coth√(jωτ)/√(jωτ); G Gerischer (G_R, G_tau): R/√(1 + jωτ), i.e. Z0/√(k + jω) with R = Z0/√k, τ = 1/k (Boukamp and
+// Bouwmeester, Solid State Ionics 157, 29, 2003); T transmission line of a porous electrode (T_Rion, T_Rct, T_Q, T_n):
+// √(Rion·Zs)·coth√(Rion/Zs) with Rion the electrolyte resistance along the pores and Zs = Rct ‖ CPE the whole pore wall
+// (de Levie, Electrochim. Acta 8, 751, 1963; a special case of Bisquert, Phys. Chem. Chem. Phys. 2, 4185, 2000); Tb the
+// same with blocking walls (Zs = CPE; T_Rion, T_Q, T_n); H Havriliak–Negami (H_R, H_tau, H_a, H_b): R/(1 + (jωτ)^a)^b
+// (Havriliak and Negami, Polymer 8, 161, 1967): b = 1 is a Cole–Cole arc (= R‖Q), a = 1 Cole–Davidson.
 //
 // Fitting: complex nonlinear least squares (Levenberg-Marquardt) on Z' and Z'' together, each residual divided by
 // |Z| of the point (modulus weighting, the usual choice when |Z| spans decades); positive parameters are fitted on
