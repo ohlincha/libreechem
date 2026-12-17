@@ -1,6 +1,9 @@
 #include "core/g1010dev.h"
 
 #include <QElapsedTimer>
+#include <QThread>
+#include <cmath>
+#include <complex>
 
 namespace echem {
 
@@ -8,10 +11,12 @@ using namespace g1010;
 
 namespace {
 
-constexpr uint8_t TagSystem = 1, TagPstat = 2;
+// Measuring on the 1010E. Switched on once a recording of the vendor software on the instrument matches our encoder
+// (tests/test_g1010.cpp: confirmed codes and the recorded test vectors).
+constexpr bool MeasuringConfirmed = false;
 
-// messages the vendor software was seen to send (connect sequence); experiment messages join the list once confirmed
-const QSet<uint16_t> &allowList() {
+// messages the vendor software was seen to send: the connect sequence, and the experiment messages once confirmed
+const QSet<uint16_t> &connectCodes() {
     static const QSet<uint16_t> s = {0x036d, 0x0305, 0x0303, 0x0309, 0x0401, 0x049c, 0x0491};
     return s;
 }
@@ -38,7 +43,10 @@ private:
 
 G1010Link::G1010Link(std::unique_ptr<Transport> t) : t_(std::move(t)) {}
 
-bool G1010Link::allowed(uint16_t code) { return allowList().contains(code); }
+bool G1010Link::allowed(uint16_t code) {
+    return connectCodes().contains(code) ||
+           (G1010Instrument::experimentsEnabled() && G1010Instrument::confirmedCodes().contains(code));
+}
 
 const QVector<QByteArray> &G1010Link::connectSequence() {
     static const QVector<QByteArray> s = [] {
@@ -58,16 +66,42 @@ bool G1010Link::request(uint8_t tag, uint16_t code, const QByteArray &params, Me
     QString local;
     if (!error) error = &local;
     error->clear();
+    const uint32_t id = nextId_.value(tag, 0);
+    QByteArray frame = g1010::request(tag, code, params);
+    setRequestId(frame, id);
+    return exchange(frame, tag, code, id, true, answer, timeoutMs, error);
+}
+
+bool G1010Link::send(QByteArray frame, Message *answer, int timeoutMs, QString *error) {
+    QString local;
+    if (!error) error = &local;
+    error->clear();
+    if (frame.size() < 8) {
+        *error = QStringLiteral("Message too short.");
+        return false;
+    }
+    const uint8_t tag = uint8_t(frame[2]);
+    const uint16_t code = getShort(frame, 4);
+    const bool wait = isRequest(frame);
+    uint32_t id = 0;
+    if (wait) {
+        // a new object's id count starts at 0 (the create request itself counts on tag 1)
+        id = nextId_.value(tag, 0);
+        setRequestId(frame, id);
+    }
+    if (!exchange(frame, tag, code, id, wait, answer, timeoutMs, error)) return false;
+    if (wait && tag == g1010::TagSystem && frame.size() >= 13 && (code & 0xff00) == 0x0300 && code >= 0x0311)
+        nextId_[uint8_t(frame[12])] = 0;
+    return true;
+}
+
+bool G1010Link::exchange(const QByteArray &frame, uint8_t tag, uint16_t code, uint32_t id, bool wait, Message *answer,
+                         int timeoutMs, QString *error) {
     const QString refused = QStringLiteral("Message %1 is not sent to the instrument.").arg(code, 4, 16, QLatin1Char('0'));
     if (!allowed(code)) {
         *error = refused;
         return false;
     }
-    const uint32_t id = nextId_.value(tag, 0);
-    QByteArray p(6, '\0');   // two zero bytes, the request id (one byte), three zero bytes
-    p[2] = char(id & 0xff);
-    p += params;
-    const QByteArray frame = encode(tag, code, p);
     if (frame.isEmpty()) {
         *error = QStringLiteral("Message %1 is too long to send.").arg(code, 4, 16, QLatin1Char('0'));
         return false;
@@ -79,9 +113,10 @@ bool G1010Link::request(uint8_t tag, uint16_t code, const QByteArray &params, Me
             return false;
         }
     }
-    nextId_[tag] = id + 1;
+    if (wait) nextId_[tag] = id + 1;
     ++step_;
     if (!t_->write(frame, error)) return false;
+    if (!wait) return true;
     // the answer, if it is already buffered; everything else goes to the unsolicited messages
     auto drain = [&]() {
         Message m;
@@ -105,6 +140,18 @@ bool G1010Link::request(uint8_t tag, uint16_t code, const QByteArray &params, Me
     }
     *error = QStringLiteral("The instrument did not answer.");
     return false;
+}
+
+bool G1010Link::poll(int timeoutMs, QString *error) {
+    QString local;
+    if (!error) error = &local;
+    error->clear();
+    const QByteArray b = t_->read(timeoutMs, error);
+    if (!error->isEmpty()) return false;
+    reader_.feed(b);
+    Message m;
+    while (reader_.next(&m)) unsolicited_ << m;
+    return true;
 }
 
 QVector<Message> G1010Link::takeUnsolicited() {
@@ -167,6 +214,9 @@ bool G1010Instrument::handshake(QString *error) {
     if (!ask(TagPstat, 0x0401)) return false;
     if (!ask(TagPstat, 0x049c) || !ask(TagPstat, 0x049c)) return false;
     if (!ask(TagPstat, 0x0491)) return false;
+    Calibration cal;
+    calibrationFromAnswer(a.bytes, &cal);
+    cal.model = id.model;
     versions.removeAll(QString());
     id.versions = versions.join(QStringLiteral(" · "));
     if (!id.valid()) {
@@ -174,6 +224,7 @@ bool G1010Instrument::handshake(QString *error) {
         return false;
     }
     id_ = id;   // published only once the whole sequence has gone through
+    cal_ = cal;
     return true;
 }
 
@@ -183,11 +234,169 @@ QString G1010Instrument::name() const {
     return n;
 }
 
-bool G1010Instrument::experimentsEnabled() { return false; }
+bool G1010Instrument::experimentsEnabled() { return MeasuringConfirmed; }
 
-bool G1010Instrument::run(const Step &, double, const std::function<void(const Point &)> &, const std::atomic_bool &, QString *error) {
-    if (error) *error = QStringLiteral("Measurements on the Interface 1010E are not available in this version.");
-    return false;
+const QSet<uint16_t> &G1010Instrument::confirmedCodes() {
+    // filled from the recording on the instrument: only these experiment messages are ever sent
+    static const QSet<uint16_t> s = {};
+    return s;
+}
+
+bool G1010Instrument::arm(uint8_t tag, QString *error) {
+    Message a;
+    if (!link_->send(attachDtaq(tag), nullptr, 0, error)) return false;
+    if (id_.model == 0x30 || id_.model == 0x31) {
+        if (!link_->send(dtaqArm(tag, 0), &a, 2000, error)) return false;
+    } else {
+        if (!link_->send(dtaqFlags(tag), &a, 2000, error)) return false;
+        const int32_t mode = armMode(getShort(a.bytes, 16));
+        if (mode < 0) {
+            *error = QStringLiteral("The instrument cannot start this measurement.");
+            return false;
+        }
+        if (!link_->send(dtaqArm(tag, mode), &a, 2000, error)) return false;
+    }
+    return link_->send(dtaqRun(tag), nullptr, 0, error);
+}
+
+bool G1010Instrument::run(const Step &s, double ocp, const std::function<void(const Point &)> &onPoint,
+                          const std::atomic_bool &stop, QString *error) {
+    QString local;
+    if (!error) error = &local;
+    error->clear();
+    if (!experimentsEnabled()) {
+        *error = QStringLiteral("Measurements on the Interface 1010E are not available in this version.");
+        return false;
+    }
+    if (!link_) {
+        *error = QStringLiteral("The instrument is not connected.");
+        return false;
+    }
+    Plan p;
+    if (!planStep(s, ocp, cal_, PlanOptions(), &p, error)) return false;
+    for (const QByteArray &f : p.setup)
+        if (!link_->send(f, nullptr, 5000, error)) return false;
+    const bool ok = p.eis ? runEis(p, s, onPoint, stop, error) : runDtaq(p, s, onPoint, stop, error);
+    // always leave the cell off and the objects released, also after a fault
+    QString e2;
+    for (const QByteArray &f : p.teardown) link_->send(f, nullptr, 1000, &e2);
+    if (ok && stop) error->clear();
+    return ok && !stop;
+}
+
+bool G1010Instrument::runDtaq(const Plan &p, const Step &s, const std::function<void(const Point &)> &onPoint,
+                              const std::atomic_bool &stop, QString *error) {
+    if (!arm(p.dtaqTag, error)) return false;
+    // the step ends with its last point (counted, or by its length in time), or when stopped
+    double expectedS = 0;
+    if (p.expectedPoints) expectedS = p.expectedPoints * double(p.period);
+    else if (s.kind == Technique::Sweep) {
+        double path = std::fabs(s.v1 - s.vInit);
+        if (!s.lsv) path = (std::fabs(s.v1 - s.vInit) + std::fabs(s.v2 - s.v1) + std::fabs(s.vFinal - s.v2)) +
+                           (s.cycles - 1) * 2 * std::fabs(s.v2 - s.v1);
+        expectedS = path / s.rate;
+    }
+    const double quietS = std::max(3.0, 5.0 * p.period);
+    QElapsedTimer clock, quiet;
+    clock.start();
+    quiet.start();
+    uint32_t got = 0;
+    bool result = true;
+    while (!stop) {
+        if (!link_->poll(50, error)) {
+            result = false;
+            break;
+        }
+        for (const Message &m : link_->takeUnsolicited()) {
+            DataPoint d;
+            if (m.tag != p.dtaqTag || !parseDataPoint(m.bytes, &d)) continue;
+            Point pt;
+            pt.t = d.t;
+            pt.v = d.vf;
+            pt.i = d.im;
+            pt.range = d.ieRange;
+            pt.overload = d.overload != 0;
+            onPoint(pt);
+            ++got;
+            quiet.restart();
+        }
+        if (p.expectedPoints && got >= p.expectedPoints) break;
+        if (clock.elapsed() / 1e3 > expectedS && quiet.elapsed() / 1e3 > quietS) break;
+        if (got == 0 && clock.elapsed() / 1e3 > 10 + 2 * double(p.period)) {
+            *error = QStringLiteral("The instrument sent no points.");
+            result = false;
+            break;
+        }
+    }
+    QString e2;
+    link_->send(dtaqStop(p.dtaqTag), nullptr, 0, &e2);
+    return result;
+}
+
+bool G1010Instrument::runEis(const Plan &p, const Step &s, const std::function<void(const Point &)> &onPoint,
+                             const std::atomic_bool &stop, QString *error) {
+    const float amplitude = float(s.vacMv / 1000.0);
+    const int32_t ddsRange = std::fabs(amplitude) <= 0.1266f ? 0 : 1;
+    for (double f : p.frequencies) {
+        if (stop) return true;
+        const EisTiming e = eisTiming(f);
+        const int cycles = std::max(2, std::min(e.cycleMax, f > 1000 ? 12 : (f > 30 ? 8 : (f > 1 ? 6 : 3))));
+        if (!link_->send(eisCreate(p.dtaqTag, f, amplitude), nullptr, 5000, error)) return false;
+        bool ok = link_->send(eisCycleMax(p.dtaqTag, cycles), nullptr, 0, error) &&
+                  link_->send(pstatInt(DDSRange, ddsRange), nullptr, 0, error) && arm(p.dtaqTag, error);
+        // one-bin Fourier transform of current and potential over the whole cycles after the first (settling)
+        std::complex<double> sv, si;
+        int done = 0;
+        const int n = e.perCycle;
+        QElapsedTimer clock, quiet;
+        clock.start();
+        quiet.start();
+        const double cycleS = 1.0 / e.frequency;
+        std::vector<double> iv(n), vv(n);
+        int filled = 0;
+        while (ok && !stop && done < cycles) {
+            if (!link_->poll(50, error)) {
+                ok = false;
+                break;
+            }
+            for (const Message &m : link_->takeUnsolicited()) {
+                EisSample x;
+                if (m.tag != p.dtaqTag || !parseEisSample(m.bytes, &x) || x.index >= n) continue;
+                quiet.restart();
+                if (x.index == 0) filled = 0;
+                iv[x.index] = x.i;
+                vv[x.index] = x.v;
+                ++filled;
+                if (x.index + 1 == n && filled == n) {
+                    if (done >= 1) {   // the first cycle settles
+                        for (int j = 0; j < n; ++j) {
+                            const double ph = 2 * 3.14159265358979323846 * double((int64_t(j) * e.stride) % n) / n;
+                            const std::complex<double> w(std::cos(ph), -std::sin(ph));
+                            sv += vv[j] * w;
+                            si += iv[j] * w;
+                        }
+                    }
+                    ++done;
+                }
+            }
+            if (quiet.elapsed() / 1e3 > 5 + 3 * cycleS) {
+                *error = QStringLiteral("The instrument stopped sending at %1 Hz.").arg(f, 0, 'g', 4);
+                ok = false;
+            }
+        }
+        QString e2;
+        link_->send(dtaqStop(p.dtaqTag), nullptr, 0, &e2);
+        link_->send(destroy(MakeEis, p.dtaqTag), nullptr, 1000, &e2);
+        if (!ok) return false;
+        if (done > 1 && std::abs(si) > 0) {
+            Point pt;
+            pt.f = e.frequency;
+            pt.z = sv / si;
+            pt.t = clock.elapsed() / 1e3;
+            onPoint(pt);
+        }
+    }
+    return true;
 }
 
 }  // namespace echem

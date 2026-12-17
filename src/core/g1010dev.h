@@ -7,6 +7,7 @@
 // instrument; connecting, identifying and reading the identification are available now.
 #include "core/acquire.h"
 #include "core/g1010.h"
+#include "core/g1010enc.h"
 #include "core/usblink.h"
 
 #include <QHash>
@@ -44,10 +45,17 @@ public:
     // off, the message must be the next one of connectSequence(), byte for byte; anything else is refused unsent.
     // *error is cleared on entry; error and answer may be null.
     bool request(uint8_t tag, uint16_t code, const QByteArray &params, g1010::Message *answer, int timeoutMs, QString *error);
+    // sends one message made by the encoder (g1010enc.h): a request gets the next id of its tag (making an object
+    // starts its tag's ids again at 0) and waits for its answer; an order is just sent. Same checks as request().
+    bool send(QByteArray frame, g1010::Message *answer, int timeoutMs, QString *error);
+    // reads what the instrument sends for up to timeoutMs into the unsolicited messages; false on a fault
+    bool poll(int timeoutMs, QString *error);
     // messages that came without being asked for (points, status), oldest first
     QVector<g1010::Message> takeUnsolicited();
 
 private:
+    bool exchange(const QByteArray &frame, uint8_t tag, uint16_t code, uint32_t id, bool wait, g1010::Message *answer,
+                  int timeoutMs, QString *error);
     std::unique_ptr<Transport> t_;
     g1010::Reader reader_;
     QHash<uint8_t, uint32_t> nextId_;
@@ -63,15 +71,26 @@ public:
     // the same over any transport (tests, the VM bridge)
     bool connectOver(std::unique_ptr<G1010Link::Transport> t, QString *error);
     const G1010Identity &identity() const { return id_; }
+    const g1010::Calibration &calibration() const { return cal_; }
 
     QString name() const override;
     bool simulated() const override { return false; }
     bool run(const Step &s, double ocp, const std::function<void(const Point &)> &onPoint, const std::atomic_bool &stop,
              QString *error) override;
-    static bool experimentsEnabled();   // false until the experiment messages are confirmed
+    // false until the experiment messages are confirmed on the instrument: then measuring is switched on by the one
+    // constant in g1010dev.cpp, with the confirmed codes and the test vectors in tests/test_g1010.cpp
+    static bool experimentsEnabled();
+    // the experiment message types seen from the vendor software on the real instrument (empty until confirmed)
+    static const QSet<uint16_t> &confirmedCodes();
 
 private:
     bool handshake(QString *error);
+    bool runEis(const g1010::Plan &p, const Step &s, const std::function<void(const Point &)> &onPoint,
+                const std::atomic_bool &stop, QString *error);
+    bool runDtaq(const g1010::Plan &p, const Step &s, const std::function<void(const Point &)> &onPoint,
+                 const std::atomic_bool &stop, QString *error);
+    bool arm(uint8_t tag, QString *error);
+    g1010::Calibration cal_;
     std::unique_ptr<G1010Link> link_;
     G1010Identity id_;
 };

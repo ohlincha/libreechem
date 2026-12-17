@@ -1,6 +1,9 @@
 // the 1010E message layer: framing, numbers, splitting a byte stream, points
 #include "core/g1010.h"
 #include "core/g1010dev.h"
+#include "core/g1010enc.h"
+
+#include <cmath>
 
 #include <QtTest>
 
@@ -253,6 +256,209 @@ private slots:
         QCOMPARE(pt.status[0], uint8_t(3));
         QCOMPARE(pt.value[6], 6.5f);
         QCOMPARE(pt.word[0], uint16_t(0x0102));
+    }
+    // ---- the experiment encoder (g1010enc) ----
+    // Converter steps for the tests: made-up round numbers of the right size (the instrument's own come with the
+    // 0x0491 answer when connecting). The recorded vectors below replace these checks as the reference.
+    static Calibration cal() {
+        Calibration c;
+        c.coarse = 12.0f / 32000.0f;
+        c.fine[0] = 1.0e-6f;
+        c.fine[1] = 1.0e-5f;
+        c.fine[2] = 1.0e-4f;
+        c.model = 0x40;
+        return c;
+    }
+
+    void timebases() {
+        Timebase t;
+        QVERIFY(timebase(0.1f, 0.2f, &t));
+        QCOMPARE(t.mode, 1);
+        QCOMPARE(t.counts, 6000u);
+        QCOMPARE(t.period, float(double(1.6666667e-5f) * 6000.0));
+        QVERIFY(timebase(5e-5f, 0.2f, &t));
+        QCOMPARE(t.mode, 0);
+        QCOMPARE(t.counts, 15u);
+        QVERIFY(!timebase(1e-6f, 0.2f, &t));   // shorter than half a count
+    }
+
+    void requestIds() {
+        QByteArray m = request(TagSystem, MakeConst, QByteArray(2, '\0'));
+        setRequestId(m, 0x01020304);
+        QCOMPARE(m.mid(8, 4).toHex(), QByteArray("04030201"));   // little-endian, unlike every other number
+        QVERIFY(isRequest(m));
+        QVERIFY(!isRequest(attachDtaq(4)));
+    }
+
+    // a constant potential: coarse part on whole bias steps, the rest on the scan converter, every field in place
+    void constant() {
+        const Calibration c = cal();
+        QByteArray m;
+        QString e;
+        QVERIFY2(constSignal(c, 3, 0.1f, 10.0f, 0.1f, &m, &e), qPrintable(e));
+        QCOMPARE(m.size(), 48);
+        QCOMPARE(m.left(8).toHex(), QByteArray("3000030318010000"));
+        const float coarse = getFloat(m, 0x18), fine = getFloat(m, 0x08);
+        QCOMPARE(coarse, float(int(std::nearbyint(0.1f / c.coarse))) * c.coarse);   // 267 steps
+        QCOMPARE(fine, 0.1f - coarse);
+        QCOMPARE(getUInt(m, 0x0c), 100u);                 // points: 10 s / 0.1 s
+        QCOMPARE(getInt(m, 0x14), 0);                     // current range: galvanostatic only
+        QCOMPARE(getInt(m, 0x1c), 0);                     // |fine| 1.25e-4 V: the finest range holds ±32.8 mV
+        QCOMPARE(getInt(m, 0x20), 1);
+        QCOMPARE(getFloat(m, 0x24), 1.6666667e-5f);
+        QCOMPARE(getFloat(m, 0x28), 0.2f);
+        QCOMPARE(getFloat(m, 0x2c), float(double(1.6666667e-5f) * 6000.0));
+        QVERIFY(!constSignal(c, 3, 12.5f, 10.0f, 0.1f, &m, &e));   // beyond ±12 V
+    }
+
+    void step() {
+        QByteArray m;
+        QString e;
+        QVERIFY(stepSignal(cal(), 3, 0.1f, 10.0f, 0.2f, 10.0f, 0.1f, &m, &e));
+        QCOMPARE(m.size(), 56);
+        QCOMPARE(getFloat(m, 0x1c), 0.5f * (0.2f + 0.1f));   // the vendor's step: coarse not on whole steps
+        QCOMPARE(getFloat(m, 0x08), 0.1f - 0.5f * (0.2f + 0.1f));
+        QCOMPARE(getInt(m, 0x10), 200);
+        QCOMPARE(getInt(m, 0x14), 100);
+        QCOMPARE(getInt(m, 0x20), 1);   // ±0.05 V fine: range 1
+    }
+
+    void ramps() {
+        QByteArray m;
+        QString e;
+        QVERIFY(rampSignal(cal(), 3, 0.2f, -0.2f, 0.05f, 0.04f, &m, &e));
+        QCOMPARE(m.size(), 52);
+        QVERIFY(getFloat(m, 0x0c) < 0);                       // falling
+        QCOMPARE(getInt(m, 0x10), 201);                        // 0.4 V in 2 mV steps, both ends
+        QCOMPARE(getFloat(m, 0x1c), 0.0f);
+        const float v[4] = {0.0f, 0.2f, -0.2f, 0.0f}, r[3] = {0.05f, 0.05f, 0.05f}, h[3] = {0, 0, 0};
+        QVERIFY2(cycleSignal(cal(), 4, v, r, h, 0.04f, 2, &m, &e), qPrintable(e));
+        QCOMPARE(m.size(), 132);
+        QCOMPARE(getFloat(m, 0x0c), 0.2f);
+        QCOMPARE(getInt(m, 0x18), 1);                          // holds of 0 s: one point
+        QCOMPARE(getInt(m, 0x30), 1);
+        QVERIFY(getFloat(m, 0x3c) > 0 && getFloat(m, 0x40) < 0);
+        QCOMPARE(getFloat(m, 0x48), std::fabs(getFloat(m, 0x3c)) * 0.55f + 0.2f);
+        QCOMPARE(getInt(m, 0x64), 2);
+        // vertices in the wrong order are swapped once, as the vendor's software does
+        const float w[4] = {0.0f, -0.2f, 0.2f, 0.0f};
+        QByteArray m2;
+        QVERIFY(cycleSignal(cal(), 4, w, r, h, 0.04f, 2, &m2, &e));
+        const float bad[4] = {0.0f, 0.0f, 0.0f, 0.2f};   // no sweep to a first vertex, swapped or not
+        QVERIFY(!cycleSignal(cal(), 4, bad, r, h, 0.04f, 2, &m2, &e));
+    }
+
+    // impedance timing: the worked example (1 kHz) and the frame layout
+    void eis() {
+        const EisTiming t = eisTiming(1000.0);
+        QCOMPARE(t.perCycle, uint16_t(128));
+        QCOMPARE(t.stride, 9);
+        QCOMPARE(t.decimation, 1);
+        QCOMPARE(t.repeat, 1);
+        QVERIFY(std::fabs(t.samplePeriod - 7.0e-5) < 1e-15);
+        QVERIFY(std::fabs(t.frequency - 1004.464) < 1e-3);
+        QCOMPARE(t.cycleMax, 1000);
+        const EisTiming lo = eisTiming(1.0);
+        QVERIFY(!lo.high);
+        QVERIFY(std::fabs(lo.frequency - 1.0016) < 1e-3);   // the nearest the timer runs: 1.0016 Hz
+        QCOMPARE(lo.decimation, 117);
+        const QByteArray m = eisCreate(5, 1000.0, 0.01f);
+        QCOMPARE(m.size(), 60);
+        QCOMPARE(int(uint8_t(m[12])), 5);
+        QCOMPARE(int(uint8_t(m[13])), 2);
+        QCOMPARE(getShort(m, 14), uint16_t(128));
+        QCOMPARE(getFloat(m, 36), 0.01f);
+        QCOMPARE(getInt(m, 44), 1);
+        QCOMPARE(getInt(m, 52), 1);
+    }
+
+    void plans() {
+        echem::Step s;
+        s.kind = echem::Technique::Hold;
+        s.value = 0.1;
+        s.duration = 10;
+        s.interval = 0.1;
+        s.vsOcp = false;
+        Plan p;
+        QString e;
+        QVERIFY2(planStep(s, 0, cal(), PlanOptions(), &p, &e), qPrintable(e));
+        QCOMPARE(p.signalTag, uint8_t(3));
+        QCOMPARE(p.dtaqTag, uint8_t(4));
+        QCOMPARE(p.expectedPoints, 100u);
+        const QVector<uint16_t> codes = planCodes();
+        for (const QByteArray &m : p.setup + p.teardown) QVERIFY(codes.contains(getShort(m, 4)));
+        s.kind = echem::Technique::Current;
+        QVERIFY(!planStep(s, 0, cal(), PlanOptions(), &p, &e));   // not yet
+        QVERIFY(!planStep(s, 0, Calibration(), PlanOptions(), &p, &e));
+    }
+
+    // while measuring is off, no experiment message leaves, whatever the encoder makes
+    void experimentsOff() {
+        if (echem::G1010Instrument::experimentsEnabled()) QSKIP("measuring is on");
+        echem::G1010Link link(std::make_unique<Fake>());
+        QString e;
+        QByteArray sig;
+        QVERIFY(constSignal(cal(), 3, 0.1f, 10.0f, 0.1f, &sig, &e));
+        QVERIFY(!link.send(sig, nullptr, 100, &e));
+        QVERIFY(!link.send(create(MakeConst, 3), nullptr, 100, &e));
+        QVERIFY(echem::G1010Instrument::confirmedCodes().isEmpty());
+        echem::G1010Instrument inst;
+        echem::Step s;
+        std::atomic_bool stop{false};
+        QVERIFY(!inst.run(s, 0, [](const echem::Point &) {}, stop, &e));
+    }
+
+    // once measuring is on: every message any plan makes must be one confirmed on the instrument
+    void plansUseConfirmedCodesOnly() {
+        if (!echem::G1010Instrument::experimentsEnabled()) QSKIP("measuring is off until the recording confirms it");
+        const QSet<uint16_t> &ok = echem::G1010Instrument::confirmedCodes();
+        for (echem::Technique t : {echem::Technique::Ocp, echem::Technique::Hold, echem::Technique::Sweep, echem::Technique::Eis}) {
+            echem::Step s;
+            s.kind = t;
+            s.vsOcp = false;
+            Plan p;
+            QString e;
+            if (!planStep(s, 0, cal(), PlanOptions(), &p, &e)) continue;
+            for (const QByteArray &m : p.setup + p.teardown)
+                QVERIFY2(ok.contains(getShort(m, 4)), qPrintable(QString::number(getShort(m, 4), 16)));
+        }
+    }
+
+    // byte-for-byte vectors from the vendor software on the instrument: settings -> the message it sent
+    // (our own numbers taken from the recording; filled in from the 2026-12-18 dummy-cell session)
+    void vendorVectors() {
+        struct Vec {
+            const char *what;
+            QByteArray (*make)(const Calibration &);
+            const char *hex;
+        };
+        const QVector<Vec> vectors = {};
+        if (vectors.isEmpty()) QSKIP("no recorded vectors yet");
+        for (const Vec &v : vectors) QCOMPARE(v.make(cal()).toHex(), QByteArray(v.hex));
+    }
+
+    void dataPoints() {
+        QByteArray p(0x34, '\0');
+        p[0] = 0x34;
+        p[2] = p[3] = 4;
+        p[4] = 0x09;
+        p[5] = 0x01;
+        putInt(p, 8, 7);
+        p[12] = 9;
+        putFloat(p, 0x10, 0.7f);
+        putFloat(p, 0x14, 0.1f);
+        putFloat(p, 0x18, 5.0e-4f);
+        putFloat(p, 0x1c, 0.0999f);
+        p[0x29] = 0x04;
+        DataPoint d;
+        QVERIFY(parseDataPoint(p, &d));
+        QCOMPARE(d.index, 7u);
+        QCOMPARE(d.ieRange, 9);
+        QCOMPARE(d.t, 0.7f);
+        QCOMPARE(d.vsig, 0.1f);
+        QCOMPARE(d.im, 5.0e-4f);
+        QCOMPARE(d.vf, 0.0999f);
+        QCOMPARE(d.overload, uint16_t(4));
     }
 };
 
