@@ -122,6 +122,9 @@ SetupView::SetupView(QWidget *parent) : QWidget(parent) {
         auto *it = new QListWidgetItem(entries[i].title, methods_);
         it->setData(Qt::UserRole, i);
     }
+    // the list is long: it scrolls inside its own box (never sideways), the window does not
+    methods_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    methods_->setTextElideMode(Qt::ElideRight);
     lv->addWidget(methods_, 1);
     h->addWidget(left);
 
@@ -328,6 +331,7 @@ void SetupView::selectMethod(int entry) {
         if (methods_->item(r)->data(Qt::UserRole).toInt() == entry && methods_->item(r)->data(Qt::UserRole).isValid()) {
             methods_->blockSignals(true);
             methods_->setCurrentRow(r);
+            methods_->scrollToItem(methods_->item(r));
             methods_->blockSignals(false);
         }
     rebuildSteps();

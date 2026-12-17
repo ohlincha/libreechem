@@ -35,7 +35,12 @@ battery cycler possibly later). C++17/Qt6 (like LibreDrop); installers by GitHub
   result), `methods.*`, `transients.*` (CA, CP, charge–discharge; pages in `app/transientpages.*`); CLI `echemcheck`; tests
   `test_eis`, `test_transients`. Corrosion and kinetics (Tafel, LPR, cyclic polarisation, OCP, RDE, Mott–Schottky,
   charge transfer): `core/corrosion.*`, pages `app/corrosionpages.*`, Set up sequences + checks `core/corrosionseq.cpp`
-  (land on their page by help topic, `Sequence::topic`), simulator cells in `simcell.cpp` (`runKinetics`), `test_corrosion`. Screenshots: `LIBREECHEM_SHOT=out.png,SECONDS`,
+  (land on their page by help topic, `Sequence::topic`), simulator cells in `simcell.cpp` (`runKinetics`), `test_corrosion`.
+  Extras (DRT, Arrhenius/VTF, Cdl, electron transfer, pulse voltammetry, Anson, GITT/PITT): `core/drt.*`,
+  `voltammetry.*` (Cdl, electron transfer, pulse), `arrhenius.*`, `coulometry.*`, `gitt.*`, pages `app/extrapages.*`, CLI `cli/checkextra.cpp`, `test_extra`. Pages are grouped
+  (`PageId` in `sequence.h`, `pageGroup`); pages are placed by help topic (`pageTopic`/`pageOfTopic`), cell.json
+  stores the topic. `test_formulas` pins each formula to its paper's or standard's own values (Evans, Nicholson
+  Table I, Laviron, G59, G102, Boukamp, Bisquert, Schönleber): change a formula only with its test. Screenshots: `LIBREECHEM_SHOT=out.png,SECONDS`,
   `--method N FILE...`. Users include weak students: every result must pass its checks before it can be copied.
 - Don't call the converter LibreEchem.
 - `src/core`: `dta.*` (.DTA parser: settings, NOTES, TABLE blocks; CURVE1..n joined with a Cycle column by
