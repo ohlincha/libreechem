@@ -1,4 +1,5 @@
 #pragma once
+#include "app/format.h"
 // The methods' pages: each holds its inputs (files and numbers, as numbered steps), computes its result on every
 // change, and supplies the plots and the report lines.
 #include "app/plot.h"
@@ -97,5 +98,3 @@ QVector<View> spectrumViews(const echem::EisData &e, const echem::KkResult &kk, 
 View curveView(const echem::Curve &c, const QString &title = QString());
 
 QVector<Page *> makePages(QWidget *parent);
-QString formatQuantity(const echem::Quantity &q);
-QString formatValue(const echem::Quantity &q);   // without the unit

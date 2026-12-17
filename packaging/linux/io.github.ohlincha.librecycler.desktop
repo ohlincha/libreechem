@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=LibreCycler
+GenericName=Battery cycling
+Comment=Capacity, efficiency, fade, voltage profiles and dQ/dV of battery cycling tests
+Exec=LibreCycler %F
+Icon=io.github.ohlincha.librecycler
+Terminal=false
+Categories=Science;Chemistry;
+Keywords=Neware;battery;cycler;cycling;capacity;dQ/dV;coulombic efficiency;
+StartupWMClass=LibreCycler

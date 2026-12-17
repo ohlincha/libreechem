@@ -1,0 +1,37 @@
+<html><body>
+<h2>Methods and references</h2>
+<h3>Capacity and efficiency per cycle</h3>
+<p>The charge passed in each step is the cycler's own capacity count for that step; a cycle's charge and discharge
+capacities are the sums over its charge and discharge steps (a CC and a CV step of the same half add up).
+<b>Coulombic efficiency</b> is the second half of a cycle over the first: discharge over charge for a cell that starts
+discharged (cathode, full cell), charge over discharge for one that starts charged (anode half cell). <b>Energy
+efficiency</b> is the same for energy; the <b>mean voltages</b> are energy over charge, and their difference shows the
+voltage hysteresis (resistance and kinetics).</p>
+<p>When to trust it: the coulombic efficiency of a standard cycler channel is good to a few tenths of a per cent at
+best. Values above 100 % over many cycles mean the cycle is counted the wrong way round, a shuttle reaction, or a
+current offset, not a better cell. Telling 99.9 % from 99.99 % needs high-precision coulometry [1].</p>
+<h3>Retention and fade</h3>
+<p>Retention is each cycle's capacity (the half that comes back out) over the reference cycle's. The fade per cycle
+is a straight-line fit of retention against cycle number over the last stretch at one current (from the last change
+of current; the first cycle left out), with its standard error. Cycles to 80 % is the first cycle measured below
+80 %; when not reached, it is extrapolated from the fade, but only as far ahead as the cycles measured, and marked
+as extrapolated.</p>
+<p>When the current changes (a rate test) retention mixes rates: the program says so and fits the fade only at one
+current. Interruptions (no records for much longer than the test's rhythm, or a paused step) are listed, because the
+capacity often jumps after a pause.</p>
+<h3>dQ/dV</h3>
+<p>The charge passed is spread over voltage bins (5 mV by default) as the voltage moves, then smoothed over three
+bins. Constant-voltage parts carry no dV and are left out. Peaks mark phase transitions of the electrodes; their
+shift and shrinkage over cycling tell loss of lithium from loss of active material [2]. Read it from slow
+constant-current cycles (C/10 or slower): at high rates the resistance smears the peaks.</p>
+<h3>References</h3>
+<ol>
+<li>A. J. Smith, J. C. Burns, S. Trussler, J. R. Dahn, Precision measurements of the coulombic efficiency of
+lithium-ion batteries and of electrode materials for lithium-ion batteries, <i>J. Electrochem. Soc.</i> 157 (2010)
+A196–A202.</li>
+<li>I. Bloom, A. N. Jansen, D. P. Abraham, J. Knuth, S. A. Jones, V. S. Battaglia, G. L. Henriksen, Differential
+voltage analyses of high-power, lithium-ion cells: 1. Technique and application, <i>J. Power Sources</i> 139 (2005)
+295–303. doi:10.1016/j.jpowsour.2004.07.021</li>
+</ol>
+<p>Neware file layout as worked out by the NewareNDA project (BSD-3-Clause, © SES AI, Daniel Cogswell).</p>
+</body></html>

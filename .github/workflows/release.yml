@@ -45,12 +45,13 @@ jobs:
       - name: Install with apt and test
         run: |
           DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends ./dist/*.deb
-          dpkg -s dta-converter libreechem | grep -E '^(Package|Version|Depends|Recommends):'
+          dpkg -s dta-converter libreechem librecycler | grep -E '^(Package|Version|Depends|Recommends):'
           for f in /usr/bin/DTAConverter /usr/bin/dtaconvert /usr/share/applications/io.github.ohlincha.dtaconverter.desktop \
                    /usr/share/icons/hicolor/256x256/apps/io.github.ohlincha.dtaconverter.png /usr/share/doc/dta-converter/copyright \
                    /usr/bin/LibreEchem /usr/bin/echemcheck /usr/share/applications/io.github.ohlincha.libreechem.desktop \
                    /usr/share/icons/hicolor/256x256/apps/io.github.ohlincha.libreechem.png /usr/lib/udev/rules.d/60-libreechem.rules \
-                   /usr/share/doc/libreechem/copyright; do
+                   /usr/share/doc/libreechem/copyright /usr/bin/LibreCycler /usr/share/applications/io.github.ohlincha.librecycler.desktop \
+                   /usr/share/icons/hicolor/256x256/apps/io.github.ohlincha.librecycler.png /usr/share/doc/librecycler/copyright; do
             test -e "$f" || { echo "missing: $f"; exit 1; }
           done
           dtaconvert convert --xlsx --csv --out out tests/data || true
@@ -162,6 +163,16 @@ jobs:
           env -u QT_PLUGIN_PATH QT_QPA_PLATFORM=offscreen LIBREECHEM_DATA="$PWD/le-data" LIBREECHEM_VIEW=measure LIBREECHEM_RUN=1 \
             LIBREECHEM_SIM_SPEED=20000 LIBREECHEM_SHOT=shot2.png,15 "$APP/Contents/MacOS/LibreEchem"
           test -s shot2.png
+          APP=dist-mac/LibreCycler.app
+          macdeployqt "$APP" -libpath="$QT_ROOT_DIR/lib"
+          cp "$QT_ROOT_DIR/plugins/platforms/libqoffscreen.dylib" "$APP/Contents/PlugIns/platforms/"
+          install_name_tool -add_rpath @loader_path/../../Frameworks "$APP/Contents/PlugIns/platforms/libqoffscreen.dylib"
+          codesign --force --deep --sign - "$APP"
+          codesign --verify --deep --strict "$APP"
+          lipo -archs "$APP/Contents/MacOS/LibreCycler"
+          env -u QT_PLUGIN_PATH QT_QPA_PLATFORM=offscreen HOME="$PWD/lc-home" LIBRECYCLER_RUN=1 LIBRECYCLER_SIM_SPEED=200000 \
+            LIBRECYCLER_SHOT=shot3.png,8 "$APP/Contents/MacOS/LibreCycler"
+          test -s shot3.png
       - name: dmg
         run: |
           mkdir -p dist
@@ -175,6 +186,7 @@ jobs:
           }
           mk dist-mac/DTAConverter.app "DTA Converter" DTA-Converter
           mk dist-mac/LibreEchem.app "LibreEchem" LibreEchem
+          mk dist-mac/LibreCycler.app "LibreCycler" LibreCycler
       - uses: actions/upload-artifact@v4
         with: { name: macos-dmg, path: "dist/*-macOS-universal.dmg", if-no-files-found: error }
 
@@ -197,7 +209,7 @@ jobs:
           tag="${GITHUB_REF#refs/tags/}"
           gh release view "$tag" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 ||
             gh release create "$tag" -R "$GITHUB_REPOSITORY" --title "LibreEchem ${tag#v}" \
-              --notes "LibreEchem ${tag#v} (analysis and measurement, with checks) and DTA Converter (Gamry .DTA files to Excel and CSV). Installers for Windows (LibreEchem also Windows 7), macOS and Linux."
+              --notes "LibreEchem ${tag#v} (analysis and measurement, with checks), LibreCycler (battery cycling: Neware files, capacity, fade, dQ/dV; in the LibreEchem installer on Windows) and DTA Converter (Gamry .DTA files to Excel and CSV). Installers for Windows (LibreEchem also Windows 7), macOS and Linux."
           gh release upload "$tag" files/*.deb files/*.exe files/*.dmg -R "$GITHUB_REPOSITORY" --clobber
 
   apt:
