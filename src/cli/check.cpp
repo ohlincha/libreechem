@@ -22,6 +22,7 @@
 //   echemcheck --mott-schottky [--eps E] FILE...       flat-band potential, carrier density
 //   echemcheck --kinetics [--corroding --b MV] FILE    exchange current (or icorr) from the charge-transfer resistance
 //   echemcheck --simulate tafel|lpr|cycpol|corpot|rde|mottschottky|kinetics DIR   the simulator's run, written to DIR
+//   --drt, --cdl, --electron-transfer, --anson, --pulse, --gitt, --arrhenius: see checkextra.cpp
 //   Exit status: 0 done; 1 a file could not be read; 2 usage; 3 a result is not reportable (its values are withheld)
 #include "core/checks.h"
 #include "core/corrosion.h"
@@ -37,6 +38,9 @@
 #include <QTextStream>
 
 using namespace echem;
+
+// the modes of the analyses in extrapages (checkextra.cpp): returns the exit status, or −1 when args name none of them
+int extraModes(QStringList args, QTextStream &out);
 
 int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
@@ -119,6 +123,7 @@ int main(int argc, char **argv) {
         print(r.findings);
         return r.reportable() ? 0 : 3;
     };
+    if (const int st = extraModes(args, out); st >= 0) return st;   // --drt, --cdl, --electron-transfer, ... (checkextra.cpp)
     // corrosion and electrode kinetics (core/corrosion.h)
     if (!args.isEmpty() && args[0] == QLatin1String("--simulate") && args.size() == 3) {   // a kinetics sequence on the simulator
         const Sequence seq = kineticsSequence(args[1]);

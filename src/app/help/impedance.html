@@ -13,9 +13,19 @@ the program warns from about 1 MΩ. Shield the cell and keep the leads short; th
 <h3>Circuits</h3>
 <p>Elements: <b>R</b> resistor, <b>C</b> capacitor, <b>L</b> inductor, <b>Q</b> constant-phase element
 (Z = 1/(Q(jω)<sup>n</sup>); n = 1 is a capacitor), <b>W</b> semi-infinite Warburg (diffusion), <b>Ws</b> and
-<b>Wo</b> finite-length Warburg (transmissive and reflective boundary). <code>-</code> joins elements in series,
+<b>Wo</b> finite-length Warburg (transmissive boundary: R·tanh√(jωτ)/√(jωτ); reflective boundary:
+R·coth√(jωτ)/√(jωτ)), <b>G</b> Gerischer, R/√(1 + jωτ): a reaction coupled to diffusion [8], <b>T</b> transmission
+line of a porous electrode, √(R<sub>ion</sub>Z<sub>s</sub>)·coth√(R<sub>ion</sub>/Z<sub>s</sub>), with R<sub>ion</sub> the
+electrolyte resistance along the pores and Z<sub>s</sub> = R<sub>ct</sub>‖Q the whole pore wall [9, 10], <b>Tb</b> the same
+with blocking pore walls (Z<sub>s</sub> = Q), <b>H</b> Havriliak–Negami, R/(1 + (jωτ)<sup>a</sup>)<sup>b</sup> [11]
+(b = 1: a Cole–Cole arc, the same as R‖Q). <code>-</code> joins elements in series,
 <code>p(a,b)</code> puts them in parallel. Example: <code>R0-p(R1,Q1)-W1</code> is an electrolyte resistance, one
 arc and a diffusion tail.</p>
+<p>Presets for common cells: one or two arcs, blocking electrodes, Randles with CPE, finite diffusion, a coated metal
+(coating capacitance, pore resistance, then the reaction under the coating), an inductive loop (adsorbed
+intermediates in corrosion), a battery electrode (surface film, charge transfer, diffusion into the particles),
+Gerischer, porous electrodes with and without reaction, and a Havriliak–Negami arc. Build… draws the circuit and
+adds any element by clicking.</p>
 <p>When a spectrum is opened, LibreEchem fits eight common circuits and picks the simplest one that describes the
 data, using the Bayesian information criterion [5], which penalises every extra parameter. A circuit is a
 hypothesis about the cell: choose another if the system calls for it, and check that each element means something
@@ -51,4 +61,12 @@ validity tests, <i>Electrochim. Acta</i> 131 (2014) 20.<br>
 [6] G. J. Brug, A. L. G. van den Eeden, M. Sluyters-Rehbach, J. H. Sluyters, The analysis of electrode impedances
 complicated by the presence of a constant phase element, <i>J. Electroanal. Chem.</i> 176 (1984) 275.<br>
 [7] D. W. Marquardt, An algorithm for least-squares estimation of nonlinear parameters, <i>J. Soc. Ind. Appl.
-Math.</i> 11 (1963) 431.</p>
+Math.</i> 11 (1963) 431.<br>
+[8] B. A. Boukamp, H. J. M. Bouwmeester, Interpretation of the Gerischer impedance in solid state ionics, <i>Solid State
+Ionics</i> 157 (2003) 29.<br>
+[9] R. de Levie, On porous electrodes in electrolyte solutions: I. Capacitance effects, <i>Electrochim. Acta</i> 8 (1963)
+751.<br>
+[10] J. Bisquert, Influence of the boundaries in the impedance of porous film electrodes, <i>Phys. Chem. Chem. Phys.</i> 2
+(2000) 4185.<br>
+[11] S. Havriliak, S. Negami, A complex plane representation of dielectric and mechanical relaxation processes in some
+polymers, <i>Polymer</i> 8 (1967) 161.</p>

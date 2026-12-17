@@ -1,0 +1,173 @@
+#include "core/arrhenius.h"
+
+#include "core/lsq.h"
+#include "core/regress.h"
+
+#include <QFileInfo>
+#include <QRegularExpression>
+#include <algorithm>
+#include <cmath>
+
+namespace echem {
+
+namespace {
+Finding make(Finding::Level l, const QString &t, const QString &a = {}) { return Finding{l, t, a}; }
+}  // namespace
+
+double temperatureOf(const Meta &m) {
+    const double t = m.setting(QStringLiteral("TEMP"));
+    if (std::isfinite(t)) return t;
+    static const QRegularExpression c(QStringLiteral("(?<![\\d.])(-?\\d{1,3}(?:[.,]\\d+)?)\\s*(?:°\\s*C|deg\\s*C|C)(?![a-zA-Z])"));
+    static const QRegularExpression k(QStringLiteral("(?<![\\d.])(\\d{3}(?:[.,]\\d+)?)\\s*K(?![a-zA-Z])"));
+    for (const QString &s : {m.title, QFileInfo(m.path).completeBaseName()}) {
+        QRegularExpressionMatch x = c.match(s);
+        if (x.hasMatch()) return x.captured(1).replace(',', '.').toDouble();
+        x = k.match(s);
+        if (x.hasMatch()) return x.captured(1).replace(',', '.').toDouble() - 273.15;
+    }
+    return kNaN;
+}
+
+Result conductivityTemperature(const ArrheniusInput &in, ArrheniusDetail *detail) {
+    Result r;
+    ArrheniusDetail d;
+    auto done = [&]() {
+        if (detail) *detail = d;
+        return r;
+    };
+    const int n = int(in.spectra.size());
+    if (n == 0) {
+        r.findings << make(Finding::Stop, QStringLiteral("Open impedance spectra of one sample at three or more temperatures."));
+        return done();
+    }
+    // without thickness/area or a cell constant the conductance 1/R stands in for σ: the activation energy and T0 are
+    // the same (σ = k/R with k fixed), only σ itself and the prefactor need the geometry
+    const bool geometry = (in.thicknessCm > 0 && in.areaCm2 > 0) || in.cellConstantPerCm > 0;
+    d.relative = !geometry;
+    QVector<double> x, y;   // 1/T, ln σ
+    for (int k = 0; k < n; ++k) {
+        const EisData &e = in.spectra[k];
+        const QString name = QFileInfo(e.meta.path).fileName();
+        const double tc = k < in.tempC.size() && std::isfinite(in.tempC[k]) ? in.tempC[k] : temperatureOf(e.meta);
+        const Result c = geometry ? conductivity(e, in.thicknessCm, in.areaCm2, in.cellConstantPerCm, in.bulkArc)
+                                  : conductivity(e, kNaN, kNaN, 1.0, in.bulkArc);   // k = 1/cm: σ in S/cm = 1/R in S
+        double sigma = kNaN, res = kNaN;
+        if (c.reportable()) {
+            for (const Quantity &q : c.values) {
+                if (q.name == QLatin1String("Conductivity")) sigma = q.value * 1e-3;   // mS/cm
+                if (q.name == QLatin1String("Resistance")) res = q.value;
+            }
+        } else {
+            for (const Finding &f : c.findings)
+                if (f.level == Finding::Stop) {
+                    r.findings << make(Finding::Warning, QStringLiteral("%1 is left out: %2").arg(name, f.text), f.advice);
+                    break;
+                }
+        }
+        d.tK << tc + 273.15;
+        d.sigma << sigma;
+        d.r << res;
+        const bool ok = std::isfinite(tc) && sigma > 0;
+        d.used << ok;
+        if (!std::isfinite(tc))
+            r.findings << make(Finding::Stop, QStringLiteral("%1: no temperature.").arg(name),
+                               QStringLiteral("Enter it in the table (or name the file e.g. \"PEO 60C\")."));
+        if (ok) x << 1 / (tc + 273.15), y << std::log(sigma);
+    }
+    if (blocks(r.findings)) return done();
+    if (x.size() < 3) {
+        r.findings << make(Finding::Stop, QStringLiteral("%1 temperature(s) with a conductivity: an activation energy needs three or more.").arg(x.size()),
+                           QStringLiteral("Measure at 5 or more temperatures, letting the cell settle 30–60 min at each."));
+        return done();
+    }
+    double tmin = INFINITY, tmax = -INFINITY;
+    for (int k = 0; k < n; ++k)
+        if (d.used[k]) tmin = std::min(tmin, d.tK[k]), tmax = std::max(tmax, d.tK[k]);
+    if (tmax - tmin < 20)
+        r.findings << make(Finding::Warning, QStringLiteral("The temperatures span %1 K: the slope is poorly defined.").arg(tmax - tmin, 0, 'f', 0),
+                           QStringLiteral("Span 40 K or more."));
+    {   // the same temperature twice with very different conductivity: not one sample, or not settled
+        QVector<double> seen;
+        for (int k = 0; k < x.size(); ++k)
+            for (int j = 0; j < k; ++j)
+                if (std::abs(1 / x[k] - 1 / x[j]) < 0.5 && std::abs(y[k] - y[j]) > 0.1)
+                    seen << 1 / x[k];
+        if (!seen.isEmpty())
+            r.findings << make(Finding::Warning, QStringLiteral("At %1 °C two spectra differ by more than 10 % in conductivity: the cell had "
+                                                                "not settled, or heating and cooling differ (hysteresis).").arg(seen.first() - 273.15, 0, 'f', 0),
+                               QStringLiteral("Wait longer at each temperature; report heating and cooling separately."));
+    }
+    // Arrhenius: ln σ = ln A − Ea/(R T)
+    const rg::Line l = rg::fitLine(x, y);
+    d.ea = -l.slope * rg::kGas / 1e3, d.eaErr = l.slopeErr * rg::kGas / 1e3, d.lnA = l.intercept, d.r2 = l.r2;
+    d.curved = x.size() >= 4 && rg::curved(x, y, 0, int(x.size()) - 1);
+    if (!(d.ea > 0))
+        r.findings << make(Finding::Warning, QStringLiteral("The conductivity does not rise with temperature."),
+                           QStringLiteral("Check the temperatures entered and that every spectrum is of the same sample."));
+    // VTF on ln σ: ln A − ½ ln T − B/(T − T0)
+    if (x.size() >= 4) {
+        QVector<double> T;
+        for (double v : x) T << 1 / v;
+        std::function<double(const QVector<double> &, double)> model = [](const QVector<double> &p, double t) {
+            return p[0] - 0.5 * std::log(t) - p[1] / (t - p[2]);
+        };
+        double best = INFINITY;
+        LsqResult bestFit;
+        for (double t0 : {tmin - 150.0, tmin - 100.0, tmin - 60.0, tmin - 30.0}) {
+            if (t0 <= 0) continue;
+            // starting A and B from a straight line in 1/(T − T0)
+            QVector<double> u, w;
+            for (int k = 0; k < T.size(); ++k) u << 1 / (T[k] - t0), w << y[k] + 0.5 * std::log(T[k]);
+            const rg::Line g = rg::fitLine(u, w);
+            if (!(g.slope < 0)) continue;
+            const LsqResult f = lsqFit(model, T, y, {g.intercept, -g.slope, t0}, {-1e3, 1, 0}, {1e3, 1e5, tmin - 5});
+            if (f.ok && f.ssr < best) best = f.ssr, bestFit = f;
+        }
+        if (bestFit.ok) {
+            d.vtf = true;
+            d.vA = std::exp(bestFit.p[0]);
+            d.vB = bestFit.p[1], d.vBErr = bestFit.err[1];
+            d.vT0 = bestFit.p[2], d.vT0Err = bestFit.err[2];
+            d.eaVtf = d.vB * rg::kGas / 1e3, d.eaVtfErr = d.vBErr * rg::kGas / 1e3;
+            LsqResult arr;
+            arr.p = {0, 0};
+            arr.n = int(x.size());
+            arr.ssr = 0;
+            for (int k = 0; k < x.size(); ++k) arr.ssr += std::pow(y[k] - l.at(x[k]), 2);
+            d.aicArr = arr.aic();
+            d.aicVtf = bestFit.aic();
+            d.vtfBetter = std::isfinite(d.aicVtf) && d.aicVtf < d.aicArr - 2 && d.vT0Err < 0.5 * d.vT0 && d.vT0 > 0;
+        }
+    }
+    if (d.curved || d.r2 < 0.995) {
+        r.findings << make(Finding::Warning,
+                           d.vtfBetter ? QStringLiteral("ln σ against 1/T is curved and the VTF form describes it better (T₀ = %1 K): "
+                                                        "ion motion coupled to the host's segmental motion (polymer, glass-forming "
+                                                        "liquid). The Arrhenius Ea is an average over the range.").arg(d.vT0, 0, 'f', 0)
+                                       : QStringLiteral("ln σ against 1/T is not straight (r² = %1): a phase change (e.g. melting of a "
+                                                        "crystalline polymer) or VTF behaviour; one activation energy does not describe "
+                                                        "the whole range.").arg(d.r2, 0, 'f', 4),
+                           QStringLiteral("Report Ea for each straight part separately, or the VTF parameters."));
+    }
+    r.findings << make(Finding::Note, QStringLiteral("Arrhenius in the form σ = A·exp(−Ea/RT); the form σT = A·exp(−Ea/RT) gives an "
+                                                     "Ea larger by about RT (≈ 2.6 kJ/mol near room temperature)."));
+    r.values << Quantity{QStringLiteral("Activation energy (Arrhenius)"), QStringLiteral("kJ/mol"), d.ea, d.eaErr};
+    r.values << Quantity{QStringLiteral("Activation energy (Arrhenius)"), QStringLiteral("eV"), d.ea * 1e3 / 96485.33212, d.eaErr * 1e3 / 96485.33212};
+    r.values << Quantity{QStringLiteral("r² (Arrhenius)"), QString(), d.r2, 0};
+    if (d.vtf) {
+        r.values << Quantity{QStringLiteral("Pseudo-activation energy (VTF)"), QStringLiteral("kJ/mol"), d.eaVtf, d.eaVtfErr};
+        r.values << Quantity{QStringLiteral("T₀ (VTF)"), QStringLiteral("K"), d.vT0, d.vT0Err};
+    }
+    for (int k = 0; k < n; ++k)
+        if (d.used[k] && !d.relative)
+            r.values << Quantity{QStringLiteral("σ at %1 °C").arg(d.tK[k] - 273.15, 0, 'f', 1), QStringLiteral("mS/cm"), d.sigma[k] * 1e3, 0};
+        else if (d.used[k])
+            r.values << Quantity{QStringLiteral("R at %1 °C").arg(d.tK[k] - 273.15, 0, 'f', 1), QStringLiteral("Ω"), d.r[k], 0};
+    if (d.relative)
+        r.findings << make(Finding::Note, QStringLiteral("No thickness and area (or cell constant): the fit uses the conductance 1/R. "
+                                                         "Ea and T₀ do not depend on the geometry; σ itself does."),
+                           QStringLiteral("Enter thickness and area for the conductivities."));
+    return done();
+}
+
+}  // namespace echem

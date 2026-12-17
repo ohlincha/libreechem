@@ -33,9 +33,13 @@ QString techniqueTag(const Step &s) {
     switch (s.kind) {
     case Technique::Ocp: return QStringLiteral("OCP");
     case Technique::Eis: return QStringLiteral("EIS");
-    case Technique::Hold: return QStringLiteral("CA");
-    case Technique::Current: return s.reverseS > 0 ? QStringLiteral("±I") : QStringLiteral("CP");
-    case Technique::Sweep: return s.lsv ? QStringLiteral("LSV") : QStringLiteral("CV");
+    case Technique::Hold: return s.steps > 0 ? QStringLiteral("PITT") : s.coulometry ? QStringLiteral("CC") : QStringLiteral("CA");
+    case Technique::Current:
+        return s.pulses > 0 ? QStringLiteral("GITT") : s.reverseS > 0 ? QStringLiteral("±I") : QStringLiteral("CP");
+    case Technique::Sweep:
+        if (s.pulse == Step::Dpv) return QStringLiteral("DPV");
+        if (s.pulse == Step::Swv) return QStringLiteral("SWV");
+        return s.lsv ? QStringLiteral("LSV") : QStringLiteral("CV");
     }
     return {};
 }
@@ -60,8 +64,16 @@ QString stepSummary(const SequenceStep &q) {
                    QStringLiteral("%1 mV rms").arg(s.vacMv);
         return engineering(s.fStart, QStringLiteral("Hz")) + QStringLiteral(" → ") + engineering(s.fEnd, QStringLiteral("Hz")) + dot +
                QStringLiteral("%1 points/decade").arg(s.perDecade) + dot + QStringLiteral("%1 mV rms").arg(s.vacMv) + dot +
-               (s.vdc == 0 && s.vsOcp ? QStringLiteral("at OCP") : QStringLiteral("at ") + mv(s.vdc) + vs(s));
+               (s.vdc == 0 && s.vsOcp ? QStringLiteral("at OCP") : QStringLiteral("at ") + mv(s.vdc) + vs(s)) +
+               (std::isfinite(s.tempC) ? dot + QStringLiteral("%1 °C").arg(s.tempC) : QString());
     case Technique::Hold: {
+        if (s.steps > 0)
+            return mv(s.value) + vs(s) + QStringLiteral(" + %1 steps of ").arg(s.steps) + mv(s.stepV) + dot + duration(s.duration) +
+                   QStringLiteral(" each") + dot + QStringLiteral("point every ") + duration(s.interval);
+        if (s.coulometry)
+            return mv(s.value) + vs(s) + QStringLiteral(" for ") + duration(s.duration) +
+                   (s.step2S > 0 ? QStringLiteral(", then ") + mv(s.step2V) + QStringLiteral(" for ") + duration(s.step2S) : QString()) + dot +
+                   QStringLiteral("charge, point every ") + engineering(s.interval, QStringLiteral("s"));
         QString t = mv(s.value) + vs(s) + dot +
                     (q.untilSteady && q.eisEveryS > 0 ? QStringLiteral("until t₊ is steady (≤ %1)").arg(duration(s.duration))
                                                      : duration(s.duration)) +
@@ -70,6 +82,10 @@ QString stepSummary(const SequenceStep &q) {
         return t;
     }
     case Technique::Current:
+        if (s.pulses > 0)
+            return QStringLiteral("%1 pulses of ").arg(s.pulses) + engineering(s.value, QStringLiteral("A")) + dot + duration(s.duration) +
+                   QStringLiteral(" on, ") + duration(s.restS) + QStringLiteral(" rest") + dot + QStringLiteral("a point every ") +
+                   duration(s.interval);
         if (s.reverseS > 0) {
             QString t = QStringLiteral("±") + engineering(std::abs(s.value), QStringLiteral("A")) + dot +
                         QStringLiteral("reverse every ") + duration(s.reverseS) + dot + QStringLiteral("%1 cycles").arg(s.cycles);
@@ -80,6 +96,14 @@ QString stepSummary(const SequenceStep &q) {
         return engineering(s.value, QStringLiteral("A")) + dot + duration(s.duration) + dot + QStringLiteral("a point every ") +
                duration(s.interval);
     case Technique::Sweep:
+        if (s.pulse != Step::NoPulse) {
+            QString t = mv(s.vInit) + QStringLiteral(" → ") + mv(s.v1) + vs(s) + dot + QStringLiteral("%1 mV steps").arg(s.vStep * 1e3) + dot +
+                        QStringLiteral("%1 mV pulses").arg(s.pulseMv) + dot +
+                        (s.pulse == Step::Dpv ? QStringLiteral("%1 ms every %2 s").arg(s.pulseS * 1e3).arg(s.periodS)
+                                              : engineering(1 / (2 * s.pulseS), QStringLiteral("Hz")));
+            if (std::isfinite(s.conc)) t += dot + QStringLiteral("%1 %2").arg(s.conc).arg(s.concUnit);
+            return t;
+        }
         if (s.lsv)
             return mv(s.vInit) + QStringLiteral(" → ") + mv(s.v1) + vs(s) + dot + engineering(s.rate, QStringLiteral("V/s")) +
                    (s.rpm > 0 ? dot + QStringLiteral("%1 rpm").arg(s.rpm) : QString());
@@ -99,9 +123,10 @@ QString stepSummary(const SequenceStep &q) {
 static double stepSeconds(const SequenceStep &q) {
     const Step &s = q.step;
     switch (s.kind) {
-    case Technique::Ocp:
-    case Technique::Hold: return s.duration;
-    case Technique::Current: return s.reverseS > 0 ? 2 * s.reverseS * s.cycles : s.duration;
+    case Technique::Ocp: return s.duration;
+    case Technique::Hold: return s.steps > 0 ? s.steps * s.duration : s.duration + (s.coulometry ? s.step2S : 0);
+    case Technique::Current:
+        return s.pulses > 0 ? s.pulses * (s.duration + s.restS) : s.reverseS > 0 ? 2 * s.reverseS * s.cycles : s.duration;
     case Technique::Eis: {
         const int n = std::max(2, int(std::round(std::abs(std::log10(s.fStart / s.fEnd)) * s.perDecade)) + 1);
         double t = 0;
@@ -110,6 +135,10 @@ static double stepSeconds(const SequenceStep &q) {
         return t;
     }
     case Technique::Sweep: {
+        if (s.pulse != Step::NoPulse) {
+            const double n = s.vStep > 0 ? std::round(std::abs(s.v1 - s.vInit) / s.vStep) + 1 : 0;
+            return n * (s.pulse == Step::Dpv ? s.periodS : 2 * s.pulseS);
+        }
         double span = std::abs(s.v1 - s.vInit);
         // vInit → limit 1, then each cycle limit 1 → limit 2 → limit 1, the last one ending at vFinal instead
         if (!s.lsv && s.cycles > 0) span += s.cycles * 2 * std::abs(s.v1 - s.v2) - std::abs(s.v2 - s.v1) + std::abs(s.v2 - s.vFinal);
@@ -187,6 +216,30 @@ Sequence singleTechnique(Technique t) {
                                      : -1;
     s.steps << q;
     return s;
+}
+
+QString pageTopic(int page) {
+    static const char *topics[] = {"impedance", "drt", "conductivity", "arrhenius", "macmullin", "transference", "window",
+                                   "cv", "cdl", "electrontransfer", "pulse", "chronoamperometry", "chronocoulometry",
+                                   "galvanostatic", "chargedischarge", "gitt",
+                                   "corrosion", "rde", "mottschottky", "kinetics",
+                                   "cellconstant", "instrument"};
+    static_assert(sizeof(topics) / sizeof(topics[0]) == PageCount);
+    return page >= 0 && page < PageCount ? QString::fromLatin1(topics[page]) : QString();
+}
+
+QString pageGroup(int page) {
+    if (page < PageCv) return QStringLiteral("Impedance and transport");
+    if (page < PageGalvanostatic) return QStringLiteral("Voltammetry and steps");
+    if (page < PageCorrosion) return QStringLiteral("Batteries");
+    if (page < PageCellConstant) return QStringLiteral("Corrosion and kinetics");
+    return QStringLiteral("Calibration");
+}
+
+int pageOfTopic(const QString &topic) {
+    for (int p = 0; p < PageCount; ++p)
+        if (pageTopic(p) == topic) return p;
+    return -1;
 }
 
 Sequence defaultSequence(int page) {
@@ -329,9 +382,130 @@ Sequence defaultSequence(int page) {
         s.simCell = SimInstrument::ResistorCell;
         s.steps << spectrum(QStringLiteral("Impedance spectrum"), 1e6, 1);
         break;
-    default: return singleTechnique(Technique::Eis);
+    default:
+        if (!extraSequence(page, &s)) return singleTechnique(Technique::Eis);
     }
     return s;
+}
+
+// the sequences of the analyses added in 0.7 (PageDrt ... PageArrhenius: DRT, double-layer capacitance, electron transfer,
+// chronocoulometry, pulse voltammetry, GITT/PITT, conductivity against temperature)
+bool extraSequence(int page, Sequence *out) {
+    Sequence &s = *out;
+    s.page = page;
+    s.steps.clear();
+    auto cvStep = [](const QString &name, double lo, double hi, const QVector<double> &rates, int cycles) {
+        SequenceStep cv;
+        cv.step.kind = Technique::Sweep;
+        cv.step.name = name;
+        cv.step.vsOcp = false;
+        cv.step.vInit = lo;
+        cv.step.v1 = hi;
+        cv.step.v2 = lo;
+        cv.step.vFinal = lo;
+        cv.step.rate = rates.first();
+        cv.step.rates = rates;
+        cv.step.vStep = 0.001;
+        cv.step.cycles = cycles;
+        cv.step.areaCm2 = 0.0707;   // 3 mm disc
+        cv.analysed = true;
+        return cv;
+    };
+    switch (page) {
+    case PageDrt:   // distribution of relaxation times
+        s.name = QStringLiteral("Relaxation times (DRT)");
+        s.simCell = SimInstrument::SodiumCell;
+        s.steps << rest(1800) << spectrum(QStringLiteral("Impedance spectrum"), 1e6, 0.1);
+        return true;
+    case PageCdl:   // double-layer capacitance: a window without reactions, several rates
+        s.name = QStringLiteral("Double-layer capacitance");
+        s.simCell = SimInstrument::RedoxCell;
+        s.steps << rest(60) << cvStep(QStringLiteral("Voltammograms in the double-layer window"), -0.1, 0.1, {0.01, 0.02, 0.05, 0.1, 0.2}, 2);
+        return true;
+    case PageElectronTransfer:   // electron transfer: the couple's peaks at rates up to 1 V/s
+        s.name = QStringLiteral("Electron transfer rate");
+        s.simCell = SimInstrument::RedoxCell;
+        s.steps << rest(60) << cvStep(QStringLiteral("Voltammograms"), 0, 0.8, {0.02, 0.05, 0.1, 0.2, 0.5, 1.0}, 2);
+        return true;
+    case PageChronocoulometry: {   // chronocoulometry: a pre-step where nothing reacts, then a double step
+        s.name = QStringLiteral("Chronocoulometry");
+        s.simCell = SimInstrument::RedoxCell;
+        SequenceStep pre;
+        pre.step.kind = Technique::Hold;
+        pre.step.name = QStringLiteral("Pre-step");
+        pre.step.vsOcp = false;
+        pre.step.value = 0.0;
+        pre.step.duration = 10;
+        pre.step.interval = 0.1;
+        pre.step.areaCm2 = 0.0707;
+        SequenceStep cc;
+        cc.step.kind = Technique::Hold;
+        cc.step.name = QStringLiteral("Double step");
+        cc.step.coulometry = true;
+        cc.step.vsOcp = false;
+        cc.step.value = 0.7;
+        cc.step.duration = 1;
+        cc.step.step2V = 0.0;
+        cc.step.step2S = 1;
+        cc.step.interval = 0.002;
+        cc.step.areaCm2 = 0.0707;
+        cc.analysed = true;
+        s.steps << rest(60) << pre << cc;
+        return true;
+    }
+    case PagePulse: {   // differential pulse voltammetry: a blank and five standards (the solution changed between steps)
+        s.name = QStringLiteral("Pulse voltammetry");
+        s.simCell = SimInstrument::RedoxCell;
+        s.steps << rest(60);
+        for (double c : {0.0, 2.0, 4.0, 6.0, 8.0, 10.0}) {
+            SequenceStep d;
+            d.step.kind = Technique::Sweep;
+            d.step.pulse = Step::Dpv;
+            d.step.name = c == 0 ? QStringLiteral("Blank") : QStringLiteral("Standard %1 µM").arg(c);
+            d.step.vsOcp = false;
+            d.step.vInit = 0.2;
+            d.step.v1 = 0.6;
+            d.step.vStep = 0.005;
+            d.step.pulseMv = 50;
+            d.step.pulseS = 0.05;
+            d.step.periodS = 0.5;
+            d.step.areaCm2 = 0.0707;
+            d.step.conc = c;
+            d.step.concUnit = QStringLiteral("µM");
+            d.analysed = true;
+            s.steps << d;
+        }
+        return true;
+    }
+    case PageGitt: {   // GITT: current pulses with rests on an insertion electrode
+        s.name = QStringLiteral("GITT / PITT");
+        s.simCell = SimInstrument::IntercalationCell;
+        SequenceStep g;
+        g.step.kind = Technique::Current;
+        g.step.name = QStringLiteral("GITT pulses");
+        g.step.value = 340e-6;
+        g.step.duration = 60;
+        g.step.restS = 900;
+        g.step.pulses = 20;
+        g.step.interval = 2;
+        g.step.areaCm2 = 1;
+        g.analysed = true;
+        s.steps << rest(600) << g;
+        return true;
+    }
+    case PageArrhenius:   // conductivity against temperature: a spectrum at each temperature after it settles
+        s.name = QStringLiteral("Conductivity vs temperature");
+        s.simCell = SimInstrument::BlockingCell;
+        for (double t : {25.0, 35.0, 45.0, 55.0, 65.0, 75.0}) {
+            SequenceStep r = rest(1800);
+            r.step.name = QStringLiteral("Settle at %1 °C").arg(t);
+            SequenceStep e = spectrum(QStringLiteral("Spectrum %1 °C").arg(t), 1e6, 10);
+            e.step.tempC = t;
+            s.steps << r << e;
+        }
+        return true;
+    default: return false;
+    }
 }
 
 QString stepFileName(int k, const SequenceStep &s) {

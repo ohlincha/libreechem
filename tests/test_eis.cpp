@@ -587,7 +587,7 @@ private slots:
     void simulatorCvRates() {
         // the built-in CV run: the simulator's redox couple through five scan rates in one file, read back, split by
         // rate and analysed: b near 0.5 and D near the model's 2.4e-5 cm²/s
-        const Sequence seq = defaultSequence(5);
+        const Sequence seq = defaultSequence(PageCv);
         QCOMPARE(seq.simCell, SimInstrument::RedoxCell);
         const Step st = seq.steps.last().step;
         QCOMPARE(sweepRates(st).size(), 5);

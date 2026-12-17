@@ -1,0 +1,37 @@
+<h2>Relaxation times (DRT)</h2>
+<p>Turns an impedance spectrum into a distribution of relaxation times γ(τ): each process (bulk, grain boundary,
+interface, charge transfer) shows as a peak at its time constant τ = 1/(2πf), with its resistance as the area under the
+peak. It separates processes whose arcs overlap in the Nyquist plot, without choosing a circuit first.</p>
+<h3>Measuring</h3>
+<ul>
+<li>A stable cell (check the drift with two spectra in a row), 10 points per decade, over five decades or more
+(e.g. 1 MHz to 0.1 Hz).</li>
+<li>The spectrum must pass the Kramers–Kronig check: the DRT of a drifting cell shows peaks that are not there.</li>
+</ul>
+<h3>Calculation</h3>
+<p>Z(ω) = R<sub>∞</sub> + jωL + ∫ γ(ln τ)/(1 + jωτ) d ln τ, with γ ≥ 0 written as piecewise-linear functions on a
+grid of ln τ that reaches half a decade beyond the measured range [1]. Real and imaginary parts are fitted together,
+each residual divided by |Z|, with Tikhonov regularisation on the first derivative of γ [1, 2]. The regularisation
+parameter λ is taken at the corner of the L-curve [3]; generalised cross-validation [4] is the fallback. On the lab's
+spectra cross-validation mostly chose the weakest regularisation and split arcs into many small peaks, so the L-curve is
+the default. λ can be set by hand. The grey curves are γ at λ/3 and 3λ: a peak that changes much between them is not
+well defined, and its resistance's uncertainty comes from that spread.</p>
+<h3>What is checked</h3>
+<ul>
+<li>Kramers–Kronig: end points that fail are left out; more than 10 % failing stops the result.</li>
+<li>Points per decade (fewer than 5 stops, fewer than 7 warns) and a span of at least 2 decades.</li>
+<li>Peaks within half a decade of the measured range's ends: often artefacts of the inversion.</li>
+<li>A low-frequency phase above 60° (diffusion or a blocking electrode): γ then rises at the long-τ end without a
+peak, and that rise is not a process.</li>
+<li>The fit error of the DRT model, and λ at the end of its search range.</li>
+</ul>
+<h3>References</h3>
+<p>[1] T. H. Wan, M. Saccoccio, C. Chen, F. Ciucci, Influence of the discretization methods on the distribution of
+relaxation times deconvolution: implementing radial basis functions with DRTtools, <i>Electrochim. Acta</i> 184 (2015)
+483.<br>
+[2] M. Saccoccio, T. H. Wan, C. Chen, F. Ciucci, Optimal regularization in distribution of relaxation times applied to
+electrochemical impedance spectroscopy: ridge and lasso regression methods – a theoretical and experimental study,
+<i>Electrochim. Acta</i> 147 (2014) 470.<br>
+[3] P. C. Hansen, Analysis of discrete ill-posed problems by means of the L-curve, <i>SIAM Rev.</i> 34 (1992) 561.<br>
+[4] G. H. Golub, M. Heath, G. Wahba, Generalized cross-validation as a method for choosing a good ridge parameter,
+<i>Technometrics</i> 21 (1979) 215.</p>

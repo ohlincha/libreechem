@@ -29,6 +29,8 @@ battery cycler possibly later). C++17/Qt6 (like LibreDrop); installers by GitHub
   LibreEchem) and **LibreEchem** (`src/app`; analysis first: impedance fit, conductivity/cell constant, MacMullin,
   Bruce–Vincent, stability window, CV, chronoamperometry, galvanostatic cycling, charge–discharge, instrument check;
   control of the potentiostat later).
+- Circuit elements (`eis.*` Node, parser, presets; `app/circuitview.*` kKinds + drawSymbol): R C L Q W Ws Wo G T Tb H;
+  parameter names are saved in settings and reports: never rename them; test_circuits checks limits and fit recovery.
 - LibreEchem analysis: `src/core/eis.*`, `measure.*`, `checks.*` (Findings: Note/Warning/Stop; a Stop blocks the
   result), `methods.*`, `transients.*` (CA, CP, charge–discharge; pages in `app/transientpages.*`); CLI `echemcheck`; tests
   `test_eis`, `test_transients`. Corrosion and kinetics (Tafel, LPR, cyclic polarisation, OCP, RDE, Mott–Schottky,

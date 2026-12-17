@@ -135,6 +135,8 @@ void Runner::writeRecord(const QString &status) const {
     QStringList analysed;
     for (const QString &p : analysed_) analysed << QFileInfo(p).fileName();
     o.insert(QStringLiteral("page"), seq_.page);
+    // the page by its help topic: page numbers change as pages are added (0.6 had 11, in another order)
+    o.insert(QStringLiteral("topic"), seq_.topic.isEmpty() ? pageTopic(seq_.page) : seq_.topic);
     o.insert(QStringLiteral("analysed"), QJsonArray::fromStringList(analysed));
     QSaveFile f(QDir(folder_).filePath(QStringLiteral("cell.json")));
     if (f.open(QIODevice::WriteOnly)) {
