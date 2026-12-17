@@ -85,7 +85,15 @@ MainWindow::MainWindow() {
         new QListWidgetItem(t.left(1).toUpper() + t.mid(1), list_);
         rowToPage_ << i;
     }
-    list_->setFixedHeight(list_->sizeHintForRow(0) * list_->count() + 2 * list_->frameWidth() + 4);
+    // two columns (top to bottom, then the next column): the list stays short so the steps below fit without scrolling
+    list_->setFlow(QListView::TopToBottom);
+    list_->setWrapping(true);
+    list_->setResizeMode(QListView::Adjust);
+    list_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    list_->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    list_->setSpacing(0);
+    const int rows = int((list_->count() + 1) / 2);
+    list_->setFixedHeight(list_->sizeHintForRow(0) * rows + 2 * list_->frameWidth() + 4);
     lv->addWidget(list_);
     stack_ = new QStackedWidget(left);
     for (Page *p : pages_) {
