@@ -1,0 +1,63 @@
+<h2>Corrosion</h2>
+<p>Four measurements on a corroding (or passive) metal, chosen by the file's experiment (TAFEL, POTENTIODYNAMIC,
+POLRES, CYCPOL, CORPOT) or its shape; change <i>Measurement</i> if the guess is wrong. Potentials are against the
+reference electrode, currents per exposed area.</p>
+<h3>Measuring</h3>
+<ul>
+<li>Let the open-circuit (corrosion) potential settle first: a drift below 0.1 mV/min. ASTM G59 records it after 5 and
+55 minutes [3].</li>
+<li><b>Polarisation resistance</b> first (it hardly changes the surface): −30 to +30 mV against Eoc at 0.6 V/h
+(0.167 mV/s) [3]. Then the <b>Tafel</b> scan: −250 to +250 mV against Eoc at the same rate, on the same or a twin
+sample. A <b>cyclic polarisation</b> goes up from Eoc until the current reaches 5 mA, then back to Eoc [4].</li>
+<li>Measure the cell resistance (the high-frequency intercept of an impedance spectrum) and enter it: each ohm shifts
+the ends of a Tafel curve by the current times one ohm.</li>
+</ul>
+<h3>Calculation</h3>
+<ul>
+<li><b>Tafel</b>: the current changes sign at Ecorr. Near Ecorr (to ±250 mV) the Butler–Volmer (Stern–Geary) equation
+i = icorr·(10<sup>η/βa</sup> − 10<sup>−η/βc</sup>) is fitted to all points [1, 2], in a scale that is linear near Ecorr
+and logarithmic further out, so both branches count. Separately, the widest straight stretch of log|i| against E on each
+branch (from 30 mV, at least 40 mV long, r² ≥ 0.995) gives the classic Tafel lines; where they cross is a second
+icorr [5]. A cathodic branch that levels off (diffusion-limited oxygen reduction) is fitted with βc = ∞.
+Uncertainties (k = 1) from the fit.</li>
+<li><b>Polarisation resistance</b>: Rp is the slope dE/di at i = 0 (straight line over ±10 mV) times the area, less
+the cell resistance [3]. icorr = B/Rp with B = βa·βc / (2.303 (βa + βc)) [1], from Tafel slopes you enter or B itself.</li>
+<li><b>Corrosion rate</b> (ASTM G102 [6]): CR (mm/year) = 3.27·10<sup>−3</sup> · icorr (µA/cm²) · EW / ρ, with EW the
+equivalent weight and ρ the density. For a pure metal EW = molar mass / electrons per atom (iron to Fe²⁺: 27.92;
+copper to Cu²⁺: 31.77; aluminium: 8.99). For an alloy EW = 1 / Σ(n<sub>i</sub> f<sub>i</sub> / W<sub>i</sub>) over its
+major elements (mass fraction f, valence n, atomic weight W) [6]: 25.12 for 304 and 25.50 for 316 stainless steel
+(Fe²⁺, Cr³⁺, Ni²⁺, Mo³⁺), the values in G102's table. For another alloy enter its own EW and ρ.</li>
+<li><b>Cyclic polarisation</b>: the breakdown potential Eb is where the forward current density passes the threshold
+(100 µA/cm² unless changed) for the last time before the reversal; the repassivation potential Erp is where the
+reverse scan meets the forward one again [4]. The passive current is the median over the widest stretch whose current
+stays within a factor of 3 (at least 100 mV). Hysteresis: the reverse scan above the forward one means pits kept
+growing; the loop area is ∫(j<sub>rev</sub> − j<sub>fwd</sub>) dE down to Erp.</li>
+<li><b>Corrosion potential</b>: the end value (mean of the last tenth), the drift over the last fifth, and
+E = E∞ + A·e<sup>−t/τ</sup> fitted to the whole record; sudden drops that recover are counted (metastable pits).</li>
+</ul>
+<h3>What is checked</h3>
+<ul>
+<li>Scan rates above 1 mV/s; scans that do not pass Ecorr or reach too little either side of it.</li>
+<li>Tafel regions shorter than one decade; slopes outside 20–300 mV/decade; the fit and the Tafel lines disagreeing by
+more than a factor of 2; an anodic branch that passivates.</li>
+<li>Rp depending on the window used; a cell resistance that is a large part of the slope; B not given.</li>
+<li>No passive region; breakdown without positive hysteresis (transpassive dissolution or oxygen evolution, not
+pitting); a loop that stays open; Erp at or below Ecorr.</li>
+<li>A drifting or noisy open-circuit potential; a short record.</li>
+</ul>
+<p>Tafel extrapolation gives icorr within a factor of about 2 at best, and only where both branches are activation
+controlled over a decade or more [5]. A Tafel scan changes the surface: measure Rp before it.</p>
+<h3>References</h3>
+<p>[1] M. Stern, A. L. Geary, Electrochemical polarization I. A theoretical analysis of the shape of polarization curves,
+<i>J. Electrochem. Soc.</i> 104 (1957) 56.<br>
+[2] F. Mansfeld, Tafel slopes and corrosion rates from polarization resistance measurements, <i>Corrosion</i> 29 (1973)
+397.<br>
+[3] ASTM G59, Standard Test Method for Conducting Potentiodynamic Polarization Resistance Measurements, ASTM
+International.<br>
+[4] ASTM G61, Standard Test Method for Conducting Cyclic Potentiodynamic Polarization Measurements for Localized
+Corrosion Susceptibility of Iron-, Nickel-, or Cobalt-Based Alloys, ASTM International.<br>
+[5] E. McCafferty, Validation of corrosion rates measured by the Tafel extrapolation method, <i>Corros. Sci.</i> 47
+(2005) 3202.<br>
+[6] ASTM G102, Standard Practice for Calculation of Corrosion Rates and Related Information from Electrochemical
+Measurements, ASTM International.<br>
+[7] J. Tafel, Über die Polarisation bei kathodischer Wasserstoffentwicklung, <i>Z. Phys. Chem.</i> 50 (1905) 641.</p>

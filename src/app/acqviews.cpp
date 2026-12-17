@@ -32,9 +32,16 @@ QVector<MethodEntry> methodEntries() {
     // one per analysis page, in the window's order (PageId)
     const char *names[] = {"Impedance spectrum", "Conductivity", "MacMullin stack", "Transference number", "Stability window",
                            "Cyclic voltammetry", "Chronoamperometry", "Galvanostatic cycling", "Charge–discharge",
-                           "Cell constant", "Instrument check"};
+                           "Corrosion", "Rotating disc", "Mott–Schottky", "Charge transfer", "Cell constant", "Instrument check"};
     static_assert(sizeof(names) / sizeof(names[0]) == PageCount);
-    for (int i = 0; i < PageCount; ++i) e << MethodEntry{QString::fromUtf8(names[i]), i, Technique::Eis};
+    for (int i = 0; i < PageCount; ++i) {
+        if (i >= PageCorrosion && i <= PageChargeTransfer) {   // corrosion and kinetics: a sequence per technique (by key)
+            if (i == PageCorrosion)
+                for (const QString &k : kineticsKeys()) e << MethodEntry{kineticsSequence(k).name, -1, Technique::Eis, k};
+            continue;
+        }
+        e << MethodEntry{QString::fromUtf8(names[i]), i, Technique::Eis};
+    }
     e << MethodEntry{QStringLiteral("Open circuit"), -1, Technique::Ocp} << MethodEntry{QStringLiteral("Impedance (single)"), -1, Technique::Eis}
       << MethodEntry{QStringLiteral("Constant potential"), -1, Technique::Hold}
       << MethodEntry{QStringLiteral("Constant current"), -1, Technique::Current}
@@ -106,7 +113,8 @@ SetupView::SetupView(QWidget *parent) : QWidget(parent) {
     };
     header(QStringLiteral("With analysis"));
     for (int i = 0; i < entries.size(); ++i) {
-        if (entries[i].page < 0 && (i == 0 || entries[i - 1].page >= 0)) header(QStringLiteral("Single technique"));
+        auto analysed = [&](int k) { return entries[k].page >= 0 || !entries[k].key.isEmpty(); };
+        if (!analysed(i) && (i == 0 || analysed(i - 1))) header(QStringLiteral("Single technique"));
         auto *it = new QListWidgetItem(entries[i].title, methods_);
         it->setData(Qt::UserRole, i);
     }
@@ -272,7 +280,7 @@ void SetupView::selectMethod(int entry) {
     entry_ = entry;
     QSettings().setValue("setup/method", entry);
     const MethodEntry &m = entries[entry];
-    seq_ = m.page >= 0 ? defaultSequence(m.page) : singleTechnique(m.technique);
+    seq_ = !m.key.isEmpty() ? kineticsSequence(m.key) : m.page >= 0 ? defaultSequence(m.page) : singleTechnique(m.technique);
     for (int r = 0; r < methods_->count(); ++r)
         if (methods_->item(r)->data(Qt::UserRole).toInt() == entry && methods_->item(r)->data(Qt::UserRole).isValid()) {
             methods_->blockSignals(true);
@@ -412,6 +420,10 @@ void SetupView::rebuildSettings() {
         num(QStringLiteral("Points/decade"), s->perDecade, 1, 100, 0, QString(), [](SequenceStep &q_, double x) { q_.step.perDecade = x; });
         num(QStringLiteral("Amplitude"), s->vacMv, 0.1, 1000, 1, QStringLiteral(" mV rms"), [](SequenceStep &q_, double x) { q_.step.vacMv = x; });
         num(QStringLiteral("DC potential"), s->vdc * 1e3, -10000, 10000, 1, QStringLiteral(" mV"), [](SequenceStep &q_, double x) { q_.step.vdc = x / 1e3; });
+        if (std::isfinite(s->msTo)) {   // Mott-Schottky: the DC potential steps to here
+            num(QStringLiteral("DC potential to"), s->msTo * 1e3, -10000, 10000, 1, QStringLiteral(" mV"), [](SequenceStep &q_, double x) { q_.step.msTo = x / 1e3; });
+            num(QStringLiteral("Potential step"), s->msStep * 1e3, 1, 1000, 1, QStringLiteral(" mV"), [](SequenceStep &q_, double x) { q_.step.msStep = x / 1e3; });
+        }
         vsBox(s->vsOcp);
         break;
     case Technique::Hold:
@@ -492,6 +504,12 @@ void SetupView::rebuildSettings() {
             form_->addRow(QStringLiteral("Scan rates (mV/s)"), e);
         }
         num(QStringLiteral("Step"), s->vStep * 1e3, 0.01, 100, 2, QStringLiteral(" mV"), [](SequenceStep &q_, double x) { q_.step.vStep = x / 1e3; });
+        if (s->rpm > 0 || seq_.topic == QLatin1String("rde"))   // rotating disc electrode
+            num(QStringLiteral("Rotation"), s->rpm, 0, 10000, 0, QStringLiteral(" rpm"), [](SequenceStep &q_, double x) { q_.step.rpm = x; })
+                ->setSpecialValueText(QStringLiteral("none"));
+        if (s->apexI > 0)   // cyclic polarisation: reverse at this current
+            num(QStringLiteral("Reverse at"), s->apexI * 1e3, 0, 1000, 2, QStringLiteral(" mA"), [](SequenceStep &q_, double x) { q_.step.apexI = x / 1e3; })
+                ->setSpecialValueText(QStringLiteral("limit 1 only"));
         break;
     }
 }
@@ -542,6 +560,7 @@ void SetupView::updateChecks() {
             if (q.step.cycles < 2) warn << QStringLiteral("One cycle per rate: whether the electrode has settled cannot be checked.");
         }
     }
+    if (!seq_.topic.isEmpty()) kineticsChecks(seq_, &ok, &warn);
     if (seq_.expectedSeconds() > 24 * 3600) warn << QStringLiteral("The sequence takes more than a day.");
     QString html;
     for (const QString &s : ok)
@@ -702,7 +721,7 @@ void MeasureView::end(bool completed, const QString &error) {
     runBar_->setValue(completed ? 1000 : runBar_->value());
     runStep_->setText(completed ? QStringLiteral("Finished") : QStringLiteral("Stopped"));
     log(completed ? QStringLiteral("Finished") : error.isEmpty() ? QStringLiteral("Stopped") : QStringLiteral("Stopped: ") + error);
-    results_->setVisible(seq_.page >= 0);
+    results_->setVisible(seq_.page >= 0 || !seq_.topic.isEmpty());
 }
 
 void MeasureView::log(const QString &t) {

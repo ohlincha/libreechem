@@ -31,7 +31,9 @@ battery cycler possibly later). C++17/Qt6 (like LibreDrop); installers by GitHub
   control of the potentiostat later).
 - LibreEchem analysis: `src/core/eis.*`, `measure.*`, `checks.*` (Findings: Note/Warning/Stop; a Stop blocks the
   result), `methods.*`, `transients.*` (CA, CP, charge–discharge; pages in `app/transientpages.*`); CLI `echemcheck`; tests
-  `test_eis`, `test_transients`. Screenshots: `LIBREECHEM_SHOT=out.png,SECONDS`,
+  `test_eis`, `test_transients`. Corrosion and kinetics (Tafel, LPR, cyclic polarisation, OCP, RDE, Mott–Schottky,
+  charge transfer): `core/corrosion.*`, pages `app/corrosionpages.*`, Set up sequences + checks `core/corrosionseq.cpp`
+  (land on their page by help topic, `Sequence::topic`), simulator cells in `simcell.cpp` (`runKinetics`), `test_corrosion`. Screenshots: `LIBREECHEM_SHOT=out.png,SECONDS`,
   `--method N FILE...`. Users include weak students: every result must pass its checks before it can be copied.
 - Don't call the converter LibreEchem.
 - `src/core`: `dta.*` (.DTA parser: settings, NOTES, TABLE blocks; CURVE1..n joined with a Cycle column by

@@ -10,7 +10,8 @@ namespace echem {
 // LibreEchem's method pages, in the window's order (Sequence::page)
 enum PageId {
     PageImpedance = 0, PageConductivity, PageMacMullin, PageTransference, PageWindow, PageCv, PageChrono, PageGalvanostatic,
-    PageChargeDischarge, PageCellConstant, PageInstrument, PageCount
+    PageChargeDischarge, PageCorrosion, PageRde, PageMottSchottky, PageChargeTransfer, PageCellConstant, PageInstrument,
+    PageCount
 };
 
 struct SequenceStep {
@@ -29,12 +30,18 @@ struct Sequence {
     QString name;
     QVector<SequenceStep> steps;
     SimInstrument::Cell simCell = SimInstrument::TestCell;
+    QString topic;            // not empty: the analysis page is the one with this help topic (page is then -1)
     double expectedSeconds() const;   // the time the steps take (the longest a rest may last)
 };
 
 // the built-in sequence for an analysis page (pages in the window's order), or for a single technique (page -1)
 Sequence defaultSequence(int page);
 Sequence singleTechnique(Technique t);
+// corrosion and electrode kinetics (corrosionseq.cpp): key tafel, lpr, cycpol, corpot, rde, mottschottky, kinetics
+Sequence kineticsSequence(const QString &key);
+QStringList kineticsKeys();
+// the checks before Start for those sequences (by topic): lines that pass and warnings
+void kineticsChecks(const Sequence &s, QStringList *ok, QStringList *warn);
 // one line describing a step's settings, e.g. "1 MHz → 0.1 Hz · 10 points/decade · 10 mV rms · at OCP"
 QString stepSummary(const SequenceStep &s);
 // a short label of the technique: OCP, EIS, CA, CP, CV, LSV

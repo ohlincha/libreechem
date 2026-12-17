@@ -1,0 +1,32 @@
+<h2>Rotating disc</h2>
+<p>Linear sweeps on a rotating disc electrode at several rotation rates: the diffusion coefficient (or the number of
+electrons) from the limiting currents (Levich), and the kinetic current at the foot of the wave (Koutecký–Levich).</p>
+<h3>Measuring</h3>
+<ul>
+<li>The same sweep at 4–6 rates over a factor of 9 or more (e.g. 400, 900, 1600, 2500, 3600 rpm), slowly (5–10 mV/s)
+so that the current is at steady state; far enough past the wave that the current levels off.</li>
+<li>The rotation rate is read from the file (its setting, or "1600rpm" in the name); otherwise type it into the table.</li>
+<li>Excess supporting electrolyte; a known concentration; the kinematic viscosity of the solution (water: 0.010 cm²/s at
+20 °C).</li>
+</ul>
+<h3>Calculation</h3>
+<ul>
+<li><b>Levich</b> [1]: i<sub>L</sub> = 0.620 n F A D<sup>2/3</sup> ω<sup>½</sup> ν<sup>−1/6</sup> C, with ω in rad/s.
+The limiting current is read where the fastest sweep is flattest (or at the potential you enter); the line through the
+origin against ω<sup>½</sup> gives D (with n and C), or n (with D and C).</li>
+<li><b>Koutecký–Levich</b> [1]: 1/i = 1/i<sub>k</sub> + 1/(0.620 n F A D<sup>2/3</sup> ω<sup>½</sup> ν<sup>−1/6</sup> C)
+at a potential in the rising part of the wave (where the fastest sweep reaches half its limiting current, unless
+entered). The intercept gives the kinetic current i<sub>k</sub>, the slope n (with D and C).</li>
+<li>Uncertainties (k = 1) from the straight lines.</li>
+</ul>
+<h3>What is checked</h3>
+<ul>
+<li>Fewer than four rotation rates; rates outside about 100–10 000 rpm; unknown rates.</li>
+<li>No plateau at the potential used; limiting currents off a straight line or missing the origin (then the current is
+not purely mass-transport limited).</li>
+<li>A curved Koutecký–Levich plot; an intercept at the origin (no kinetic limitation at that potential).</li>
+<li>Scan rates above 20 mV/s; D far from the usual 10<sup>−6</sup>–10<sup>−5</sup> cm²/s.</li>
+</ul>
+<h3>References</h3>
+<p>[1] A. J. Bard, L. R. Faulkner, <i>Electrochemical Methods: Fundamentals and Applications</i>, 2nd ed., Wiley,
+2001, ch. 9.</p>

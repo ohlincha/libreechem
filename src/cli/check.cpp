@@ -16,8 +16,16 @@
 //   echemcheck --cell-constant --standard MS_CM --temp C FILE      cell constant from a KCl standard (its value at 25 °C)
 //   echemcheck --instrument --ohm R [--tolerance PCT] FILE...      instrument check on a resistor (sweep or spectrum)
 //   echemcheck --impedance FILE...  the impedance fit as LibreEchem starts it (circuit chosen, checks; same as --fit)
+//   echemcheck --corrosion [--ru OHM] [--ba MV --bc MV | --b MV] FILE...   Tafel, polarisation resistance, cyclic
+//                                 polarisation or corrosion potential (by the file's TAG or shape)
+//   echemcheck --rde [--electrons N --conc MM | --d CM2S --conc MM] FILE...   Levich and Koutecký–Levich
+//   echemcheck --mott-schottky [--eps E] FILE...       flat-band potential, carrier density
+//   echemcheck --kinetics [--corroding --b MV] FILE    exchange current (or icorr) from the charge-transfer resistance
+//   echemcheck --simulate tafel|lpr|cycpol|corpot|rde|mottschottky|kinetics DIR   the simulator's run, written to DIR
 //   Exit status: 0 done; 1 a file could not be read; 2 usage; 3 a result is not reportable (its values are withheld)
 #include "core/checks.h"
+#include "core/corrosion.h"
+#include "core/sequence.h"
 #include "core/cv.h"
 #include "core/measure.h"
 #include "core/methods.h"
@@ -111,6 +119,98 @@ int main(int argc, char **argv) {
         print(r.findings);
         return r.reportable() ? 0 : 3;
     };
+    // corrosion and electrode kinetics (core/corrosion.h)
+    if (!args.isEmpty() && args[0] == QLatin1String("--simulate") && args.size() == 3) {   // a kinetics sequence on the simulator
+        const Sequence seq = kineticsSequence(args[1]);
+        if (seq.steps.isEmpty()) {
+            out << "unknown sequence " << args[1] << " (" << kineticsKeys().join(", ") << ")\n";
+            return 2;
+        }
+        SimInstrument sim(seq.simCell, 1e12);
+        std::atomic_bool stop{false};
+        double ocp = sim.ocpNow();
+        for (int k = 0; k < seq.steps.size(); ++k) {
+            const SequenceStep &q = seq.steps[k];
+            QVector<Point> pts;
+            QString err;
+            if (!sim.run(q.step, ocp, [&](const Point &p) { pts << p; }, stop, &err)) {
+                out << err << "\n";
+                return 1;
+            }
+            if (q.step.kind == Technique::Ocp && !pts.isEmpty()) ocp = pts.last().v;
+            if (!q.analysed) continue;
+            const QString path = args[2] + QLatin1Char('/') + stepFileName(k, q);
+            if (!writeDta(path, q.step, pts, q.step.name, ocp, QString(), sim.name(), &err)) {
+                out << err << "\n";
+                return 1;
+            }
+            out << path << "\n";
+        }
+        return 0;
+    }
+    if (!args.isEmpty() && (args[0] == QLatin1String("--corrosion") || args[0] == QLatin1String("--rde") ||
+                            args[0] == QLatin1String("--mott-schottky") || args[0] == QLatin1String("--kinetics"))) {
+        const QString mode = args.takeFirst();
+        const double ru = option(QStringLiteral("--ru")), ba = option(QStringLiteral("--ba")), bc = option(QStringLiteral("--bc")),
+                     b = option(QStringLiteral("--b")), electrons = option(QStringLiteral("--electrons")), conc = option(QStringLiteral("--conc")),
+                     diff = option(QStringLiteral("--d")), eps = option(QStringLiteral("--eps")), area = option(QStringLiteral("--area"));
+        const bool corroding = args.removeAll(QStringLiteral("--corroding")) > 0;
+        try {
+            if (mode == QLatin1String("--rde")) {
+                RdeInput in;
+                for (const QString &p : args) in.curves << RdeCurve{loadCurve(p), kNaN};
+                in.areaCm2 = area;
+                in.electrons = std::isfinite(electrons) ? int(electrons) : 0;
+                in.concMolL = conc * 1e-3;
+                in.diffCm2s = diff;
+                return report(rotatingDisc(in), args.value(0));
+            }
+            if (mode == QLatin1String("--mott-schottky")) {
+                MsInput in;
+                for (const QString &p : args) in.files << loadImpedance(p);
+                in.areaCm2 = area;
+                in.permittivity = eps;
+                return report(mottSchottky(in), args.value(0));
+            }
+            int worst = 0;
+            for (const QString &p : args) {
+                if (mode == QLatin1String("--kinetics")) {
+                    KineticsInput in;
+                    in.data = loadImpedance(p);
+                    in.areaCm2 = area;
+                    in.corroding = corroding;
+                    in.bV = b * 1e-3;
+                    if (std::isfinite(electrons)) in.electrons = int(electrons);
+                    in.concMolL = conc * 1e-3;
+                    worst = std::max(worst, report(chargeTransfer(in), p));
+                    continue;
+                }
+                const Curve c = loadPolarisation(p);
+                const PolKind k = polKindOf(c);
+                out << polKindName(k) << ": ";
+                switch (k) {
+                case PolKind::Tafel: worst = std::max(worst, report(tafel({c, area, std::isfinite(ru) ? ru : 0}), p)); break;
+                case PolKind::Lpr: {
+                    LprInput in;
+                    in.curve = c;
+                    in.areaCm2 = area;
+                    in.ruOhm = std::isfinite(ru) ? ru : 0;
+                    in.ba = ba * 1e-3;
+                    in.bc = std::isfinite(bc) ? bc * 1e-3 : INFINITY;
+                    in.bV = b * 1e-3;
+                    worst = std::max(worst, report(polarisationResistance(in), p));
+                    break;
+                }
+                case PolKind::Cyclic: worst = std::max(worst, report(cyclicPolarisation({c, area}), p)); break;
+                default: worst = std::max(worst, report(openCircuit(c), p)); break;
+                }
+            }
+            return worst;
+        } catch (const LoadError &e) {
+            out << e.message() << "\n";
+            return 1;
+        }
+    }
     if (!args.isEmpty() && (args[0] == QLatin1String("--window") || args[0] == QLatin1String("--ca") ||
                             args[0] == QLatin1String("--cp") || args[0] == QLatin1String("--gcd"))) {
         const QString mode = args.takeFirst();
@@ -202,7 +302,11 @@ int main(int argc, char **argv) {
                "       echemcheck --conductivity (--thickness UM --area CM2 | --cell-constant PER_CM) [--bulk-arc] FILE...\n"
                "       echemcheck --macmullin --thickness UM --area CM2 --sigma0 MS_CM [--temp C] [--porosity PCT] FILE...\n"
                "       echemcheck --cell-constant --standard MS_CM --temp C FILE\n"
-               "       echemcheck --instrument --ohm R [--tolerance PCT] FILE...\n       echemcheck --impedance FILE...\n";
+               "       echemcheck --instrument --ohm R [--tolerance PCT] FILE...\n       echemcheck --impedance FILE...\n"
+               "       echemcheck --corrosion [--ru OHM] [--ba MV --bc MV | --b MV] FILE...\n"
+               "       echemcheck --rde [--electrons N --conc MM | --d CM2S --conc MM] FILE...\n"
+               "       echemcheck --mott-schottky [--eps E] FILE...\n       echemcheck --kinetics [--corroding --b MV] FILE\n"
+               "       echemcheck --simulate tafel|lpr|cycpol|corpot|rde|mottschottky|kinetics DIR\n";
         return 2;
     }
     for (const QString &path : args) {

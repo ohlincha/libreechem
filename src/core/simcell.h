@@ -10,6 +10,14 @@
 //   potential step past E° gives the Cottrell current (chronoamperometry)
 // - capacitor: 0.5 F with 2 ohm series resistance and 50 kohm leakage (charge-discharge, self-discharge)
 // - resistor: 1 kohm with 20 pF across the leads (instrument check)
+// - corroding steel: Butler-Volmer anodic and cathodic reactions (icorr 5 µA/cm², βa 70, βc 120 mV/decade) behind 2 ohm,
+//   an open-circuit potential that settles (Tafel, polarisation resistance, corrosion potential, charge transfer)
+// - passive alloy: a stainless steel in chloride: passive current, pits that start at the pitting potential, grow, and
+//   repassivate below the repassivation potential (cyclic polarisation)
+// - rotating disc: 1 mM of a quasi-reversible couple on a 5 mm disc, steady-state currents set by the rotation rate
+//   (Levich, Koutecký-Levich)
+// - semiconductor: an n-type oxide electrode, space-charge capacitance by the Mott-Schottky law with slight frequency
+//   dispersion (Mott-Schottky)
 #pragma once
 
 #include "core/acquire.h"
@@ -20,7 +28,8 @@ namespace echem {
 
 class SimInstrument : public Instrument {
 public:
-    enum Cell { TestCell, BlockingCell, SodiumCell, RedoxCell, CapacitorCell, ResistorCell };
+    enum Cell { TestCell, BlockingCell, SodiumCell, RedoxCell, CapacitorCell, ResistorCell, CorrodingCell, PassiveCell, RdeCell,
+                SemiconductorCell };
     explicit SimInstrument(Cell cell, double speed = 100);   // speed: simulated seconds per real second
     QString name() const override;
     bool simulated() const override { return true; }
@@ -29,6 +38,7 @@ public:
     double ocpNow() const;
     // the model, for tests: impedance now; the electrolyte, interface and transference number it was built with
     std::complex<double> impedance(double f) const;
+    std::complex<double> impedanceAt(double f, double e) const;   // at the DC potential e (semiconductor; others: as impedance)
     double tPlus() const { return m_tPlus; }
     double age() const { return m_age; }     // s since the cell was assembled (simulated)
     void setSpeed(double s) { m_speed = s; }
@@ -38,6 +48,12 @@ private:
     void wait(double simSeconds, const std::atomic_bool &stop);
     double noise(double scale);
     double interfaceR() const;               // grows with age (sodium)
+    // the corrosion, rotating-disc and semiconductor cells (simcell.cpp, after run())
+    bool runKinetics(const Step &s, double ocp, const std::function<void(const Point &)> &onPoint, const std::atomic_bool &stop,
+                     QString *error);
+    double kineticCurrent(double e, double rpm, double dt);   // A at electrode potential e (after iR), pits grown over dt
+    double m_area = 1;                       // kinetic cells: the run's electrode area, cm² (as written to the file)
+    double m_pitArea = 0;                    // passive alloy: active pit area, cm²
     Cell m_cell;
     double m_speed;
     double m_age = 0;                        // s
