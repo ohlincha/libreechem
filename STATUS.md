@@ -1,5 +1,5 @@
 # STATUS (LibreEchem / LibreCycler / DTA Converter)
-Done: 0.5.1 released (all platforms, APT): LibreCycler fade-model fits (cycles to 80 % ± error), DC resistance per cycle, dQ/dV peak fits tracked over cycles, data checks (spikes, noise, current scatter, short cycles, temperature); 0.4.0 first LibreCycler; Win7 installer check is a warning on the CI runner.
-In progress: nothing.
-Blocked: cycler control and stop-in-BTS/continue-in-ours need the Neware protocol; firmware analysis by agent was stopped by the model's safety filter, so the route is a passive Tick/LibreTap recording of BTS (incl. one stop + continue) at the lab: needs Andy.
+Done: 0.6.0 (12-17 eve): CA, galvanostatic cycling, charge–discharge/self-discharge pages; LSV tangent onset; circuit diagram + builder; checked on the lab's 345 Gamry + 17 Neware files against impedance.py (fits), independent CV peak code, BTS xlsx exports; bugs fixed (n trapped at 1, missed minima, renamed .DTA files unread, false CV stops, wrong peaks, cycler mass/reference). 0.5.1: fade fits, DC resistance, dQ/dV peaks, data checks.
+In progress: nothing. Not yet on real data: charge–discharge (the lab's PWR800 files are Si-wafer tests). Lab Bruce–Vincent sets all blocked for real reasons (Ri ≫ Rb, Ri changing, too short).
+Blocked: start/stop/continue messages not yet seen. Andy can't touch BTS: multi-day Wireshark ring-buffer capture (no TickEyes) catches users' starts/stops; BTS MiddleLog gives their times; then copy captures + logs to beryllium bts/.
 Next: Andy: send the lab's .ndax files (check fits/checks on real data); then the BTS recording; LibreEchem experiment messages for the 1010E.
