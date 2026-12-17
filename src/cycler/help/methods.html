@@ -24,6 +24,27 @@ capacity often jumps after a pause.</p>
 bins. Constant-voltage parts carry no dV and are left out. Peaks mark phase transitions of the electrodes; their
 shift and shrinkage over cycling tell loss of lithium from loss of active material [2]. Read it from slow
 constant-current cycles (C/10 or slower): at high rates the resistance smears the peaks.</p>
+<h3>Fade fit</h3>
+<p>Retention at the reference current (the first cycle left out) is fitted with four shapes: linear, square root
+(R = a − b·√n), power law (R = a − b·nᶻ) and exponential. They are ranked by the small-sample Akaike criterion; shapes
+within 2 of the best fit about as well. The best shape gives the cycles to 80 % with an uncertainty from the parameter
+errors; it is not extrapolated further than twice the cycles measured. A √n shape is typical of a growing surface
+layer; a power law with z above 1 means the fade accelerates. Cycles far off the best curve (more than four robust
+standard deviations) are named.</p>
+<h3>DC resistance</h3>
+<p>Where a charge or discharge starts after a rest, ΔV/ΔI between the last rest record and the first record with
+current. It includes the polarisation built up until that first record; record at 0.1 s or faster at step starts for
+an ohmic value.</p>
+<h3>dQ/dV peaks</h3>
+<p>Each branch is smoothed (Savitzky–Golay, 7 points) and its peaks fitted as Gaussians (pseudo-Voigt when the Akaike
+criterion prefers it) on a linear background. Peaks are matched cycle to cycle within 20 mV, at one current only.
+Position and area trends are read after Bloom et al. [2]: a shift with little area loss points to growing resistance
+or loss of lithium inventory; area loss at a fixed position to loss of active material.</p>
+<h3>Data checks</h3>
+<p>Time running backwards, the constant current scattering by more than 1 % (robust spread), single-record voltage
+spikes of 50 mV or more, rest noise above 2 mV, records more than 10 mV apart in constant-current parts, cycles below
+half their neighbours' capacity, a scattering cut-off voltage, temperature varying by more than 5 °C, and current of
+the wrong sign for its step. Cycles a check names are ringed in red in the plots.</p>
 <h3>References</h3>
 <ol>
 <li>A. J. Smith, J. C. Burns, S. Trussler, J. R. Dahn, Precision measurements of the coulombic efficiency of

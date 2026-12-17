@@ -4,6 +4,7 @@
 // Stop and the schedule. Files (Neware .nda/.ndax, our CSV) open from the File menu; several files of one cell join.
 #include "core/cycler.h"
 #include "core/cycling.h"
+#include "core/cycpeaks.h"
 
 #include <QMainWindow>
 #include <atomic>
@@ -56,6 +57,7 @@ private:
     echem::CyclerData data_;
     QStringList files_;
     echem::CyclingDetail det_;
+    QVector<echem::PeakTrack> tracks_;
     echem::Result result_;
     // the simulated run
     std::unique_ptr<std::thread> worker_;
