@@ -1,0 +1,31 @@
+<h2>GITT / PITT</h2>
+<p>The chemical diffusion coefficient of an insertion electrode against the state of charge. GITT: short constant-current
+pulses, each followed by a rest. PITT: small potential steps, each held until the current has decayed. The file decides
+which.</p>
+<h3>Measuring</h3>
+<ul>
+<li>GITT: pulses short against the diffusion time (τ ≪ L²/D), e.g. 10–30 min at C/20 for battery electrodes; rests
+until the potential drifts less than about 1 mV/h.</li>
+<li>PITT: steps of 5–10 mV, held until the current is near zero.</li>
+<li>Enter the active mass, molar mass and molar volume of the host and the electrode area, or the diffusion length
+(e.g. the particle radius) directly.</li>
+</ul>
+<h3>Calculation</h3>
+<p>GITT, Weppner and Huggins [1]: D = (4/πτ)·(m V<sub>M</sub>/(M S))²·(ΔE<sub>s</sub>/ΔE<sub>t</sub>)², with
+ΔE<sub>s</sub> the change of the relaxed potential over the pulse and ΔE<sub>t</sub> the change during the pulse less
+the iR step. Also from the slope of E against t<sup>½</sup> in the pulse: D = (4/π)·L²·(ΔE<sub>s</sub>/(τ·
+dE/dt<sup>½</sup>))², which does not need the end of the pulse to be in the short-time regime. PITT, Wen et al. [2]:
+at long times ln I falls with slope −π²D/(4L²). The median over the pulses is reported with its spread.</p>
+<h3>What is checked</h3>
+<ul>
+<li>Relaxation: the potential at the end of each rest must have settled; unrelaxed pulses are left out.</li>
+<li>The potential is straight in t<sup>½</sup> from the start of the pulse; τD/L² below 0.1 (short-time condition).</li>
+<li>Plateaus (|ΔE<sub>s</sub>| below 1 mV, two-phase regions) give no meaningful D and are left out.</li>
+<li>PITT: the straight part of ln I lies at long times.</li>
+</ul>
+<p>The core of this analysis takes a plain time–current–potential record, so LibreCycler can use it for cycler data.</p>
+<h3>References</h3>
+<p>[1] W. Weppner, R. A. Huggins, Determination of the kinetic parameters of mixed-conducting electrodes and application
+to the system Li<sub>3</sub>Sb, <i>J. Electrochem. Soc.</i> 124 (1977) 1569.<br>
+[2] C. J. Wen, B. A. Boukamp, R. A. Huggins, W. Weppner, Thermodynamic and mass transport properties of “LiAl”,
+<i>J. Electrochem. Soc.</i> 126 (1979) 2258.</p>

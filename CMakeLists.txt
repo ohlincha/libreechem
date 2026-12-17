@@ -30,7 +30,7 @@ endif()
 
 add_executable(dtaconvert src/cli/main.cpp)
 target_link_libraries(dtaconvert PRIVATE echem_core)
-add_executable(echemcheck src/cli/check.cpp)
+add_executable(echemcheck src/cli/check.cpp src/cli/checkextra.cpp)
 target_link_libraries(echemcheck PRIVATE echem_core)
 add_executable(cyclecheck src/cli/cyclecheck.cpp)
 target_link_libraries(cyclecheck PRIVATE echem_core)

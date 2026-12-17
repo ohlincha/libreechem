@@ -33,6 +33,7 @@ struct ArrheniusDetail {
     double eaVtf = kNaN, eaVtfErr = 0;   // kJ/mol
     double aicArr = kNaN, aicVtf = kNaN;
     bool vtfBetter = false;
+    bool relative = false;   // no geometry: "σ" is the conductance 1/R (S); Ea and T0 do not depend on it
 };
 Result conductivityTemperature(const ArrheniusInput &in, ArrheniusDetail *detail = nullptr);
 

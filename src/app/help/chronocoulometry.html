@@ -1,0 +1,29 @@
+<h2>Chronocoulometry</h2>
+<p>The charge after a potential step against t<sup>½</sup> (the Anson plot): the slope gives the diffusion
+coefficient, the intercept the double-layer charge plus the charge of adsorbed reactant, so the surface excess Γ.</p>
+<h3>Measuring</h3>
+<ul>
+<li>Step from a potential where nothing reacts to well past the peak; hold 0.25–2 s, sampled every 1–10 ms, in a still
+solution with excess supporting electrolyte.</li>
+<li>A step back to the start gives the double-layer charge from the reverse plot; otherwise measure the same step in
+supporting electrolyte alone (the blank) or enter Q<sub>dl</sub>.</li>
+<li>Chronocoulometry files carry the charge; a chronoamperometry file is integrated (then sample fast: the first
+milliseconds are missed otherwise).</li>
+</ul>
+<h3>Calculation</h3>
+<p>Q = 2nFAC(Dt/π)<sup>½</sup> + Q<sub>dl</sub> + nFAΓ [1, 3]. D comes from the slope with n, C and A. The reverse
+step gives Q<sub>r</sub> against θ = τ<sup>½</sup> + (t − τ)<sup>½</sup> − t<sup>½</sup>, whose intercept is
+Q<sub>dl</sub> when the product does not adsorb [2]; nFAΓ is the forward intercept less Q<sub>dl</sub>.</p>
+<h3>What is checked</h3>
+<ul>
+<li>A straight stretch in t<sup>½</sup> near the start of the step; straightness only after 20 s or more stops the
+result (that is a long polarisation, not chronocoulometry), beyond 20 s warns (convection).</li>
+<li>Integrated current sampled slower than 2 ms: the intercept is uncertain.</li>
+<li>Γ negative or beyond a monolayer (about 10<sup>−9</sup> mol/cm²).</li>
+</ul>
+<h3>References</h3>
+<p>[1] F. C. Anson, Application of potentiostatic current integration to the study of the adsorption of cobalt(III)-
+(ethylenedinitrilo(tetraacetate) on mercury electrodes, <i>Anal. Chem.</i> 36 (1964) 932.<br>
+[2] J. H. Christie, R. A. Osteryoung, F. C. Anson, Application of double potential-step chronocoulometry to the study of
+reactant adsorption, <i>J. Electroanal. Chem.</i> 13 (1967) 236.<br>
+[3] A. J. Bard, L. R. Faulkner, <i>Electrochemical Methods: Fundamentals and Applications</i>, 2nd ed., Wiley, 2001.</p>

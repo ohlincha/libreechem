@@ -1,0 +1,34 @@
+<h2>Electron transfer rate</h2>
+<p>The standard rate constant of a redox couple from how its peak separation ΔE<sub>p</sub> grows with the scan rate:
+Nicholson's method for a dissolved couple (k<sub>0</sub>, cm/s) and Laviron's for a surface-bound one
+(k<sub>s</sub>, 1/s). The type is taken from the slope b of log i<sub>p</sub> against log v (0.5 dissolved, 1 surface),
+or chosen.</p>
+<h3>Measuring</h3>
+<ul>
+<li>One couple, CVs at five or more rates spanning two decades or more, each wide enough to hold both peaks.</li>
+<li>Measure the cell resistance (the high-frequency intercept of an impedance spectrum) and enter it: the iR drop widens
+ΔE<sub>p</sub> just as slow kinetics does.</li>
+</ul>
+<h3>Calculation</h3>
+<p><b>Nicholson.</b> The dimensionless ψ is read from ΔE<sub>p</sub> with Lavagnini's fit of Nicholson's working curve
+[1, 2], valid for nΔE<sub>p</sub> from 63 to 200 mV; k<sub>0</sub> = ψ·(πDnFv/RT)<sup>½</sup>. D is entered, or
+taken from the Randles–Ševčík slope with concentration and area [3].<br>
+<b>Laviron.</b> ΔE<sub>p</sub> is matched against Laviron's working curve for a surface-bound couple [4], computed
+numerically here, and k<sub>s</sub> follows from m = RTk<sub>s</sub>/(nFv); α comes from the slopes of the two peak
+potentials against log v at the fast rates.</p>
+<h3>What is checked</h3>
+<ul>
+<li>Both peaks at two or more rates; ΔE<sub>p</sub> grows with the rate. If it stays near 59/n mV the couple is
+reversible in this range and only a lower bound for k<sub>0</sub> is given: measure faster.</li>
+<li>ΔE<sub>p</sub> beyond the working curve's range (Nicholson above 200 mV) leaves those rates out.</li>
+<li>No cell resistance entered: the rate constant is then a lower limit.</li>
+<li>b far from both 0.5 and 1: neither model applies cleanly.</li>
+</ul>
+<h3>References</h3>
+<p>[1] R. S. Nicholson, Theory and application of cyclic voltammetry for measurement of electrode reaction kinetics,
+<i>Anal. Chem.</i> 37 (1965) 1351.<br>
+[2] I. Lavagnini, R. Antiochia, F. Magno, An extended method for the practical evaluation of the standard rate constant
+from cyclic voltammetric data, <i>Electroanalysis</i> 16 (2004) 505.<br>
+[3] A. J. Bard, L. R. Faulkner, <i>Electrochemical Methods: Fundamentals and Applications</i>, 2nd ed., Wiley, 2001.<br>
+[4] E. Laviron, General expression of the linear potential sweep voltammogram in the case of diffusionless
+electrochemical systems, <i>J. Electroanal. Chem.</i> 101 (1979) 19.</p>
