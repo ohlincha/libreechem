@@ -1098,11 +1098,11 @@ KkResult linKK(const Spectrum &s) {
     }
     if (mStop == 0) return out;
     // how well a few elements per decade follow a process depends on where its time constant falls between the
-    // grid's; so of the M from two per decade up to one past the stop, the one that follows the data best is kept
-    // (fewest failing points, then the smallest mean residual; an exact RC circuit otherwise fails by up to 3 % at an
-    // unlucky M)
+    // grid's; so of the M from two per decade up to the μ-optimum (the first M with μ ≤ c, Schönleber's step 4; more
+    // elements would be over-fitting), the one that follows the data best is kept (fewest failing points, then the
+    // smallest mean residual; an exact RC circuit otherwise fails by up to 3 % at an unlucky M)
     bool have = false;
-    for (int m = std::min(mStart, mStop); m <= std::min(mStop + 1, mMax); ++m) {
+    for (int m = std::min(mStart, mStop); m <= mStop; ++m) {
         QVector<double> x;
         double mu = 1;
         if (!fitM(m, &x, &mu)) break;

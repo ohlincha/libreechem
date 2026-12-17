@@ -9,7 +9,7 @@
 // R·coth√(jωτ)/√(jωτ); G Gerischer (G_R, G_tau): R/√(1 + jωτ), i.e. Z0/√(k + jω) with R = Z0/√k, τ = 1/k (Boukamp and
 // Bouwmeester, Solid State Ionics 157, 29, 2003); T transmission line of a porous electrode (T_Rion, T_Rct, T_Q, T_n):
 // √(Rion·Zs)·coth√(Rion/Zs) with Rion the electrolyte resistance along the pores and Zs = Rct ‖ CPE the whole pore wall
-// (de Levie, Electrochim. Acta 8, 751, 1963; a special case of Bisquert, Phys. Chem. Chem. Phys. 2, 4185, 2000); Tb the
+// (de Levie, Electrochim. Acta 8, 751, 1963; Bisquert et al., J. Phys. Chem. B 104, 2287, 2000, eq 5); Tb the
 // same with blocking walls (Zs = CPE; T_Rion, T_Q, T_n); H Havriliak–Negami (H_R, H_tau, H_a, H_b): R/(1 + (jωτ)^a)^b
 // (Havriliak and Negami, Polymer 8, 161, 1967): b = 1 is a Cole–Cole arc (= R‖Q), a = 1 Cole–Davidson.
 //

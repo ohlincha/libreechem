@@ -10,17 +10,20 @@ or chosen.</p>
 ΔE<sub>p</sub> just as slow kinetics does.</li>
 </ul>
 <h3>Calculation</h3>
-<p><b>Nicholson.</b> The dimensionless ψ is read from ΔE<sub>p</sub> with Lavagnini's fit of Nicholson's working curve
-[1, 2], valid for nΔE<sub>p</sub> from 63 to 200 mV; k<sub>0</sub> = ψ·(πDnFv/RT)<sup>½</sup>. D is entered, or
-taken from the Randles–Ševčík slope with concentration and area [3].<br>
+<p><b>Nicholson.</b> The dimensionless ψ is read from nΔE<sub>p</sub> (scaled to 25 °C) in Nicholson's Table I [1],
+interpolated between its rows (ln ψ linear in nΔE<sub>p</sub>), from 63 mV (ψ = 7) to 212 mV (ψ = 0.1);
+k<sub>0</sub> = ψ·(πDnFv/RT)<sup>½</sup> (D<sub>O</sub> = D<sub>R</sub>). The often used fit of Lavagnini et al. [2]
+agrees with the table within about 7 % up to 141 mV but falls 30 % below the table at 212 mV, so the table itself is used. D is
+entered, or taken from the Randles–Ševčík slope with concentration and area [3].<br>
 <b>Laviron.</b> ΔE<sub>p</sub> is matched against Laviron's working curve for a surface-bound couple [4], computed
-numerically here, and k<sub>s</sub> follows from m = RTk<sub>s</sub>/(nFv); α comes from the slopes of the two peak
-potentials against log v at the fast rates.</p>
+numerically here (his eqs 15 and 16), and k<sub>s</sub> follows from m = RTk<sub>s</sub>/(nFv); α comes from the slopes
+of the two peak potentials against log v at the rates with nΔE<sub>p</sub> &gt; 200 mV, −2.3RT/(αnF) and
+2.3RT/((1−α)nF) (his eqs 20 and 21).</p>
 <h3>What is checked</h3>
 <ul>
 <li>Both peaks at two or more rates; ΔE<sub>p</sub> grows with the rate. If it stays near 59/n mV the couple is
 reversible in this range and only a lower bound for k<sub>0</sub> is given: measure faster.</li>
-<li>ΔE<sub>p</sub> beyond the working curve's range (Nicholson above 200 mV) leaves those rates out.</li>
+<li>ΔE<sub>p</sub> beyond the working curve's range (Nicholson above 212/n mV) leaves those rates out.</li>
 <li>No cell resistance entered: the rate constant is then a lower limit.</li>
 <li>b far from both 0.5 and 1: neither model applies cleanly.</li>
 </ul>

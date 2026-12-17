@@ -54,6 +54,45 @@ Line fitLine(const QVector<double> &x, const QVector<double> &y) {
     }
     return l;
 }
+
+// y = a + b·x + c·x² by least squares: b (dy/dx at x = 0) and its standard error; false if singular
+bool tangentAtZero(const QVector<double> &x, const QVector<double> &y, double *b, double *bErr) {
+    const int n = int(std::min(x.size(), y.size()));
+    if (n < 4) return false;
+    double sc = 0;
+    for (int k = 0; k < n; ++k) sc = std::max(sc, std::abs(x[k]));
+    if (!(sc > 0)) return false;
+    double s[5] = {0, 0, 0, 0, 0}, t[3] = {0, 0, 0};
+    for (int k = 0; k < n; ++k) {
+        const double u = x[k] / sc;
+        double p = 1;
+        for (int q = 0; q < 5; ++q) {
+            s[q] += p;
+            if (q < 3) t[q] += p * y[k];
+            p *= u;
+        }
+    }
+    const double A[3][3] = {{s[0], s[1], s[2]}, {s[1], s[2], s[3]}, {s[2], s[3], s[4]}};
+    const double det = A[0][0] * (A[1][1] * A[2][2] - A[1][2] * A[2][1]) - A[0][1] * (A[1][0] * A[2][2] - A[1][2] * A[2][0]) +
+                       A[0][2] * (A[1][0] * A[2][1] - A[1][1] * A[2][0]);
+    if (!(std::abs(det) > 1e-300)) return false;
+    double inv[3][3];
+    for (int r = 0; r < 3; ++r)
+        for (int c = 0; c < 3; ++c) {
+            const int r1 = (c + 1) % 3, r2 = (c + 2) % 3, c1 = (r + 1) % 3, c2 = (r + 2) % 3;
+            inv[r][c] = (A[r1][c1] * A[r2][c2] - A[r1][c2] * A[r2][c1]) / det;
+        }
+    double coef[3];
+    for (int r = 0; r < 3; ++r) coef[r] = inv[r][0] * t[0] + inv[r][1] * t[1] + inv[r][2] * t[2];
+    double ss = 0;
+    for (int k = 0; k < n; ++k) {
+        const double u = x[k] / sc;
+        ss += std::pow(y[k] - (coef[0] + coef[1] * u + coef[2] * u * u), 2);
+    }
+    *b = coef[1] / sc;
+    *bErr = n > 3 ? std::sqrt(ss / (n - 3) * inv[1][1]) / sc : 0;
+    return std::isfinite(*b);
+}
 // the x where the line reaches y = 0, and its standard uncertainty
 double xIntercept(const Line &l, double *err) {
     const double x0 = -l.intercept / l.slope;
@@ -614,6 +653,9 @@ Result polarisationResistance(const LprInput &in, LprDetail *detail) {
                            QStringLiteral("Scan from −30 mV to +30 mV vs Eoc after the potential has settled."));
         return done();
     }
+    // Rp is the tangent dE/dj at j = 0 (ASTM G59 eq 1): E = a + b·j + c·j² over the window, Rp = b. A straight line
+    // through a Butler–Volmer curve over ±10 mV would come out about 1 % low (βa 70, βc 120 mV), the quadratic 0.3 %.
+    double tangentErr = 0;
     auto slopeOver = [&](double w, int *count, Line *out) {
         QVector<double> x, y;
         for (int k = 0; k < m; ++k)
@@ -621,7 +663,10 @@ Result polarisationResistance(const LprInput &in, LprDetail *detail) {
         if (count) *count = int(x.size());
         const Line l = x.size() >= 4 ? fitLine(x, y) : Line{};
         if (out) *out = l;
-        return l.slope - in.ruOhm * d.area;
+        double b = l.slope, bErr = l.slopeErr;
+        if (x.size() >= 6) tangentAtZero(x, y, &b, &bErr);
+        if (out) tangentErr = bErr;
+        return b - in.ruOhm * d.area;
     };
     double lo = INFINITY, hi = -INFINITY;
     for (double e : d.e) lo = std::min(lo, e - d.ecorr), hi = std::max(hi, e - d.ecorr);
@@ -640,7 +685,7 @@ Result polarisationResistance(const LprInput &in, LprDetail *detail) {
     }
     d.slope = l.slope;
     d.intercept = l.intercept;
-    d.rpErr = l.slopeErr;
+    d.rpErr = tangentErr;
     d.rpNarrow = slopeOver(w / 2, nullptr, nullptr);
     if (hi >= 1.8 * w && -lo >= 1.8 * w) d.rpWide = slopeOver(2 * w, nullptr, nullptr);
     if (!(d.rp > 0)) {
