@@ -6,6 +6,7 @@
 #include <QVector>
 #include <QWidget>
 #include <cmath>
+#include <optional>
 
 class Plot : public QWidget {
     Q_OBJECT
@@ -55,6 +56,11 @@ private:
     void bounds();
     double px(double x) const;
     double py(double y, bool right = false) const;
+    struct ViewBounds {
+        QRectF primary;
+        double rightLo, rightHi;
+    };
+    void anchorView();
     QVector<Series> m_s;
     QStringList m_cat;
     QString m_xl, m_yl, m_rightLabel, m_placeholder;
@@ -63,6 +69,6 @@ private:
     double m_x0 = 0, m_x1 = 1, m_y0 = 0, m_y1 = 1;
     double m_right0 = 0, m_right1 = 1;
     bool m_interactive = false, m_dragging = false;
-    QRectF m_view{0, 0, 1, 1};   // fractions of the automatic bounds, y increasing upwards
+    std::optional<ViewBounds> m_view;   // axis units (log-transformed when applicable), y increasing upwards
     QPointF m_mouse{-1, -1};
 };

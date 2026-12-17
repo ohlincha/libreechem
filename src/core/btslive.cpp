@@ -335,9 +335,11 @@ bool decodeStatusB(const char *b, int len, BtsStatus *s) {
 }
 
 const BtsStatus *btsReading(const BtsChannelInfo &c) {
-    if (c.hasStatus && (c.status.testId == c.testId ||
-                        (!c.status.testId && c.statusTime >= c.lastRecordTime))) return &c.status;
-    if (c.records > 0 && c.recordReading.testId == c.testId) return &c.recordReading;
+    const bool record = c.records > 0 && c.recordReading.testId == c.testId;
+    if (c.hasStatus && c.status.testId == c.testId &&
+        (!record || c.status.state != BtsRunning || c.statusTime >= c.lastRecordTime ||
+         c.status.testTime > c.recordReading.testTime)) return &c.status;
+    if (record) return &c.recordReading;
     return nullptr;
 }
 
@@ -345,15 +347,18 @@ BtsTile btsTile(const BtsChannelInfo &c) {
     const BtsStatus *s = btsReading(c);
     if (!s) return BtsTile::NoData;
     if (s->state == BtsProtection) return BtsTile::Protected;
-    if (s->stepCode == kNewareEndStep) return BtsTile::Finished;
     if (s->state == BtsUserStop) return BtsTile::Stopped;
-    if (s->state != BtsRunning) return BtsTile::NoData;
+    if (s->state != BtsRunning) {
+        if (s->stepCode == kNewareEndStep) return BtsTile::Finished;
+        return s->state == 0 ? BtsTile::Idle : BtsTile::Stopped;
+    }
+    if (s->step == 0 && s->stepCode == 0) return BtsTile::NoData;
     const CycStep k = newareStep(s->stepCode);
     if (k == CycStep::CvCharge || k == CycStep::CvDischarge) return BtsTile::Cv;
     if (isCharge(k)) return BtsTile::Charge;
     if (isDischarge(k)) return BtsTile::Discharge;
     if (k == CycStep::Rest || k == CycStep::Ocv || k == CycStep::Pause) return BtsTile::Rest;
-    return BtsTile::NoData;
+    return s->i > 0 ? BtsTile::Charge : s->i < 0 ? BtsTile::Discharge : BtsTile::Rest;
 }
 
 QString btsTileName(BtsTile t) {
@@ -365,13 +370,14 @@ QString btsTileName(BtsTile t) {
     case BtsTile::Stopped: return QStringLiteral("Stopped");
     case BtsTile::Finished: return QStringLiteral("Finished");
     case BtsTile::Protected: return QStringLiteral("Protection");
+    case BtsTile::Idle: return QStringLiteral("Idle");
     case BtsTile::NoData: return QStringLiteral("No data");
     }
     return {};
 }
 
 bool btsStale(const BtsChannelInfo &c, double now, double after) {
-    const double last = std::max(c.statusTime, c.lastRecordTime);
+    const double last = std::max({c.lastHeardTime, c.statusTime, c.lastRecordTime});
     return last > 0 && now - last > after;
 }
 
@@ -503,7 +509,8 @@ void BtsListener::record(const BtsRecord &r, quint32 ip, double time) {
     row.ed = r.eDischarge;
     row.atMs = r.at.isValid() ? r.at.toMSecsSinceEpoch() : 0;
     const auto it = t.rows.find(r.seq);
-    if (it != t.rows.end() && !it->second.fromFile) {
+    const bool duplicate = it != t.rows.end() && !it->second.fromFile;
+    if (duplicate) {
         ++stats_.duplicates;   // the unit sends a record again until the PC acknowledges it
     } else {
         t.rows[r.seq] = row;   // a record heard replaces the file's copy
@@ -513,33 +520,60 @@ void BtsListener::record(const BtsRecord &r, quint32 ip, double time) {
     if (t.firstHeard == 0 || r.seq < t.firstHeard) t.firstHeard = r.seq;
     BtsChannelInfo &c = channels_[ck];
     c.key = ck;
-    if (r.testId != c.testId) c.records = 0;
-    c.testId = r.testId;
+    c.lastHeardTime = std::max(c.lastHeardTime, time);
+    if (r.testId != c.testId) {
+        if (!r.testId || duplicate || t.superseded ||
+            (r.at.isValid() && c.lastRecord.isValid() && r.at < c.lastRecord)) return;
+        selectTest(c, r.testId);
+    }
     c.records = t.heard;
-    if (!c.lastRecord.isValid() || r.at >= c.lastRecord) c.lastRecord = r.at;
+    if (duplicate || r.seq < c.lastRecordSeq) return;
+    c.lastRecord = r.at;
+    c.lastRecordSeq = r.seq;
     c.lastRecordTime = time;
     c.recordReading = {r.unit, r.channel, r.testId, BtsRunning, r.cycle, r.step, r.stepCode,
                        r.stepTime, r.testTime, r.v, r.i, r.qCharge, r.qDischarge, r.eCharge, r.eDischarge};
+}
+
+void BtsListener::selectTest(BtsChannelInfo &c, quint32 testId) {
+    if (c.testId == testId) return;
+    if (c.testId) tests_[{c.key, c.testId}].superseded = true;
+    c.testId = testId;
+    c.records = 0;
+    c.lastRecord = {};
+    c.lastRecordSeq = 0;
+    c.lastRecordTime = 0;
+    c.recordReading = {};
 }
 
 void BtsListener::status(const BtsStatus &s, quint32 ip, double time) {
     const BtsChannelKey ck{ip, s.unit, s.channel};
     BtsChannelInfo &c = channels_[ck];
     c.key = ck;
+    c.lastHeardTime = std::max(c.lastHeardTime, time);
+    if (c.hasStatus && time < c.statusTime) return;
+    if (s.testId) {
+        const Test &t = tests_[{ck, s.testId}];
+        if (t.superseded) return;
+        selectTest(c, s.testId);
+        c.records = t.heard;
+    } else if (s.state == 0) {
+        selectTest(c, 0);
+    }
     c.hasStatus = true;
     c.status = s;
     c.statusTime = time;
-    if (s.testId && s.testId != c.testId) {
-        c.testId = s.testId;
-        const auto it = tests_.find(BtsTestKey{ck, s.testId});
-        c.records = it != tests_.end() ? it->second.heard : 0;
-    }
 }
 
 QVector<BtsChannelInfo> BtsListener::channels() const {
     QVector<BtsChannelInfo> out;
     for (const auto &kv : channels_) out << kv.second;
     return out;
+}
+
+const BtsChannelInfo *BtsListener::channel(const BtsChannelKey &k) const {
+    const auto it = channels_.find(k);
+    return it != channels_.end() ? &it->second : nullptr;
 }
 
 QVector<BtsTestKey> BtsListener::tests() const {
@@ -715,8 +749,11 @@ QByteArray simulatedBtsCapture(const BtsSimOptions &o) {
         CycleSchedule s = CycleSchedule::standard(cap, 0.5, o.cycles);
         s.recordEvery = o.recordEvery;
         sim.run(s, &runs[c], stop);
-        phase[c] = (c - 1) * 2.5 * 3600;   // each channel's test began this long before listening did
-        if (!runs[c].isEmpty()) span = std::max(span, runs[c].t.last() - phase[c]);
+        if (!runs[c].isEmpty()) {
+            // Stagger the tests while leaving useful records even for the last sub-unit.
+            phase[c] = std::min((c - 1) * 2.5 * 3600, 0.5 * runs[c].t.last());
+            span = std::max(span, runs[c].t.last() - phase[c]);
+        }
     }
     const double t0 = o.start > 0 ? o.start : double(QDateTime::currentMSecsSinceEpoch()) / 1000 - span;
     QVector<Event> ev;

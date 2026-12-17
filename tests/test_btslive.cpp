@@ -53,7 +53,7 @@ BtsRecord rec(int ch, quint32 test, quint32 seq, double t) {
     return r;
 }
 // a listener fed one direction's bytes as TCP segments of the given size, in order
-void feed(BtsListener &l, const QByteArray &bytes, int segSize, quint32 seq0 = 1000, bool fromPc = false) {
+void feed(BtsListener &l, const QByteArray &bytes, int segSize, quint32 seq0 = 1000, bool fromPc = false, double time = 0) {
     for (int o = 0; o < bytes.size(); o += segSize) {
         TcpSegment s;
         s.srcIp = fromPc ? 0xC0A801FA : 0xC0A80125;
@@ -62,6 +62,7 @@ void feed(BtsListener &l, const QByteArray &bytes, int segSize, quint32 seq0 = 1
         s.dstPort = fromPc ? 50002 : 8001;
         s.seq = seq0 + quint32(o);
         s.flags = TcpAck;
+        s.time = time;
         s.payload = bytes.mid(o, segSize);
         l.add(s);
     }
@@ -347,8 +348,10 @@ private slots:
         QTest::addColumn<int>("step");
         QTest::addColumn<BtsTile>("tile");
         QTest::newRow("no status") << false << 0 << 0 << BtsTile::NoData;
-        QTest::newRow("idle") << true << 0 << 0 << BtsTile::NoData;
-        QTest::newRow("unknown") << true << int(BtsRunning) << 42 << BtsTile::NoData;
+        QTest::newRow("idle") << true << 0 << 0 << BtsTile::Idle;
+        QTest::newRow("not started") << true << int(BtsRunning) << 0 << BtsTile::NoData;
+        QTest::newRow("unknown active") << true << int(BtsRunning) << 42 << BtsTile::Rest;
+        QTest::newRow("unknown inactive") << true << 64 << 0 << BtsTile::Stopped;
         QTest::newRow("charge") << true << int(BtsRunning) << 1 << BtsTile::Charge;
         QTest::newRow("combined charge") << true << int(BtsRunning) << 7 << BtsTile::Charge;
         QTest::newRow("discharge") << true << int(BtsRunning) << 2 << BtsTile::Discharge;
@@ -359,6 +362,8 @@ private slots:
         QTest::newRow("open circuit") << true << int(BtsRunning) << 22 << BtsTile::Rest;
         QTest::newRow("finished") << true << 0 << kNewareEndStep << BtsTile::Finished;
         QTest::newRow("stopped") << true << int(BtsUserStop) << 1 << BtsTile::Stopped;
+        QTest::newRow("stopped at end") << true << int(BtsUserStop) << kNewareEndStep << BtsTile::Stopped;
+        QTest::newRow("running at end") << true << int(BtsRunning) << kNewareEndStep << BtsTile::Rest;
         QTest::newRow("protected") << true << int(BtsProtection) << kNewareEndStep << BtsTile::Protected;
     }
 
@@ -391,18 +396,74 @@ private slots:
         QCOMPARE(btsTile(channel), BtsTile::Discharge);
         QVERIFY(!btsStale(channel, 780));
         QVERIFY(btsStale(channel, 780.01));
-        channel.status.testId = 0;
-        channel.status.state = 0;
+        channel.status.testId = 13;
+        channel.status.state = BtsRunning;
+        channel.status.stepCode = 16;
+        channel.status.i = 0.001;
         QCOMPARE(btsTile(channel), BtsTile::Discharge);
         channel.statusTime = 800;
-        QCOMPARE(btsTile(channel), BtsTile::NoData);
+        QCOMPARE(btsTile(channel), BtsTile::Charge);
+        channel.status.i = -0.001;
+        QCOMPARE(btsTile(channel), BtsTile::Discharge);
         QVERIFY(!btsStale(channel, 810));
+    }
+
+    void channelFollowsCurrentTest() {
+        BtsListener listener;
+        quint32 tcpSeq = 1000, frameId = 2000;
+        double time = 1800000000;
+        const auto send = [&](const QByteArray &frame) {
+            feed(listener, frame, 1400, tcpSeq, false, ++time);
+            tcpSeq += frame.size();
+        };
+        const auto record = [&](quint32 test, quint32 seq) {
+            const auto payload = recordsPayload(frameId, {encodeRecordA(rec(8, test, seq, 1000 + seq * 30))});
+            frameId += 94;
+            send(makeBtsFrame(0x25, 0xfe, BtsRecordsA, payload));
+        };
+        const auto status = [&](quint32 test, int state, int stepCode) {
+            BtsStatus s;
+            s.unit = 1, s.channel = 8, s.testId = test, s.state = state, s.step = 2, s.stepCode = stepCode;
+            QByteArray payload(6, '\0');
+            payload[1] = payload[5] = 1;
+            send(makeBtsFrame(0x25, 1, BtsStatusA, payload + encodeStatusA(s)));
+        };
+        const auto channel = [&]() { return listener.channels().first(); };
+
+        record(220, 5);
+        record(220, 3);
+        QCOMPARE(channel().lastRecordSeq, 5u);
+        status(220, BtsRunning, 2);
+        QCOMPARE(btsTile(channel()), BtsTile::Discharge);
+        record(220, 6);
+        QCOMPARE(btsTile(channel()), BtsTile::Charge);
+        status(220, BtsUserStop, kNewareEndStep);
+        record(220, 5);
+        record(220, 7);
+        QCOMPARE(btsTile(channel()), BtsTile::Stopped);
+
+        status(221, BtsUserStop, 7);
+        QCOMPARE(channel().testId, 221u);
+        QVERIFY(!channel().lastRecord.isValid());
+        record(220, 8);
+        status(220, BtsRunning, 7);
+        QCOMPARE(channel().testId, 221u);
+        QVERIFY(listener.tests().contains({channel().key, 221}));
+        CyclerData file = listener.data({channel().key, 220});
+        file.testId = 221;
+        QVERIFY(listener.merge(file));
+        QCOMPARE(listener.data({channel().key, 221}).size(), file.size());
+
+        status(0, 0, 0);
+        record(221, 12);
+        QCOMPARE(channel().testId, 0u);
+        QCOMPARE(btsTile(channel()), BtsTile::Idle);
+        QVERIFY(!channel().lastRecord.isValid());
     }
 
     void simulatedSubUnits() {
         BtsSimOptions o;
         o.channels = 24;
-        o.cycles = 16;
         o.recordEvery = o.statusEvery = 600;
         o.start = 1.8e9;
         PcapReader reader;

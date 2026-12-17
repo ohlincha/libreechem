@@ -24,7 +24,7 @@ void Plot::setRightLabel(const QString &label) {
 }
 
 void Plot::resetView() {
-    m_view = QRectF(0, 0, 1, 1);
+    m_view.reset();
     update();
 }
 
@@ -34,6 +34,7 @@ void Plot::setLabels(const QString &x, const QString &y) {
     update();
 }
 void Plot::setLog(bool x, bool y) {
+    if (m_logX != x || m_logY != y) m_view.reset();
     m_logX = x;
     m_logY = y;
     update();
@@ -69,6 +70,15 @@ bool Plot::usable(const QPointF &p) const {
 }
 
 void Plot::bounds() {
+    if (m_view) {
+        m_x0 = m_view->primary.left();
+        m_x1 = m_view->primary.right();
+        m_y0 = m_view->primary.top();
+        m_y1 = m_view->primary.bottom();
+        m_right0 = m_view->rightLo;
+        m_right1 = m_view->rightHi;
+        return;
+    }
     double a = INFINITY, b = -INFINITY, c = INFINITY, d = -INFINITY;
     double rightLo = INFINITY, rightHi = -INFINITY;
     for (const Series &s : m_s)
@@ -121,12 +131,18 @@ void Plot::bounds() {
         a -= m_logX ? 0 : px, b += m_logX ? 0 : px;
         c -= py, d += py;
     }
-    m_x0 = a + (b - a) * m_view.left();
-    m_x1 = a + (b - a) * m_view.right();
-    m_y0 = c + (d - c) * m_view.top();
-    m_y1 = c + (d - c) * m_view.bottom();
-    m_right0 = rightLo + (rightHi - rightLo) * m_view.top();
-    m_right1 = rightLo + (rightHi - rightLo) * m_view.bottom();
+    m_x0 = a;
+    m_x1 = b;
+    m_y0 = c;
+    m_y1 = d;
+    m_right0 = rightLo;
+    m_right1 = rightHi;
+}
+
+void Plot::anchorView() {
+    if (m_view) return;
+    bounds();
+    m_view = ViewBounds{QRectF(QPointF(m_x0, m_y0), QPointF(m_x1, m_y1)), m_right0, m_right1};
 }
 
 double Plot::px(double x) const {
@@ -139,19 +155,46 @@ double Plot::py(double y, bool right) const {
     return r.bottom() - (ty(y) - lo) / (hi - lo) * r.height();
 }
 
-static QVector<double> linTicks(double a, double b, int want) {
+static QVector<double> linTicks(double a, double b, int want, int &decimals) {
     if (!std::isfinite(a) || !std::isfinite(b) || !(b > a) || want < 1) return {};
-    const double raw = (b - a) / want, mag = std::pow(10.0, std::floor(std::log10(raw)));
+    const double raw = (b - a) / want;
+    const double power = std::floor(std::log10(raw)), mag = std::pow(10.0, power);
     if (!(mag > 0) || !std::isfinite(mag)) return {};
     double step = mag;
     for (double m : {1.0, 2.0, 2.5, 5.0, 10.0})
-        if (m * mag >= raw) {
+        if (m == 10.0 || m * mag >= raw) {
             step = m * mag;
+            decimals = std::clamp(int(-power) + (m == 2.5 ? 1 : m == 10.0 ? -1 : 0), 0, 330);
             break;
         }
     QVector<double> t;
-    for (double v = std::ceil(a / step) * step; v <= b + step * 1e-9; v += step) t << (std::abs(v) < step * 1e-9 ? 0 : v);
+    const double start = std::ceil(a / step - 1e-9) * step;
+    for (int j = 0; j <= want; ++j) {
+        const double v = start + j * step;
+        if (v > b + step * 1e-9) break;
+        if (t.isEmpty() || v > t.last()) t << (std::abs(v) < step * 1e-9 ? 0 : v);
+    }
     return t;
+}
+
+static QVector<QPair<double, bool>> logTicks(double lo, double hi) {
+    QVector<QPair<double, bool>> ticks;
+    const int first = int(std::clamp(std::floor(lo), -323.0, 308.0));
+    const int last = int(std::clamp(std::ceil(hi), -323.0, 308.0));
+    int labelled = 0;
+    for (int e = first; e <= last; ++e)
+        for (int m = 1; m < 10; ++m) {
+            const double v = e + std::log10(m);
+            if (v < lo - 1e-9 || v > hi + 1e-9) continue;
+            ticks << qMakePair(v, m == 1);
+            labelled += m == 1;
+        }
+    if (labelled < 2)
+        for (auto &[v, label] : ticks) {
+            const double mant = std::pow(10.0, v - std::floor(v + 1e-9));
+            if (std::abs(mant - 2) < 1e-6 || std::abs(mant - 5) < 1e-6) label = true;
+        }
+    return ticks;
 }
 
 static QString fmt(double v) {
@@ -159,6 +202,14 @@ static QString fmt(double v) {
     if (a == 0) return QStringLiteral("0");
     if (a >= 1e5 || a < 1e-3) return QString::number(v, 'e', 1);
     return QString::number(v, 'g', 4);
+}
+
+static QString tickLabel(double v, int decimals) {
+    if (v == 0) return QStringLiteral("0");
+    const int exponent = int(std::floor(std::log10(std::abs(v))));
+    if (decimals > 7 || exponent > 6)
+        return QString::number(v, 'e', std::clamp(decimals + exponent, 0, 15));
+    return QString::number(v, 'f', decimals);
 }
 
 void Plot::paintEvent(QPaintEvent *) {
@@ -180,24 +231,14 @@ void Plot::paintEvent(QPaintEvent *) {
         const bool log = horizontal ? m_logX : m_logY;
         const double lo = horizontal ? m_x0 : m_y0, hi = horizontal ? m_x1 : m_y1;
         QVector<QPair<double, bool>> t;   // position in axis units, labelled
+        int decimals = 0;
         if (log) {
-            for (int e = int(std::floor(lo)); e <= int(std::ceil(hi)); ++e)
-                for (int m = 1; m < 10; ++m) {
-                    const double v = std::log10(m * std::pow(10.0, e));
-                    if (v >= lo - 1e-9 && v <= hi + 1e-9) t << qMakePair(v, m == 1);
-                }
-            // less than two decades shown: label 1, 2, 5 as well, so the axis is never without numbers
-            int labelled = 0;
-            for (const auto &x : t) labelled += x.second;
-            if (labelled < 2)
-                for (auto &x : t) {
-                    const double mant = std::pow(10.0, x.first - std::floor(x.first + 1e-9));
-                    if (std::abs(mant - 2) < 1e-6 || std::abs(mant - 5) < 1e-6) x.second = true;
-                }
+            t = logTicks(lo, hi);
         } else if (horizontal && !m_cat.isEmpty()) {
             for (int k = 0; k < m_cat.size(); ++k) t << qMakePair(double(k), true);
         } else {
-            for (double v : linTicks(lo, hi, horizontal ? 8 : 5)) t << qMakePair(v, true);
+            for (double v : linTicks(lo, hi, horizontal ? std::clamp(int(r.width() / 62), 2, 8) : 5, decimals))
+                t << qMakePair(v, true);
         }
         for (const auto &[v, lab] : t) {
             const double pos = horizontal ? r.left() + (v - lo) / (hi - lo) * r.width() : r.bottom() - (v - lo) / (hi - lo) * r.height();
@@ -206,7 +247,7 @@ void Plot::paintEvent(QPaintEvent *) {
             else p.drawLine(QPointF(r.left(), pos), QPointF(r.right(), pos));
             if (!lab) continue;
             p.setPen(muted);
-            QString s = log ? fmt(std::pow(10.0, v)) : fmt(v);
+            QString s = log ? fmt(std::pow(10.0, v)) : tickLabel(v, decimals);
             if (horizontal && !m_cat.isEmpty()) {
                 const double w = r.width() / m_cat.size();
                 s = p.fontMetrics().elidedText(m_cat.value(int(std::lround(v))), Qt::ElideRight, int(w) - 4);
@@ -221,10 +262,16 @@ void Plot::paintEvent(QPaintEvent *) {
     axis(false);
     if (!m_rightLabel.isEmpty()) {
         p.setPen(muted);
-        for (double v : linTicks(m_right0, m_right1, 5)) {
-            const double y = py(v, true);
+        QVector<QPair<double, bool>> ticks;
+        int decimals = 0;
+        if (m_logY) ticks = logTicks(m_right0, m_right1);
+        else for (double v : linTicks(m_right0, m_right1, 5, decimals)) ticks << qMakePair(v, true);
+        for (const auto &[v, labelled] : ticks) {
+            const double y = r.bottom() - (v - m_right0) / (m_right1 - m_right0) * r.height();
             p.drawLine(QPointF(r.right(), y), QPointF(r.right() + 4, y));
-            p.drawText(QRectF(r.right() + 7, y - 9, 45, 18), Qt::AlignLeft | Qt::AlignVCenter, fmt(v));
+            if (labelled)
+                p.drawText(QRectF(r.right() + 7, y - 9, 53, 18), Qt::AlignLeft | Qt::AlignVCenter,
+                           m_logY ? fmt(std::pow(10.0, v)) : tickLabel(v, decimals));
         }
     }
     p.setPen(QPen(muted, 1));
@@ -397,7 +444,15 @@ void Plot::mouseMoveEvent(QMouseEvent *e) {
     if (m_dragging) {
         const QPointF delta = e->position() - m_mouse;
         const QRectF r = area();
-        m_view.translate(-delta.x() * m_view.width() / r.width(), delta.y() * m_view.height() / r.height());
+        if (!delta.isNull()) {
+            anchorView();
+            auto &view = *m_view;
+            const double y = delta.y() / r.height();
+            view.primary.translate(-delta.x() * view.primary.width() / r.width(), y * view.primary.height());
+            const double rightShift = y * (view.rightHi - view.rightLo);
+            view.rightLo += rightShift;
+            view.rightHi += rightShift;
+        }
     }
     m_mouse = e->position();
     update();
@@ -413,12 +468,19 @@ void Plot::wheelEvent(QWheelEvent *e) {
         QWidget::wheelEvent(e);
         return;
     }
+    anchorView();
+    auto &view = *m_view;
+    const auto &p = view.primary;
     const double factor = std::pow(0.8, e->angleDelta().y() / 120.0);
-    const double width = std::clamp(m_view.width() * factor, 0.0001, 16.0);
-    const double height = std::clamp(m_view.height() * factor, 0.0001, 16.0);
+    const double width = p.width() * factor, height = p.height() * factor;
+    const double rightSpan = view.rightHi - view.rightLo, rightHeight = rightSpan * factor;
     const double x = (e->position().x() - r.left()) / r.width();
     const double y = (r.bottom() - e->position().y()) / r.height();
-    m_view = QRectF(m_view.x() + x * (m_view.width() - width), m_view.y() + y * (m_view.height() - height), width, height);
+    const QRectF next(p.x() + x * (p.width() - width), p.y() + y * (p.height() - height), width, height);
+    const double rightLo = view.rightLo + y * (rightSpan - rightHeight), rightHi = rightLo + rightHeight;
+    if (std::isfinite(next.right()) && std::isfinite(next.bottom()) && std::isfinite(rightHi) &&
+        next.right() > next.left() && next.bottom() > next.top() && rightHi > rightLo)
+        view = {next, rightLo, rightHi};
     e->accept();
     update();
 }

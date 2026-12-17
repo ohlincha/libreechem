@@ -9,7 +9,6 @@
 #include <QClipboard>
 #include <QCheckBox>
 #include <QPainter>
-#include <QSet>
 #include <QDir>
 #include <QDoubleSpinBox>
 #include <QFileDialog>
@@ -29,17 +28,45 @@
 #include <QVBoxLayout>
 #include <algorithm>
 #include <cmath>
+#include <limits>
+#include <map>
 
 using namespace echem;
 
 namespace {
 enum View { VCapacity, VEfficiency, VFade, VResistance, VProfiles, VDqdv, VPeaks, VTime, VCycles };
-constexpr int RecordFirst = Qt::UserRole;
-constexpr int RecordLast = Qt::UserRole + 1;
+enum ItemRole { CycleNumber = Qt::UserRole, StepNumber, StepKind, RecordFirst, RecordLast, RecordId,
+                FirstRecordId, LastRecordId };
 
 QString esc(const QString &s) { return s.toHtmlEscaped(); }
 QString numeric(double x, int digits = 4) {
     return std::isfinite(x) ? QString::number(x, 'g', digits) : QStringLiteral("—");
+}
+
+QString fixed(double value, int decimals) {
+    return std::isfinite(value) ? QString::number(value, 'f', decimals) : QStringLiteral("—");
+}
+
+QString capacity(double ah) {
+    const double mAh = ah * 1e3;
+    if (!std::isfinite(mAh) || mAh == 0) return QStringLiteral("—");
+    const double rounded = QString::number(mAh, 'g', 4).toDouble();
+    if (!std::isfinite(rounded) || rounded == 0) return QString::number(mAh, 'g', 4);
+    return fixed(rounded, std::clamp(3 - int(std::floor(std::log10(std::abs(rounded)))), 0, 330));
+}
+
+QString elapsed(double seconds) {
+    if (!std::isfinite(seconds) || seconds < 0 || seconds / 60 >= double(std::numeric_limits<qint64>::max()))
+        return QStringLiteral("—");
+    const qint64 minutes = qRound64(seconds / 60);
+    return QStringLiteral("%1:%2").arg(minutes / 60).arg(minutes % 60, 2, 10, QLatin1Char('0'));
+}
+
+void setTreeRow(QTreeWidgetItem *item, const QStringList &text) {
+    for (int col = 0; col < text.size(); ++col) {
+        if (item->text(col) != text[col]) item->setText(col, text[col]);
+        if (col > 0) item->setTextAlignment(col, Qt::AlignRight | Qt::AlignVCenter);
+    }
 }
 
 QDoubleSpinBox *decimal(QWidget *parent, double lo, double hi, double value, const QString &suffix) {
@@ -103,7 +130,7 @@ private:
     int first_ = 0, last_ = 0, from_ = 0, to_ = 0;
 };
 
-RunView::RunView(const QString &name, QWidget *parent) : QWidget(parent), name_(name) {
+RunView::RunView(const QString &name, bool live, QWidget *parent) : QWidget(parent), name_(name) {
     auto *layout = new QVBoxLayout(this);
     layout->setContentsMargins(10, 8, 10, 8);
     layout->setSpacing(8);
@@ -133,18 +160,20 @@ RunView::RunView(const QString &name, QWidget *parent) : QWidget(parent), name_(
     plot_->setPlaceholder(QStringLiteral("Waiting for records."));
     tree_ = new QTreeWidget(split);
     tree_->setObjectName(QStringLiteral("cycleTree"));
-    tree_->setHeaderLabels({QStringLiteral("Cycle / step"), QStringLiteral("Chg Ah"), QStringLiteral("Disch Ah"),
+    tree_->setHeaderLabels({QStringLiteral("Cycle / step"), QStringLiteral("Chg mAh"), QStringLiteral("Disch mAh"),
                             QStringLiteral("Chg mAh/g"), QStringLiteral("Disch mAh/g"), QStringLiteral("CE %"),
-                            QStringLiteral("Time (h)"), QStringLiteral("Voltage (V)")});
+                            QStringLiteral("Time (h:mm)"), QStringLiteral("Voltage (V)")});
     tree_->header()->setSectionResizeMode(QHeaderView::Interactive);
-    const int widths[] = {166, 68, 69, 84, 93, 51, 96, 98};
+    const int widths[] = {174, 72, 81, 83, 91, 48, 101, 105};
     for (int k = 0; k < int(std::size(widths)); ++k) tree_->setColumnWidth(k, widths[k]);
+    for (int k = 1; k < tree_->columnCount(); ++k)
+        tree_->headerItem()->setTextAlignment(k, Qt::AlignRight | Qt::AlignVCenter);
     tree_->headerItem()->setToolTip(6, QStringLiteral("Charge / discharge time per cycle, elapsed time per step."));
     tree_->headerItem()->setToolTip(7, QStringLiteral("Start → end voltage per step."));
     tree_->setUniformRowHeights(true);
     tree_->setAlternatingRowColors(true);
     tree_->setIndentation(16);
-    split->setSizes({590, 910});
+    split->setSizes({427, 765});
     layout->addWidget(split, 4);
 
     auto *controls = new QHBoxLayout;
@@ -155,8 +184,8 @@ RunView::RunView(const QString &name, QWidget *parent) : QWidget(parent), name_(
     controls->addWidget(new QLabel(QStringLiteral("–"), this));
     controls->addWidget(last_);
     follow_ = new QCheckBox(QStringLiteral("Latest 5"), this);
-    follow_->setChecked(true);
-    follow_->setToolTip(QStringLiteral("Follow the latest five cycles."));
+    follow_->setChecked(live);
+    follow_->setToolTip(QStringLiteral("Follow the latest five cycles in voltage profiles and time plots."));
     controls->addWidget(follow_);
     controls->addSpacing(14);
     controls->addWidget(new QLabel(QStringLiteral("Active mass"), this));
@@ -202,26 +231,24 @@ RunView::RunView(const QString &name, QWidget *parent) : QWidget(parent), name_(
     layout->addLayout(summary);
 
     auto *result = new QSplitter(this);
+    result->setMinimumHeight(190);
     values_ = new QTableWidget(0, 2, result);
     values_->setHorizontalHeaderLabels({QStringLiteral("Quantity"), QStringLiteral("Value")});
     values_->verticalHeader()->hide();
+    values_->verticalHeader()->setDefaultSectionSize(26);
     values_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
     values_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
     values_->setEditTriggers(QAbstractItemView::NoEditTriggers);
     values_->setSelectionMode(QAbstractItemView::NoSelection);
     findings_ = new QTextBrowser(result);
     result->setSizes({630, 850});
-    layout->addWidget(result, 1);
+    layout->addWidget(result, 2);
 
     connect(views_, &QTabBar::currentChanged, this, [this](int i) {
         const int view = views_->tabData(i).toInt();
         dqSettings_->setVisible(view == VDqdv);
         refSettings_->setVisible(view == VFade);
-        const bool range = view != VDqdv && !data_.isEmpty();
-        first_->setEnabled(range);
-        last_->setEnabled(range);
-        follow_->setEnabled(range);
-        ruler_->setVisible(range);
+        updateCycleRange();
         plot_->resetView();
         redraw();
     });
@@ -230,28 +257,26 @@ RunView::RunView(const QString &name, QWidget *parent) : QWidget(parent), name_(
     connect(tree_, &QTreeWidget::itemExpanded, this, &RunView::addRecords);
     connect(mass_, &QDoubleSpinBox::valueChanged, this, [this] { massEdited_ = true; analyse(); });
     connect(refCycle_, &QSpinBox::valueChanged, this, &RunView::analyse);
-    connect(dqCycle_, &QSpinBox::valueChanged, this, &RunView::redraw);
+    connect(dqCycle_, &QSpinBox::valueChanged, this, [this] { dqCycleEdited_ = true; redraw(); });
     connect(dqBin_, &QDoubleSpinBox::valueChanged, this, &RunView::redraw);
     const auto rangeChanged = [this] {
         const QSignalBlocker block(follow_);
-        follow_->setChecked(false);
-        first_->setMaximum(last_->value());
-        last_->setMinimum(first_->value());
-        ruler_->setCycles(first_->minimum(), last_->maximum(), first_->value(), last_->value());
+        if (follow_->isEnabled()) follow_->setChecked(false);
+        manualRange_ = true;
+        manualFirst_ = first_->value();
+        manualLast_ = last_->value();
+        updateCycleRange();
         plot_->resetView();
         redraw();
     };
     connect(first_, &QSpinBox::valueChanged, this, rangeChanged);
     connect(last_, &QSpinBox::valueChanged, this, rangeChanged);
-    connect(follow_, &QCheckBox::toggled, this, [this](bool on) {
-        if (!on) return;
-        updateCycleRange(first_->minimum(), last_->maximum());
+    connect(follow_, &QCheckBox::toggled, this, [this] {
+        updateCycleRange();
         plot_->resetView();
         redraw();
     });
-    first_->setEnabled(false);
-    last_->setEnabled(false);
-    follow_->setEnabled(false);
+    updateCycleControls();
 }
 
 void RunView::setData(CyclerData data, const QStringList &files, bool unfinished, const QVector<Finding> &liveFindings) {
@@ -277,100 +302,185 @@ void RunView::showView(int view) {
 
 bool RunView::inRange(int cycle) const { return cycle >= first_->value() && cycle <= last_->value(); }
 
-void RunView::updateCycleRange(int first, int last) {
-    const QSignalBlocker b1(first_), b2(last_), b3(refCycle_), b4(dqCycle_);
-    const bool enabled = views_->tabData(views_->currentIndex()).toInt() != VDqdv;
-    first_->setEnabled(enabled);
-    last_->setEnabled(enabled);
-    follow_->setEnabled(enabled);
-    ruler_->setVisible(enabled);
-    const int lo = follow_->isChecked() ? std::max(first, last - 4) : std::clamp(first_->value(), first, last);
-    const int hi = follow_->isChecked() ? last : std::clamp(last_->value(), lo, last);
-    ruler_->setCycles(first, last, lo, hi);
-    first_->setRange(first, hi);
-    last_->setRange(lo, last);
+void RunView::updateCycleControls() {
+    const int view = views_->tabData(views_->currentIndex()).toInt();
+    const bool range = hasCycles_ && view != VDqdv;
+    const bool profilesOrTime = view == VProfiles || view == VTime;
+    first_->setEnabled(range);
+    last_->setEnabled(range);
+    follow_->setEnabled(range && profilesOrTime);
+    follow_->setVisible(profilesOrTime);
+    dqCycle_->setEnabled(hasCycles_);
+    ruler_->setVisible(range);
+}
+
+void RunView::updateCycleRange() {
+    updateCycleControls();
+    if (!hasCycles_) return;
+    const QSignalBlocker b1(first_), b2(last_);
+    const bool follow = follow_->isEnabled() && follow_->isChecked();
+    const int lo = follow ? std::max(firstCycle_, lastCycle_ - 4)
+                          : manualRange_ ? std::clamp(manualFirst_, firstCycle_, lastCycle_) : firstCycle_;
+    const int hi = !follow && manualRange_ ? std::clamp(manualLast_, lo, lastCycle_) : lastCycle_;
+    ruler_->setCycles(firstCycle_, lastCycle_, lo, hi);
+    first_->setRange(firstCycle_, hi);
+    last_->setRange(lo, lastCycle_);
     first_->setValue(lo);
     last_->setValue(hi);
+}
+
+void RunView::updateCycleRange(int first, int last) {
+    hasCycles_ = true;
+    firstCycle_ = first;
+    lastCycle_ = last;
+    const QSignalBlocker refBlock(refCycle_), dqBlock(dqCycle_);
     refCycle_->setMaximum(last);
     dqCycle_->setRange(first, last);
+    if (!dqCycleEdited_) {
+        const auto complete = std::find_if(det_.rows.cbegin(), det_.rows.cend(), [](const CycleRow &row) { return row.complete; });
+        dqCycle_->setValue(complete == det_.rows.cend() ? first : complete->cycle);
+    }
+    updateCycleRange();
 }
 
 void RunView::updateTree(const QVector<CycleSteps> &rows) {
-    // Preserve expansion and scroll positions when live data replace the rows.
-    QMap<int, QSet<int>> expanded;
-    for (int k = 0; k < tree_->topLevelItemCount(); ++k) {
-        auto *cycle = tree_->topLevelItem(k);
-        if (!cycle->isExpanded()) continue;
-        auto &steps = expanded[cycle->data(0, Qt::UserRole).toInt()];
-        for (int j = 0; j < cycle->childCount(); ++j)
-            if (cycle->child(j)->isExpanded()) steps.insert(j);
-    }
-    if (!initialCycleExpanded_ && expanded.isEmpty()) {
-        const auto firstComplete = std::find_if(rows.begin(), rows.end(), [](const auto &row) { return std::isfinite(row.ce); });
-        if (firstComplete != rows.end()) {
-            expanded[firstComplete->cycle] = {};
-            initialCycleExpanded_ = true;
-        }
-    }
     const QSignalBlocker blocker(tree_);
     const int scroll = tree_->verticalScrollBar()->value();
     tree_->setUpdatesEnabled(false);
-    tree_->clear();
     const double scale = det_.massG > 0 ? 1e3 / det_.massG : kNaN;
+    const auto recordId = [this](int k) { return data_.seq.value(k, k + 1); };
+    int cycleIndex = 0;
     for (const auto &c : rows) {
-        auto *cycle = new QTreeWidgetItem(tree_);
-        cycle->setData(0, Qt::UserRole, c.cycle);
-        cycle->setText(0, c.open ? QStringLiteral("%1 · Open").arg(c.cycle) : QString::number(c.cycle));
-        cycle->setText(1, numeric(c.chargeAh));
-        cycle->setText(2, numeric(c.dischargeAh));
-        cycle->setText(3, numeric(c.chargeAh * scale));
-        cycle->setText(4, numeric(c.dischargeAh * scale));
-        cycle->setText(5, numeric(c.ce * 100, 5));
-        cycle->setText(6, QStringLiteral("%1 / %2").arg(numeric(c.chargeTime / 3600), numeric(c.dischargeTime / 3600)));
-        if (c.open) {
-            cycle->setForeground(0, Theme::current().warn);
-            cycle->setToolTip(0, QStringLiteral("Unfinished cycle. Excluded from efficiency."));
+        auto *cycle = tree_->topLevelItem(cycleIndex);
+        while (cycle && cycle->data(0, CycleNumber).toInt() < c.cycle) {
+            delete tree_->takeTopLevelItem(cycleIndex);
+            cycle = tree_->topLevelItem(cycleIndex);
         }
-        const bool show = expanded.contains(c.cycle);
-        for (int j = 0; j < c.steps.size(); ++j) {
-            const auto &s = c.steps[j];
-            auto *step = new QTreeWidgetItem(cycle);
-            step->setText(0, QStringLiteral("%1 · %2").arg(s.number).arg(stepName(s.kind)));
-            step->setToolTip(0, step->text(0));
-            step->setText(1, numeric(s.chargeAh));
-            step->setText(2, numeric(s.dischargeAh));
-            step->setText(3, numeric(s.chargeAh * scale));
-            step->setText(4, numeric(s.dischargeAh * scale));
-            step->setText(6, numeric(s.duration / 3600));
-            step->setText(7, QStringLiteral("%1 → %2").arg(numeric(s.startV), numeric(s.endV)));
+        if (!cycle || cycle->data(0, CycleNumber).toInt() != c.cycle) {
+            cycle = new QTreeWidgetItem;
+            cycle->setData(0, CycleNumber, c.cycle);
+            tree_->insertTopLevelItem(cycleIndex, cycle);
+        }
+        ++cycleIndex;
+        setTreeRow(cycle, {c.open ? QStringLiteral("%1 · Open").arg(c.cycle) : QString::number(c.cycle),
+                           capacity(c.chargeAh), capacity(c.dischargeAh),
+                           fixed(c.chargeAh * scale, 1), fixed(c.dischargeAh * scale, 1),
+                           fixed(c.ce * 100, 1), QStringLiteral("%1 / %2").arg(elapsed(c.chargeTime), elapsed(c.dischargeTime))});
+        cycle->setForeground(0, c.open ? QBrush(Theme::current().warn) : QBrush());
+        cycle->setToolTip(0, c.open ? QStringLiteral("Unfinished cycle. Excluded from efficiency.") : QString());
+
+        std::map<std::pair<int, CycStep>, QVector<QTreeWidgetItem *>> existing;
+        for (int j = 0; j < cycle->childCount(); ++j) {
+            auto *step = cycle->child(j);
+            existing[{step->data(0, StepNumber).toInt(), CycStep(step->data(0, StepKind).toInt())}] << step;
+        }
+        int stepIndex = 0;
+        for (const auto &s : c.steps) {
+            const qint64 firstId = recordId(s.first), lastId = recordId(s.last);
+            auto &matching = existing[{s.number, s.kind}];
+            const auto prior = std::find_if(matching.begin(), matching.end(), [&](QTreeWidgetItem *item) {
+                // Step numbers can repeat within one cycle. The record span distinguishes those runs.
+                return item->data(0, FirstRecordId).toLongLong() <= lastId &&
+                       item->data(0, LastRecordId).toLongLong() >= firstId;
+            });
+            QTreeWidgetItem *step;
+            int previousFirst = -1;
+            if (prior == matching.end()) {
+                step = new QTreeWidgetItem;
+                cycle->insertChild(stepIndex, step);
+                step->setData(0, StepNumber, s.number);
+                step->setData(0, StepKind, int(s.kind));
+                step->setChildIndicatorPolicy(QTreeWidgetItem::ShowIndicator);
+            } else {
+                step = *prior;
+                matching.erase(prior);
+                previousFirst = step->data(0, RecordFirst).toInt();
+                const int oldIndex = cycle->indexOfChild(step);
+                if (oldIndex != stepIndex) {
+                    auto *current = tree_->currentItem();
+                    const bool restoreCurrent = current && (current == step || current->parent() == step);
+                    const bool expanded = step->isExpanded();
+                    cycle->takeChild(oldIndex);
+                    cycle->insertChild(stepIndex, step);
+                    step->setExpanded(expanded);
+                    if (restoreCurrent) tree_->setCurrentItem(current);
+                }
+            }
+            ++stepIndex;
             step->setData(0, RecordFirst, s.first);
             step->setData(0, RecordLast, s.last);
-            step->setChildIndicatorPolicy(QTreeWidgetItem::ShowIndicator);
-            if (show && expanded[c.cycle].contains(j)) {
-                addRecords(step);
-                step->setExpanded(true);
-            }
+            step->setData(0, FirstRecordId, firstId);
+            step->setData(0, LastRecordId, lastId);
+            setTreeRow(step, {QStringLiteral("%1 · %2").arg(s.number).arg(stepName(s.kind)),
+                              capacity(s.chargeAh), capacity(s.dischargeAh),
+                              s.chargeAh != 0 ? fixed(s.chargeAh * scale, 1) : QStringLiteral("—"),
+                              s.dischargeAh != 0 ? fixed(s.dischargeAh * scale, 1) : QStringLiteral("—"), {},
+                              elapsed(s.duration), QStringLiteral("%1 → %2").arg(fixed(s.startV, 3), fixed(s.endV, 3))});
+            step->setToolTip(0, step->text(0));
+            if (step->isExpanded() || step->childCount() > 0) updateRecords(step, previousFirst);
         }
-        cycle->setExpanded(show);
+        while (cycle->childCount() > stepIndex) delete cycle->takeChild(stepIndex);
+        if (!initialCycleExpanded_ && std::isfinite(c.ce)) {
+            cycle->setExpanded(true);
+            initialCycleExpanded_ = true;
+        }
     }
+    while (tree_->topLevelItemCount() > cycleIndex) delete tree_->takeTopLevelItem(cycleIndex);
     tree_->verticalScrollBar()->setValue(scroll);
     tree_->setUpdatesEnabled(true);
+    treeData_ = data_;
+    treeMassG_ = det_.massG;
 }
 
 void RunView::addRecords(QTreeWidgetItem *item) {
-    if (!item->parent() || item->childCount() != 0) return;
+    if (!item->parent() || item->parent()->parent() || item->childCount() != 0) return;
+    updateRecords(item, -1);
+}
+
+void RunView::updateRecords(QTreeWidgetItem *item, int previousFirst) {
+    if (!item->data(0, RecordFirst).isValid() || !item->data(0, RecordLast).isValid()) return;
     const int first = item->data(0, RecordFirst).toInt();
     const int last = item->data(0, RecordLast).toInt();
+    if (first < 0 || last < first || last >= data_.size()) return;
+
     const double scale = det_.massG > 0 ? 1e3 / det_.massG : kNaN;
-    for (int k = first; k <= last; ++k) {
-        const double ch = data_.qCharge.value(k), dis = data_.qDischarge.value(k);
-        const auto record = data_.seq.value(k, k + 1);
-        auto *row = new QTreeWidgetItem(item, {QStringLiteral("Record %1").arg(record), numeric(ch), numeric(dis),
-                                               numeric(ch * scale), numeric(dis * scale), {},
-                                               numeric(data_.stepT.value(k) / 3600), numeric(data_.v[k])});
-        row->setToolTip(0, QStringLiteral("Current %1 mA · Test time %2 h")
-                              .arg(numeric(data_.i.value(k) * 1e3), numeric(data_.t.value(k) / 3600)));
+    const auto differs = [](double a, double b) { return a != b && !(std::isnan(a) && std::isnan(b)); };
+    int index = 0, prev = previousFirst;
+    for (int k = first; k <= last; ++k, ++index) {
+        const qint64 record = data_.seq.value(k, k + 1);
+        auto *row = item->child(index);
+        while (row && row->data(0, RecordId).toLongLong() < record) {
+            delete item->takeChild(index);
+            ++prev;
+            row = item->child(index);
+        }
+        const bool insert = !row || row->data(0, RecordId).toLongLong() != record;
+        if (insert) {
+            row = new QTreeWidgetItem;
+            row->setData(0, RecordId, record);
+            item->insertChild(index, row);
+        }
+        const auto kind = data_.kind.value(k, CycStep::Other);
+        const auto current = data_.i.value(k, kNaN);
+        const bool mixed = kind == CycStep::Pulse || kind == CycStep::Other;
+        const double ch = isCharge(kind) || (mixed && current > 0) ? data_.qCharge.value(k) : 0;
+        const double dis = isDischarge(kind) || (mixed && current < 0) ? data_.qDischarge.value(k) : 0;
+        const auto time = data_.stepT.value(k, kNaN);
+        const auto testTime = data_.t.value(k, kNaN);
+        if (insert || prev < 0 || treeMassG_ != det_.massG ||
+            differs(data_.qCharge.value(k), treeData_.qCharge.value(prev)) ||
+            differs(data_.qDischarge.value(k), treeData_.qDischarge.value(prev)) ||
+            differs(current, treeData_.i.value(prev, kNaN)) || differs(time, treeData_.stepT.value(prev, kNaN)) ||
+            differs(testTime, treeData_.t.value(prev, kNaN)) || differs(data_.v[k], treeData_.v.value(prev, kNaN))) {
+            setTreeRow(row, {QStringLiteral("Record %1").arg(record), capacity(ch), capacity(dis),
+                             ch != 0 ? fixed(ch * scale, 1) : QStringLiteral("—"),
+                             dis != 0 ? fixed(dis * scale, 1) : QStringLiteral("—"), {}, elapsed(time), fixed(data_.v[k], 3)});
+            row->setToolTip(0, QStringLiteral("Current %1 mA · Test time %2")
+                                  .arg(numeric(current * 1e3), elapsed(testTime)));
+        }
+        if (!insert) ++prev;
     }
+    while (item->childCount() > index) delete item->takeChild(index);
 }
 
 void RunView::analyse() {
@@ -380,11 +490,15 @@ void RunView::analyse() {
     in.referenceCycle = refCycle_->value();
     in.running = unfinished_;
     det_ = {};
+    tracks_.clear();
+    hasCycles_ = false;
     if (data_.isEmpty()) {
         result_ = {};
         verdict_->setText(QString());
         values_->setRowCount(0);
         findings_->clear();
+        updateCycleControls();
+        plot_->resetView();
         redraw();
         updateTree({});
         copy_->setEnabled(false);
@@ -393,11 +507,10 @@ void RunView::analyse() {
     }
     result_ = cycling(in, &det_);
     // dQ/dV peaks followed over the cycles (at most 60 cycles, evenly spread); after the run, as it takes a moment
-    tracks_.clear();
     if (!in.running) {
         QVector<int> cyc;
         for (const CycleRow &r : det_.rows)
-            if (r.qCharge > 0 && r.qDischarge > 0) cyc << r.cycle;
+            if (r.complete) cyc << r.cycle;
         if (cyc.size() > 60) {
             QVector<int> sub;
             for (int k = 0; k < 60; ++k) sub << cyc[int(std::lround(k * (cyc.size() - 1) / 59.0))];
@@ -433,12 +546,17 @@ void RunView::analyse() {
             html += QStringLiteral("</p>");
         }
     findings_->setHtml(html);
-    const auto rows = cycleSteps(data_, det_, unfinished_);
+    auto rows = cycleSteps(data_, det_, unfinished_);
+    const auto firstActive = std::find_if(rows.begin(), rows.end(), [](const CycleSteps &row) {
+        return row.chargeAh > 0 || row.dischargeAh > 0;
+    });
+    rows.erase(rows.begin(), firstActive);
     if (!rows.isEmpty()) updateCycleRange(rows.first().cycle, rows.last().cycle);
+    else updateCycleControls();
     updateTree(rows);
     redraw();
     copy_->setEnabled(result_.reportable());
-    export_->setEnabled(true);
+    export_->setEnabled(hasCyclingColumns(data_));
 }
 
 void RunView::redraw() {
@@ -453,7 +571,12 @@ void RunView::redraw() {
     plot_->setPlaceholder(QStringLiteral("No data in the selected cycles."));
     if (data_.isEmpty()) {
         plot_->clear();
-        plot_->setPlaceholder(QStringLiteral("Waiting for records."));
+        plot_->setPlaceholder(unfinished_ ? QStringLiteral("Waiting for records.")
+                                          : QStringLiteral("No records. Open the test's .ndax file."));
+        return;
+    }
+    if (!hasCycles_) {
+        plot_->clear();
         return;
     }
     if (v == VCapacity) {
@@ -478,7 +601,8 @@ void RunView::redraw() {
         }
         s << pts;
         if (!pts.pts.isEmpty()) {
-            const double a = pts.pts.first().x(), end = pts.pts.last().x();
+            const double a = pts.pts.first().x(), b = pts.pts.last().x();
+            const double end = b + (b > a ? b - a : std::max(1.0, det_.fitCycles.last() - det_.fitCycles.first()));
             for (int m = int(det_.models.size()) - 1; m >= 0; --m) {   // the best drawn last, on top
                 const FadeModel &fm = det_.models[m];
                 Plot::Series c{{}, m == 0 ? t.series(1) : t.faint, true, false,
@@ -503,7 +627,11 @@ void RunView::redraw() {
         }
         s << rc << rd;
         plot_->setLabels(QStringLiteral("Cycle"), QStringLiteral("DC resistance (Ω)"));
-        if (rc.pts.isEmpty() && rd.pts.isEmpty()) plot_->setPlaceholder(QStringLiteral("No rest before a charge or discharge: no resistance step."));
+        const auto hasResistance = [](const CycleRow &row) {
+            return std::isfinite(row.rCharge) || std::isfinite(row.rDischarge);
+        };
+        if (std::none_of(det_.rows.cbegin(), det_.rows.cend(), hasResistance))
+            plot_->setPlaceholder(QStringLiteral("No rest before a charge or discharge: no resistance step."));
     } else if (v == VEfficiency) {
         Plot::Series ce{{}, t.series(0), false, true, QStringLiteral("Coulombic")}, ee{{}, t.series(1), false, true, QStringLiteral("Energy")};
         for (const CycleRow &r : det_.rows) {
@@ -558,16 +686,17 @@ void RunView::redraw() {
         if (s.isEmpty())
             plot_->setPlaceholder(unfinished_ ? QStringLiteral("Peaks are followed when the run ends.")
                                                          : QStringLiteral("No dQ/dV peak followed over two or more cycles."));
-    } else if (v == VTime) {
+    } else if (v == VTime && hasCyclingColumns(data_)) {
         Plot::Series vv{{}, t.series(0), true, false, QStringLiteral("Voltage")};
         vv.rightAxis = true;
         Plot::Series ii{{}, t.series(1), true, false, QStringLiteral("Current")};
-        const int stride = std::max(1, data_.size() / 20000);
+        const auto points = std::count_if(data_.cycle.cbegin(), data_.cycle.cend(), [this](int c) { return inRange(c); });
+        const auto stride = std::max<decltype(points)>(1, (points + 19999) / 20000);
+        int selected = 0;
         for (int k = 0; k < data_.size(); ++k) {
             if (!inRange(data_.cycle[k])) continue;
-            const bool boundary = k == 0 || k == data_.size() - 1 || data_.stepCount.value(k) != data_.stepCount.value(k - 1) ||
-                                  data_.stepCount.value(k) != data_.stepCount.value(k + 1);
-            if (!boundary && k % stride != 0) continue;
+            const bool boundary = startsCyclingStep(data_, k) || k == data_.size() - 1 || startsCyclingStep(data_, k + 1);
+            if (selected++ % stride != 0 && !boundary) continue;
             vv.pts << QPointF(data_.t[k] / 3600, data_.v[k]);
             ii.pts << QPointF(data_.t[k] / 3600, data_.i[k] * 1e3);
         }
@@ -581,7 +710,7 @@ void RunView::redraw() {
 void RunView::copyResult() {
     if (!result_.reportable()) return;
     QStringList l;
-    l << (name_.isEmpty() ? QStringLiteral("Cell") : name_);
+    l << (!data_.barcode.isEmpty() ? data_.barcode : name_.isEmpty() ? QStringLiteral("Cell") : name_);
     for (const Quantity &q : result_.values) l << QStringLiteral("%1 = %2").arg(q.name, formatQuantity(q));
     for (const Finding &f : result_.findings)
         if (f.level == Finding::Warning) l << QStringLiteral("Warning: %1").arg(f.text);

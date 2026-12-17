@@ -66,7 +66,7 @@ LiveDialog::LiveDialog(QWidget *parent) : QDialog(parent) {
     port_->setRange(1, 65535);
     port_->setValue(QSettings().value(QStringLiteral("live/port"), 8001).toInt());
     port_->setToolTip(QStringLiteral("The TCP port of the cycler's connection to BTS (8001)"));
-    dir_ = new QLineEdit(QSettings().value(QStringLiteral("live/recordDir"), defaultDir()).toString(), this);
+    dir_ = new QLineEdit(savedCaptureDir(), this);
     dir_->setToolTip(QStringLiteral("Everything heard is kept here (pcapng, 100 MB per file, the last 50 files)"));
     browse_ = new QPushButton(QStringLiteral("Change…"), this);
     auto *dirRow = new QHBoxLayout;
@@ -175,6 +175,10 @@ QString LiveDialog::iface() const {
 QString LiveDialog::ifaceLabel() const { return source_->currentText(); }
 quint16 LiveDialog::port() const { return quint16(port_->value()); }
 QString LiveDialog::recordDir() const { return dir_->text().trimmed().isEmpty() ? defaultDir() : dir_->text().trimmed(); }
+QString LiveDialog::savedCaptureDir() {
+    const QString dir = QSettings().value(QStringLiteral("live/recordDir")).toString().trimmed();
+    return dir.isEmpty() ? defaultDir() : dir;
+}
 double LiveDialog::simSpeed() const { return speed_->currentData().toDouble(); }
 
 int LiveDialog::simChannels() const { return -source_->currentData().toInt(); }

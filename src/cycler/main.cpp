@@ -11,9 +11,6 @@
 #include "cycler/livedialog.h"
 
 #include <QApplication>
-#include <QDir>
-#include <QSettings>
-#include <QStandardPaths>
 #include <QIcon>
 #include <QScreen>
 #include <QTimer>
@@ -29,8 +26,7 @@ int main(int argc, char **argv) {
     CyclerWindow w;
     const QString shot = qEnvironmentVariable("LIBRECYCLER_SHOT");
     if (!shot.isEmpty()) {
-        const double scale = w.devicePixelRatioF();
-        w.resize(qRound(1536 / scale), qRound(864 / scale));
+        w.resize(1536, 864);
     } else if (const auto *screen = w.screen()) {
         w.resize(w.size().boundedTo(screen->availableGeometry().size()));
     }
@@ -46,9 +42,7 @@ int main(int argc, char **argv) {
         o.source = LiveSession::Network;
         o.iface = o.ifaceLabel = listen.section(',', 0, 0);
         o.port = quint16(listen.section(',', 1, 1).isEmpty() ? 8001 : listen.section(',', 1, 1).toInt());
-        o.recordDir = QSettings().value(QStringLiteral("live/recordDir"),
-                                        QDir(QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation))
-                                            .filePath(QStringLiteral("LibreCycler/capture"))).toString();
+        o.recordDir = LiveDialog::savedCaptureDir();
         w.startSession(o);
     }
     const QString dshot = qEnvironmentVariable("LIBRECYCLER_SHOT_DIALOG");
@@ -67,7 +61,8 @@ int main(int argc, char **argv) {
         const double secs = shot.section(',', 1, 1).isEmpty() ? 2 : shot.section(',', 1, 1).toDouble();
         if (!shot.section(',', 2, 2).isEmpty()) w.showView(shot.section(',', 2, 2).toInt());
         QTimer::singleShot(int(secs * 1000), &w, [&w, path] {
-            QApplication::exit(w.grab().save(path) ? 0 : 1);
+            // Documentation images use the window's logical dimensions at any display scale.
+            QApplication::exit(w.grab().scaled(w.size(), Qt::IgnoreAspectRatio, Qt::SmoothTransformation).save(path) ? 0 : 1);
         });
     }
     return app.exec();
