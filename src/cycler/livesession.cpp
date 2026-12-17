@@ -141,7 +141,7 @@ void LiveSession::run() {
                 p.time = arrivalTime();
                 {
                     std::lock_guard<std::mutex> lock(queueMutex);
-                    if (queue.size() < 2048 && queuedBytes + p.data.size() <= 16 * 1024 * 1024) {
+                    if (queue.size() < 65536 && queuedBytes + p.data.size() <= 64 * 1024 * 1024) {   // bounded: a burst after BTS was away
                         queuedBytes += p.data.size();
                         queue.push_back(std::move(p));
                     } else {

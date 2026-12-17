@@ -110,22 +110,24 @@ bool localBtsPath(const QString &path) {
     return true;
 }
 
-bool readFileShared(const QString &path, QByteArray *out, QString *error, qint64 prefixBytes) {
+bool readFileShared(const QString &path, QByteArray *out, QString *error, qint64 prefixBytes, bool btsFile) {
     out->clear();
     auto fail = [&](const QString &e) {
         if (error) *error = e;
         out->clear();
         return false;
     };
-    constexpr qint64 limit = 64 * 1024 * 1024;
-    if (!localBtsPath(path)) return fail(QStringLiteral("Select a local file."));
+    constexpr qint64 limit = 256 * 1024 * 1024;   // a long test's .ndc: tens of MB
+    if (btsFile && !localBtsPath(path)) return fail(QStringLiteral("Select a local file."));
     const QFileInfo before(path);
     const qint64 size = before.size();
     const auto modified = before.lastModified();
-    if (!before.isFile() || !modified.isValid() || modified.msecsTo(QDateTime::currentDateTime()) < 60000)
-        return fail(QStringLiteral("File is missing or was modified in the last minute."));
+    if (!before.isFile() || !modified.isValid()) return fail(QStringLiteral("File is missing."));
+    // BTS writes its files every few minutes: one changed in the last minute may be being written
+    if (btsFile && modified.msecsTo(QDateTime::currentDateTime()) < 60000)
+        return fail(QStringLiteral("File was modified in the last minute."));
     const qint64 want = prefixBytes < 0 ? size : std::min(size, prefixBytes);
-    if (want > limit) return fail(QStringLiteral("File exceeds the 64 MiB snapshot limit."));
+    if (want > limit) return fail(QStringLiteral("File exceeds the 256 MiB snapshot limit."));
     try {
         out->resize(want);
     } catch (const std::bad_alloc &) {
@@ -134,13 +136,13 @@ bool readFileShared(const QString &path, QByteArray *out, QString *error, qint64
 #ifdef Q_OS_WIN
     const auto w = QDir::toNativeSeparators(path).toStdWString();
     HANDLE h = CreateFileW(w.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
-                           OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
+                           OPEN_EXISTING, (btsFile ? FILE_FLAG_OPEN_REPARSE_POINT : 0) | FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
     if (h == INVALID_HANDLE_VALUE) return fail(QStringLiteral("Cannot open file (Windows error %1).").arg(GetLastError()));
     BY_HANDLE_FILE_INFORMATION first{}, last{};
     DWORD got = 0;
     const quint64 modifiedTicks = quint64(modified.toMSecsSinceEpoch() + 11644473600000LL) * 10000;
     const bool ok = GetFileInformationByHandle(h, &first) &&
-                    !(first.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) &&
+                    !(first.dwFileAttributes & ((btsFile ? FILE_ATTRIBUTE_REPARSE_POINT : 0) | FILE_ATTRIBUTE_DIRECTORY)) &&
                     ((quint64(first.nFileSizeHigh) << 32) | first.nFileSizeLow) == quint64(size) &&
                     (((quint64(first.ftLastWriteTime.dwHighDateTime) << 32) | first.ftLastWriteTime.dwLowDateTime)
                         / 10000 == modifiedTicks / 10000) &&
@@ -151,12 +153,12 @@ bool readFileShared(const QString &path, QByteArray *out, QString *error, qint64
     CloseHandle(h);
 #else
     const QByteArray native = QFile::encodeName(path);
-    const int fd = ::open(native.constData(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+    const int fd = ::open(native.constData(), O_RDONLY | O_CLOEXEC | O_NONBLOCK | (btsFile ? O_NOFOLLOW : 0));
     if (fd < 0) return fail(QStringLiteral("Cannot open file."));
     struct stat first{}, last{};
     ssize_t got = -1;
     bool ok = ::fstat(fd, &first) == 0 && S_ISREG(first.st_mode) && first.st_size == size &&
-              first.st_mtime <= QDateTime::currentSecsSinceEpoch() - 61;
+              (!btsFile || first.st_mtime <= QDateTime::currentSecsSinceEpoch() - 60);
     if (ok) {
         do { got = ::pread(fd, out->data(), size_t(want), 0); } while (got < 0 && errno == EINTR);
         ok = ::fstat(fd, &last) == 0 && first.st_size == last.st_size &&
@@ -169,6 +171,15 @@ bool readFileShared(const QString &path, QByteArray *out, QString *error, qint64
     if (after.size() != size || after.lastModified() != modified)
         return fail(QStringLiteral("File changed during the read."));
     return true;
+}
+
+bool insideBtsFolder(const QString &path) {
+    const QStringList parts = QDir::fromNativeSeparators(QFileInfo(path).absoluteFilePath()).split(QLatin1Char('/'));
+    for (const QString &p : parts)
+        if (p.startsWith(QLatin1String("BTSServer"), Qt::CaseInsensitive) || !p.compare(QLatin1String("NdcFile"), Qt::CaseInsensitive) ||
+            !p.compare(QLatin1String("TmpFile"), Qt::CaseInsensitive))
+            return true;
+    return false;
 }
 
 // =====================================================================================================================
@@ -453,8 +464,9 @@ void BtsFileHistory::poll(BtsListener &listener, std::mutex &mx, qint64 nowMs, c
             if (stop && *stop) return;
             const QString path = it.next();
             ++listed;
-            if (!localBtsPath(path)) continue;
             const QFileInfo fi = it.fileInfo();
+            // the folder was checked as local; below it only plain files and folders (no links, junctions, shortcuts)
+            if (fi.isSymLink() || fi.isJunction() || fi.isShortcut()) continue;
             if (fi.isDir()) {
                 folders << path;
                 continue;

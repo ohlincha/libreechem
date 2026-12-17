@@ -22,7 +22,9 @@ using namespace echem;
 
 namespace {
 QString defaultDir() {
-    for (const QString &base : {QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation),
+    // Documents as before, unless it is on the network (redirected): then the program's local data folder
+    for (const QString &base : {QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation),
+                                QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation),
                                 QDir::tempPath()}) {
         if (base.isEmpty()) continue;
         const QString path = QDir(base).filePath(QStringLiteral("LibreCycler/capture"));

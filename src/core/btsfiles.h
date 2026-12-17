@@ -20,8 +20,13 @@ namespace echem {
 
 // A local path without symlinks or reparse points. The final component may be absent.
 bool localBtsPath(const QString &path);
-// Read a stable snapshot or a bounded prefix. Close the handle before parsing.
-bool readFileShared(const QString &path, QByteArray *out, QString *error, qint64 prefixBytes = -1);
+// Reads a whole file (at most 256 MiB) or its first prefixBytes into memory with every kind of sharing (Windows:
+// GENERIC_READ, FILE_SHARE_READ | WRITE | DELETE; no QFile), refusing a file that changed during the read; the handle
+// is closed before returning. btsFile (BTS's own files): local paths only, no links, and only a file not modified in
+// the last 60 s (BTS writes every few minutes). Otherwise (a file the user opens) any path.
+bool readFileShared(const QString &path, QByteArray *out, QString *error, qint64 prefixBytes = -1, bool btsFile = true);
+// a path inside BTS's data folders (NdcFile, Data, TmpFile below a BTSServer folder): read as BTS's own file
+bool insideBtsFolder(const QString &path);
 
 // The folder of BTSServer (the one holding NdcFile, Data or TmpFile): LIBRECYCLER_BTSDIR, else on Windows the
 // uninstall entries and NEWARE keys of the registry, the BTS services' program paths (read only) and the usual

@@ -643,6 +643,17 @@ private slots:
         QVERIFY(!reader.next(&packet));
     }
 
+    // a status message's "test time" field holds no test time (about 1e16 s in a real capture): still decoded
+    void statusTimeField() {
+        BtsStatus s;
+        s.channel = 3, s.cycle = 5, s.step = 2, s.stepCode = 7, s.state = BtsRunning, s.testId = 297;
+        s.v = 3.35, s.i = -6.6e-5, s.stepTime = 9924.3, s.testTime = 1.37e16;
+        BtsStatus d;
+        const QByteArray b = encodeStatusA(s);
+        QVERIFY(decodeStatusA(b.constData(), int(b.size()), &d));
+        QCOMPARE(d.channel, 3);
+    }
+
     void quietTcpGap() {
         TcpStream tcp;
         bool hole = false;

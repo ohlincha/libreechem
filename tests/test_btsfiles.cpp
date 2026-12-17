@@ -125,6 +125,12 @@ private slots:
         touch(path, QDateTime::currentDateTime());
         QVERIFY(!readFileShared(path, &data, &error));
         QVERIFY(data.isEmpty());
+        // a file the user opens (not BTS's own): read at once, the same way
+        QVERIFY2(readFileShared(path, &data, &error, -1, false), qPrintable(error));
+        QCOMPARE(data.size(), 4096);
+        QVERIFY(insideBtsFolder(QStringLiteral("C:/NEWARE/BTSServer80/NdcFile/20250321/a.ndc")));
+        QVERIFY(insideBtsFolder(QStringLiteral("/x/TmpFile/b.raw")));
+        QVERIFY(!insideBtsFolder(QStringLiteral("/home/u/data/test.ndax")));
         touch(path, QDateTime::currentDateTime().addSecs(-120));
         const int fds = openFds();
         QVERIFY2(readFileShared(path, &data, &error), qPrintable(error));

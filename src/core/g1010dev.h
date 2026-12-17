@@ -93,7 +93,8 @@ private:
     g1010::Calibration cal_;
     std::unique_ptr<G1010Link> link_;
     G1010Identity id_;
-    bool cellOffUnconfirmed_ = false;
+    bool switchCellOff(QString *why);
+    bool cellOffUnconfirmed_ = false;   // a run ended without the cell confirmed off: no further run
 };
 
 }  // namespace echem
