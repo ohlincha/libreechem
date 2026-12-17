@@ -54,6 +54,47 @@ Scale currentScale(double imax) {
 
 QString displayName(const QString &path) { return QFileInfo(path).fileName(); }
 
+// a frequency box: shows three significant digits in mHz, Hz, kHz or MHz; keeps the value as entered (the text shown
+// for a value reads back as that same value, so leaving the box does not round it); the arrows step a tenth of a decade
+class FreqSpinBox : public QDoubleSpinBox {
+public:
+    using QDoubleSpinBox::QDoubleSpinBox;
+    QString textFromValue(double v) const override {
+        if (!(v > 0)) return QString();
+        static const struct { double f; const char *unit; } units[] = {{1e6, "MHz"}, {1e3, "kHz"}, {1, "Hz"}, {1e-3, "mHz"}};
+        for (const auto &u : units)
+            if (v >= u.f * 0.9995 || u.f == 1e-3) return QStringLiteral("%1 %2").arg(QString::number(v / u.f, 'g', 3), QLatin1String(u.unit));
+        return QString();
+    }
+    double valueFromText(const QString &text) const override {
+        if (text == textFromValue(value())) return value();
+        double v = 0;
+        parse(text, &v);
+        return v;
+    }
+    QValidator::State validate(QString &text, int &) const override {
+        if (text.trimmed().isEmpty()) return QValidator::Intermediate;
+        double v = 0;
+        return parse(text, &v) ? QValidator::Acceptable : QValidator::Intermediate;
+    }
+    void stepBy(int steps) override { setValue(value() * std::pow(10.0, 0.1 * steps)); }
+private:
+    static bool parse(QString t, double *v) {
+        t = t.trimmed().replace(QLatin1Char(','), QLatin1Char('.'));
+        double f = 1;
+        if (t.endsWith(QLatin1String("Hz"), Qt::CaseInsensitive)) t.chop(2);
+        t = t.trimmed();
+        if (t.endsWith(QLatin1Char('k')) || t.endsWith(QLatin1Char('K'))) f = 1e3, t.chop(1);
+        else if (t.endsWith(QLatin1Char('M'))) f = 1e6, t.chop(1);
+        else if (t.endsWith(QLatin1Char('m'))) f = 1e-3, t.chop(1);
+        bool ok = false;
+        const double x = t.trimmed().toDouble(&ok);
+        if (!ok || !(x > 0)) return false;
+        *v = x * f;
+        return true;
+    }
+};
+
 }  // namespace
 
 
@@ -430,12 +471,11 @@ public:
         auto *range = new QWidget(this);
         auto *rl = new QHBoxLayout(range);
         rl->setContentsMargins(0, 0, 0, 0);
-        lo_ = new QDoubleSpinBox(this);
-        hi_ = new QDoubleSpinBox(this);
+        lo_ = new FreqSpinBox(this);
+        hi_ = new FreqSpinBox(this);
         for (QDoubleSpinBox *b : {lo_, hi_}) {
             b->setRange(1e-5, 1e8);
-            b->setDecimals(5);
-            b->setSuffix(QStringLiteral(" Hz"));
+            b->setDecimals(6);   // the value as entered; the box shows three significant digits
             b->setSpecialValueText(QStringLiteral("—"));   // no spectrum yet
             b->setKeyboardTracking(false);
             b->setEnabled(false);

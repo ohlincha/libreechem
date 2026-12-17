@@ -189,6 +189,15 @@ private slots:
         }
         const KkResult b = linKK(drift.s);
         QVERIFY(b.bad > 0);
+        // an exact RC circuit over seven decades (the simulator's test cell): its time constant falls between the
+        // grid's at some M, which must not make it fail
+        EisData rc;
+        for (int k = 0; k < 71; ++k) {
+            const double f = 1e6 * std::pow(1e-7, k / 70.0), w = 2 * M_PI * f;
+            rc.s.freq << f;
+            rc.s.z << 100.0 + 1.0 / (1.0 / 1000 + cplx(0, w * 1e-6));
+        }
+        QCOMPARE(linKK(rc.s).bad, 0);
         QVERIFY(has(checkSpectrum(drift, b), Finding::Warning, QStringLiteral("low-frequency end")));
     }
 

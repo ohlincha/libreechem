@@ -206,7 +206,8 @@ bool SimInstrument::run(const Step &s, double ocp, const std::function<void(cons
     case Technique::Current: {
         double t = 0;
         const double total = s.reverseS > 0 ? 2 * s.reverseS * s.cycles : s.duration;
-        while (t <= total && !stop) {
+        // reversing: the last point closes the last half (no point at the very end that starts a half of its own)
+        while ((s.reverseS > 0 ? t < total - 1e-9 : t <= total) && !stop) {
             // plating/stripping: the current reverses every reverseS; each half starts its own polarisation
             // (the point at the very end belongs to the last half, not to a half of its own)
             const int half = s.reverseS > 0 ? std::min(int(t / s.reverseS), 2 * s.cycles - 1) : 0;

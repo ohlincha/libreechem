@@ -942,12 +942,10 @@ KkResult linKK(const Spectrum &s) {
     const double tmin = 1 / (2 * kPi * fmax), tmax = 1 / (2 * kPi * fmin);
     const int mMax = std::min(80, n / 2);   // at most one element per two points: more would follow any noise
     const int mStart = std::min(mMax, std::max(3, int(std::ceil(2 * std::log10(fmax / fmin)))));
-    QVector<double> best;
-    int bestM = 0;
-    double bestMu = 1;
-    for (int m = 3; m <= mMax; ++m) {
+    // fit with m RC elements; mu = 1 - (sum of negative weights / sum of positive ones)
+    auto fitM = [&](int m, QVector<double> *x, double *mu) {
         QVector<double> tau(m);
-        for (int k = 0; k < m; ++k) tau[k] = tmin * std::pow(tmax / tmin, m == 1 ? 0 : double(k) / (m - 1));
+        for (int k = 0; k < m; ++k) tau[k] = tmin * std::pow(tmax / tmin, double(k) / (m - 1));
         const int cols = m + 3, rows = 2 * n;   // R0, L, 1/C, R1..Rm
         QVector<double> A(rows * cols, 0), b(rows);
         for (int i = 0; i < n; ++i) {
@@ -964,39 +962,64 @@ KkResult linKK(const Spectrum &s) {
             b[2 * i] = s.z[i].real() * wt;
             b[2 * i + 1] = s.z[i].imag() * wt;
         }
-        QVector<double> x;
-        if (!lstsq(A, b, rows, cols, &x)) break;
+        if (!lstsq(A, b, rows, cols, x)) return false;
         double pos = 0, neg = 0;
-        for (int k = 0; k < m; ++k) (x[3 + k] >= 0 ? pos : neg) += std::abs(x[3 + k]);
-        const double mu = pos > 0 ? 1 - neg / pos : 0;
-        best = x;
-        bestM = m;
-        bestMu = mu;
-        // stop at the first M where over-fitting starts; below about two elements per decade mu can dip by chance
-        // before the fit is any good, so the criterion applies from there on
+        for (int k = 0; k < m; ++k) ((*x)[3 + k] >= 0 ? pos : neg) += std::abs((*x)[3 + k]);
+        *mu = pos > 0 ? 1 - neg / pos : 0;
+        return true;
+    };
+    // the residuals of a fit with m elements
+    auto residuals = [&](int m, const QVector<double> &x) {
+        KkResult r;
+        r.ok = true;
+        r.m = m;
+        QVector<double> tau(m);
+        for (int k = 0; k < m; ++k) tau[k] = tmin * std::pow(tmax / tmin, double(k) / (m - 1));
+        double sum = 0;
+        for (int i = 0; i < n; ++i) {
+            const double w = 2 * kPi * s.freq[i];
+            cplx z = x[0] + cplx(0, w * x[1]) + cplx(0, -x[2] / w);
+            for (int k = 0; k < m; ++k) z += x[3 + k] / cplx(1, w * tau[k]);
+            r.zKk << z;
+            const double mod = std::max(std::abs(s.z[i]), 1e-300);
+            const double dr = (s.z[i].real() - z.real()) / mod, di = (s.z[i].imag() - z.imag()) / mod;
+            r.resReal << dr;
+            r.resImag << di;
+            sum += std::abs(dr) + std::abs(di);
+            r.maxAbs = std::max({r.maxAbs, std::abs(dr), std::abs(di)});
+            if (!(std::max(std::abs(dr), std::abs(di)) <= KkResult::badLimit)) ++r.bad;   // NaN counts as failing
+        }
+        r.meanAbs = sum / (2 * n);
+        if (!std::isfinite(r.meanAbs)) r.ok = false;
+        return r;
+    };
+    // M: the first one where over-fitting starts (mu <= 0.85, Schönleber 2014); below about two elements per decade
+    // mu can dip by chance before the fit is any good, so the criterion applies from there on
+    int mStop = 0;
+    for (int m = 3; m <= mMax; ++m) {
+        QVector<double> x;
+        double mu = 1;
+        if (!fitM(m, &x, &mu)) break;
+        mStop = m;
         if (mu <= 0.85 && m >= mStart) break;
     }
-    if (best.isEmpty()) return out;
-    out.ok = true;
-    out.m = bestM;
-    out.mu = bestMu;
-    QVector<double> tau(bestM);
-    for (int k = 0; k < bestM; ++k) tau[k] = tmin * std::pow(tmax / tmin, double(k) / (bestM - 1));
-    double sum = 0;
-    for (int i = 0; i < n; ++i) {
-        const double w = 2 * kPi * s.freq[i];
-        cplx z = best[0] + cplx(0, w * best[1]) + cplx(0, -best[2] / w);
-        for (int k = 0; k < bestM; ++k) z += best[3 + k] / cplx(1, w * tau[k]);
-        out.zKk << z;
-        const double mod = std::max(std::abs(s.z[i]), 1e-300);
-        const double dr = (s.z[i].real() - z.real()) / mod, di = (s.z[i].imag() - z.imag()) / mod;
-        out.resReal << dr;
-        out.resImag << di;
-        sum += std::abs(dr) + std::abs(di);
-        out.maxAbs = std::max({out.maxAbs, std::abs(dr), std::abs(di)});
-        if (!(std::max(std::abs(dr), std::abs(di)) <= KkResult::badLimit)) ++out.bad;   // NaN counts as failing
+    if (mStop == 0) return out;
+    // how well a few elements per decade follow a process depends on where its time constant falls between the
+    // grid's; so of the M from two per decade up to one past the stop, the one that follows the data best is kept
+    // (fewest failing points, then the smallest mean residual; an exact RC circuit otherwise fails by up to 3 % at an
+    // unlucky M)
+    bool have = false;
+    for (int m = std::min(mStart, mStop); m <= std::min(mStop + 1, mMax); ++m) {
+        QVector<double> x;
+        double mu = 1;
+        if (!fitM(m, &x, &mu)) break;
+        KkResult r = residuals(m, x);
+        r.mu = mu;
+        if (r.ok && (!have || r.bad < out.bad || (r.bad == out.bad && r.meanAbs < out.meanAbs))) {
+            out = r;
+            have = true;
+        }
     }
-    out.meanAbs = sum / (2 * n);
     if (!std::isfinite(out.meanAbs)) out.ok = false;
     return out;
 }

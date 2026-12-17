@@ -422,6 +422,22 @@ Result macMullin(const MacMullinInput &in, MacMullinDetail *detail) {
         if (l.slope > 0 && l.intercept < -0.2 * l.slope)
             r.findings << make(Finding::Stop, QStringLiteral("The line through the stacks has a negative intercept (%1 Ω).").arg(l.intercept, 0, 'g', 3),
                                QStringLiteral("The thinner stacks may be compressed or shorted; check them."));
+        else if (l.slope > 0 && l.intercept < 0) {
+            // contacts cannot have a negative resistance: within its uncertainty the intercept is zero, beyond it the
+            // stacks are not alike and the slope overstates one layer's resistance
+            const bool clear = !(l.intercept + 2 * l.interceptErr >= 0);
+            r.findings << make(clear ? Finding::Warning : Finding::Note,
+                               clear ? QStringLiteral("The line through the stacks has a negative intercept (%1 ± %2 Ω); "
+                                                      "contacts cannot have a negative resistance, so the stacks are not "
+                                                      "alike and the slope overstates one layer.")
+                                           .arg(l.intercept, 0, 'g', 3).arg(l.interceptErr, 0, 'g', 2)
+                                     : QStringLiteral("The intercept (%1 ± %2 Ω) is zero within its uncertainty: the "
+                                                      "contacts add little.")
+                                           .arg(l.intercept, 0, 'g', 3).arg(l.interceptErr, 0, 'g', 2),
+                               clear ? QStringLiteral("Rebuild the stacks with the same pressure and wetting; check the "
+                                                      "thinner ones for compression or a short.")
+                                     : QString());
+        }
         r.values.reserve(4);
     }
     const double sigmaEff = in.layerThicknessCm / (rLayer * in.areaCm2);
