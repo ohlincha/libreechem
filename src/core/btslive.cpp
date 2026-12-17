@@ -1,0 +1,775 @@
+#include "btslive.h"
+
+#include "core/cyclesim.h"
+#include "core/neware.h"
+
+#include <QtEndian>
+#include <algorithm>
+#include <atomic>
+#include <cmath>
+#include <cstring>
+
+namespace echem {
+
+namespace {
+
+template <typename T>
+T le(const char *p) {
+    T v;
+    std::memcpy(&v, p, sizeof(T));
+    return qFromLittleEndian(v);
+}
+float lef(const char *p) {
+    const quint32 u = le<quint32>(p);
+    float f;
+    std::memcpy(&f, &u, 4);
+    return f;
+}
+double led(const char *p) {
+    const quint64 u = le<quint64>(p);
+    double d;
+    std::memcpy(&d, &u, 8);
+    return d;
+}
+template <typename T>
+void put(QByteArray &b, int at, T v) {
+    v = qToLittleEndian(v);
+    std::memcpy(b.data() + at, &v, sizeof(T));
+}
+
+const QByteArray kMagic(8, char(0xff));
+
+// the unit's clock: Y u16, M, D, h, m, s (local wall time)
+QDateTime clockAt(const char *p) {
+    const uchar *u = reinterpret_cast<const uchar *>(p);
+    const QDate d{int(le<quint16>(p)), int{u[2]}, int{u[3]}};
+    const QTime t{int{u[4]}, int{u[5]}, int{u[6]}};
+    return d.isValid() && t.isValid() ? QDateTime(d, t) : QDateTime();
+}
+void putClock(QByteArray &b, int at, const QDateTime &dt) {
+    const QDate d = dt.date();
+    const QTime t = dt.time();
+    put<quint16>(b, at, quint16(d.year()));
+    b[at + 2] = char(d.month()), b[at + 3] = char(d.day());
+    b[at + 4] = char(t.hour()), b[at + 5] = char(t.minute()), b[at + 6] = char(t.second());
+}
+
+}  // namespace
+
+// =====================================================================================================================
+// TCP
+
+QByteArray TcpStream::add(quint32 seq, quint8 flags, const QByteArray &payload, bool *hole) {
+    if (hole) *hole = false;
+    if (flags & TcpSyn) {   // a new connection on this address pair: start over
+        started_ = true;
+        nextSeq_ = seq + 1;
+        nextPos_ = 0;
+        pending_.clear();
+        pendingBytes_ = 0;
+        return {};
+    }
+    if (payload.isEmpty()) return {};
+    if (!started_) {        // listening began part-way through the connection
+        started_ = true;
+        nextSeq_ = seq;
+        nextPos_ = 0;
+    }
+    const qint64 p = unwrap(seq), end = p + payload.size();
+    QByteArray out;
+    auto advance = [&](qint64 n) {
+        nextPos_ += n;
+        nextSeq_ += quint32(n);
+    };
+    if (end <= nextPos_) return {};   // a retransmission of bytes already had
+    if (p > nextPos_) {
+        auto it = pending_.find(p);
+        if (it == pending_.end() || it->second.size() < payload.size()) {
+            if (it != pending_.end()) pendingBytes_ -= it->second.size();
+            pending_[p] = payload;
+            pendingBytes_ += payload.size();
+        }
+        // a hole that is not filled while this much waits behind it was not captured: give it up
+        if (pendingBytes_ <= 256 * 1024 && pending_.size() <= 200) return {};
+        const qint64 first = pending_.begin()->first;
+        lost_ += first - nextPos_;
+        ++holes_;
+        if (hole) *hole = true;
+        advance(first - nextPos_);
+    } else {
+        out = payload.mid(int(nextPos_ - p));
+        advance(out.size());
+    }
+    while (!pending_.empty()) {
+        auto it = pending_.begin();
+        if (it->first > nextPos_) break;
+        const qint64 e = it->first + it->second.size();
+        if (e > nextPos_) {
+            const QByteArray piece = it->second.mid(int(nextPos_ - it->first));
+            out += piece;
+            advance(piece.size());
+        }
+        pendingBytes_ -= it->second.size();
+        pending_.erase(it);
+    }
+    return out;
+}
+
+// =====================================================================================================================
+// frames
+
+QByteArray makeBtsFrame(quint8 version, quint8 addr, quint16 type, const QByteArray &payload) {
+    QByteArray f = kMagic;
+    const int n = 8 + 1 + 1 + 2 + 2 + int(payload.size()) + 2;
+    f.append(char(version));
+    f.append(char(addr));
+    f.append(char(n & 0xff));
+    f.append(char(n >> 8));
+    f.append(char(type >> 8));
+    f.append(char(type & 0xff));
+    f += payload;
+    quint8 s = 0;
+    for (int k = 8; k < f.size(); ++k) s = quint8(s + uchar(f[k]));
+    f.append(char(s));
+    f.append(char(0x5a));
+    return f;
+}
+
+void BtsFramer::feed(const QByteArray &bytes) { buf_ += bytes; }
+
+void BtsFramer::reset() {
+    skipped_ += buf_.size();
+    buf_.clear();
+}
+
+bool BtsFramer::next(BtsFrame *out) {
+    for (;;) {
+        const int i = int(buf_.indexOf(kMagic));
+        if (i < 0) {
+            // keep a tail that may be the start of the next magic
+            int keep = 0;
+            while (keep < 7 && keep < buf_.size() && uchar(buf_[buf_.size() - 1 - keep]) == 0xff) ++keep;
+            skipped_ += buf_.size() - keep;
+            buf_ = buf_.right(keep);
+            return false;
+        }
+        if (i > 0) {
+            skipped_ += i;
+            buf_.remove(0, i);
+        }
+        if (buf_.size() < 12) return false;
+        if (uchar(buf_[8]) == 0xff) {   // more than eight 0xFF in a row: the frame starts later
+            buf_.remove(0, 1);
+            ++skipped_;
+            continue;
+        }
+        const int n = le<quint16>(buf_.constData() + 10);
+        if (n < 15) {
+            ++bad_;
+            buf_.remove(0, 1);
+            ++skipped_;
+            continue;
+        }
+        if (buf_.size() < n) return false;
+        quint8 s = 0;
+        for (int k = 8; k < n - 2; ++k) s = quint8(s + uchar(buf_[k]));
+        if (s != uchar(buf_[n - 2]) || uchar(buf_[n - 1]) != 0x5a) {
+            ++bad_;
+            buf_.remove(0, 1);
+            ++skipped_;
+            continue;
+        }
+        out->version = uchar(buf_[8]);
+        out->addr = uchar(buf_[9]);
+        // the shortest frame (15 bytes) has a one-byte type and no payload
+        out->type = quint16(uchar(buf_[12]) << 8 | (n >= 16 ? uchar(buf_[13]) : 0));
+        out->payload = n > 16 ? buf_.mid(14, n - 16) : QByteArray();
+        buf_.remove(0, n);
+        return true;
+    }
+}
+
+// =====================================================================================================================
+// records and status
+
+QString btsStateName(int state) {
+    switch (state) {
+    case BtsRunning: return QStringLiteral("Running");
+    case BtsUserStop: return QStringLiteral("Stopped");
+    case BtsProtection: return QStringLiteral("Protection stop");
+    case 0: return QStringLiteral("—");
+    default: return QStringLiteral("State %1").arg(state);
+    }
+}
+
+bool decodeRecordA(const char *b, int len, BtsRecord *r) {
+    if (len < 94 || uchar(b[0]) != 0x55) return false;
+    const double m = newareRangeMa(le<qint32>(b + 82));   // mA per raw unit (the range field: -1 = 10 nA)
+    if (!std::isfinite(m)) return false;
+    r->unit = uchar(b[1]);
+    r->channel = le<quint16>(b + 2);
+    r->testId = le<quint32>(b + 4);
+    r->seq = le<quint32>(b + 8);
+    r->cycle = int(le<quint32>(b + 12)) + 1;
+    r->step = uchar(b[16]);
+    r->stepCode = uchar(b[17]);
+    r->stepTime = double(le<quint64>(b + 23)) / 1000;
+    r->v = le<qint32>(b + 31) / 1e4;
+    r->i = le<qint32>(b + 35) * m / 1000;
+    // capacity and energy: raw × m in mA·s (mW·s) -> Ah (Wh)
+    r->qCharge = std::fabs(double(le<qint64>(b + 43))) * m / 3.6e6;
+    r->qDischarge = std::fabs(double(le<qint64>(b + 51))) * m / 3.6e6;
+    r->eCharge = std::fabs(double(le<qint64>(b + 59))) * m / 3.6e6;
+    r->eDischarge = std::fabs(double(le<qint64>(b + 67))) * m / 3.6e6;
+    r->at = clockAt(b + 75);
+    r->testTime = double(le<quint64>(b + 86)) / 1000;
+    return true;
+}
+
+QByteArray encodeRecordA(const BtsRecord &r) {
+    QByteArray b(94, '\0');
+    b[0] = char(0x55);
+    b[1] = char(r.unit);
+    put<quint16>(b, 2, quint16(r.channel));
+    put<quint32>(b, 4, r.testId);
+    put<quint32>(b, 8, r.seq);
+    put<quint32>(b, 12, quint32(std::max(0, r.cycle - 1)));
+    b[16] = char(r.step);
+    b[17] = char(r.stepCode);
+    put<quint64>(b, 23, quint64(std::llround(r.stepTime * 1000)));
+    put<qint32>(b, 31, qint32(std::lround(r.v * 1e4)));
+    put<qint32>(b, 35, qint32(std::lround(r.i * 1e8)));   // 10 nA
+    put<qint64>(b, 43, qint64(std::llround(r.qCharge * 3.6e11)));
+    put<qint64>(b, 51, qint64(std::llround(r.qDischarge * 3.6e11)));
+    put<qint64>(b, 59, qint64(std::llround(r.eCharge * 3.6e11)));
+    put<qint64>(b, 67, qint64(std::llround(r.eDischarge * 3.6e11)));
+    putClock(b, 75, r.at);
+    put<qint32>(b, 82, -1);
+    put<quint64>(b, 86, quint64(std::llround(r.testTime * 1000)));
+    return b;
+}
+
+bool decodeRecordB(const char *b, int len, BtsRecord *r) {
+    if (len < 95 || uchar(b[0]) != 0x55) return false;
+    r->unit = uchar(b[1]);
+    r->channel = le<quint16>(b + 2);
+    r->testId = le<quint32>(b + 4);
+    r->seq = le<quint32>(b + 8);
+    r->cycle = int(le<quint32>(b + 12)) + 1;
+    r->step = le<quint16>(b + 16);
+    r->stepCode = uchar(b[18]);
+    r->stepTime = double(le<quint64>(b + 24)) / 1000;
+    r->v = double(lef(b + 32)) / 1e4;
+    r->i = double(lef(b + 36)) / 1000;
+    // mA·s and mW·s as doubles
+    r->qCharge = std::fabs(led(b + 44)) / 3.6e6;
+    r->qDischarge = std::fabs(led(b + 52)) / 3.6e6;
+    r->eCharge = std::fabs(led(b + 60)) / 3.6e6;
+    r->eDischarge = std::fabs(led(b + 68)) / 3.6e6;
+    r->at = clockAt(b + 76);
+    r->testTime = double(le<quint64>(b + 87)) / 1000;
+    return std::isfinite(r->v) && std::isfinite(r->i);
+}
+
+bool decodeStatusA(const char *b, int len, BtsStatus *s) {
+    if (len < 93 || uchar(b[0]) != 0x55) return false;
+    double m = newareRangeMa(le<qint32>(b + 65));
+    if (!std::isfinite(m)) m = 1e-5;
+    s->channel = uchar(b[1]);
+    s->cycle = int(le<quint32>(b + 3)) + 1;
+    s->step = uchar(b[7]);
+    s->stepCode = uchar(b[8]);
+    s->state = uchar(b[9]);
+    s->stepTime = double(le<quint64>(b + 13)) / 1000;
+    s->v = le<qint32>(b + 21) / 1e4;
+    s->i = le<qint32>(b + 25) * m / 1000;
+    s->qCharge = std::fabs(double(le<qint64>(b + 33))) * m / 3.6e6;
+    s->qDischarge = std::fabs(double(le<qint64>(b + 41))) * m / 3.6e6;
+    s->eCharge = std::fabs(double(le<qint64>(b + 49))) * m / 3.6e6;
+    s->eDischarge = std::fabs(double(le<qint64>(b + 57))) * m / 3.6e6;
+    s->testTime = double(le<quint64>(b + 73)) / 1000;
+    s->testId = le<quint32>(b + 89);
+    return true;
+}
+
+QByteArray encodeStatusA(const BtsStatus &s) {
+    QByteArray b(100, '\0');
+    b[0] = char(0x55);
+    b[1] = char(s.channel);
+    put<quint32>(b, 3, quint32(std::max(0, s.cycle - 1)));
+    b[7] = char(s.step);
+    b[8] = char(s.stepCode);
+    b[9] = char(s.state);
+    put<quint64>(b, 13, quint64(std::llround(s.stepTime * 1000)));
+    put<qint32>(b, 21, qint32(std::lround(s.v * 1e4)));
+    put<qint32>(b, 25, qint32(std::lround(s.i * 1e8)));
+    b[31] = char(s.step);
+    put<qint64>(b, 33, qint64(std::llround(s.qCharge * 3.6e11)));
+    put<qint64>(b, 41, qint64(std::llround(s.qDischarge * 3.6e11)));
+    put<qint64>(b, 49, qint64(std::llround(s.eCharge * 3.6e11)));
+    put<qint64>(b, 57, qint64(std::llround(s.eDischarge * 3.6e11)));
+    put<qint32>(b, 65, -1);
+    put<quint64>(b, 73, quint64(std::llround(s.testTime * 1000)));
+    put<quint32>(b, 89, s.testId);
+    for (int k = 93; k < 99; ++k) b[k] = char(0xff);
+    return b;
+}
+
+bool decodeStatusB(const char *b, int len, BtsStatus *s) {
+    if (len < 94 || uchar(b[0]) != 0x55) return false;
+    s->channel = uchar(b[1]);
+    s->cycle = int(le<quint32>(b + 3)) + 1;
+    s->step = le<quint16>(b + 7);
+    s->stepCode = uchar(b[9]);
+    s->state = uchar(b[10]);
+    s->stepTime = double(le<quint64>(b + 14)) / 1000;
+    s->v = double(lef(b + 22)) / 1e4;
+    s->i = double(lef(b + 26)) / 1000;
+    s->qCharge = std::fabs(led(b + 34)) / 3.6e6;
+    s->qDischarge = std::fabs(led(b + 42)) / 3.6e6;
+    s->eCharge = std::fabs(led(b + 50)) / 3.6e6;
+    s->eDischarge = std::fabs(led(b + 58)) / 3.6e6;
+    s->testTime = double(le<quint64>(b + 70)) / 1000;
+    s->testId = le<quint32>(b + 90);
+    return std::isfinite(s->v) && std::isfinite(s->i);
+}
+
+QString btsChannelName(const BtsChannelKey &k) {
+    return QStringLiteral("%1-%2-%3").arg(k.ip & 0xff).arg(k.unit).arg(k.channel);
+}
+QString btsChannelLabel(const BtsChannelKey &k) {
+    return QStringLiteral("Unit %1 · channel %2-%3").arg(k.ip & 0xff).arg(k.unit).arg(k.channel);
+}
+
+// =====================================================================================================================
+// the listener
+
+void BtsListener::add(const CapturedPacket &p) {
+    ++stats_.packets;
+    TcpSegment s;
+    if (parseTcp(p, &s)) add(s);
+}
+
+void BtsListener::add(const TcpSegment &s) {
+    if (s.srcPort != port_ && s.dstPort != port_) return;
+    const auto key = std::make_tuple(s.srcIp, s.srcPort, s.dstIp, s.dstPort);
+    auto it = conns_.find(key);
+    if (it == conns_.end()) {
+        it = conns_.emplace(key, Conn{}).first;
+        it->second.fromPc = s.srcPort == port_;
+        it->second.unitIp = it->second.fromPc ? s.dstIp : s.srcIp;
+        if (!it->second.fromPc) ++stats_.connections;
+    }
+    Conn &c = it->second;
+    bool hole = false;
+    const QByteArray bytes = c.tcp.add(s.seq, s.flags, s.payload, &hole);
+    if (hole) {
+        c.framer.reset();
+        ++stats_.holes;
+        stats_.lostBytes = 0;
+        for (const auto &kv : conns_) stats_.lostBytes += kv.second.tcp.lostBytes();
+    }
+    if (bytes.isEmpty()) return;
+    c.framer.feed(bytes);
+    BtsFrame f;
+    const int badBefore = c.framer.badFrames();
+    while (c.framer.next(&f)) {
+        ++stats_.frames;
+        stats_.lastTime = s.time;
+        frame(f, c, s.time);
+    }
+    stats_.badFrames += c.framer.badFrames() - badBefore;
+}
+
+void BtsListener::frame(const BtsFrame &f, const Conn &c, double time) {
+    const QByteArray &p = f.payload;
+    if (c.fromPc) {
+        if (f.type != BtsAck) unknown(f, true, time);
+        return;
+    }
+    switch (f.type) {
+    case BtsRecordsA:
+    case BtsRecordsB: {
+        if (p.size() < 6) break;
+        const int n = uchar(p[1]);
+        const int recLen = f.type == BtsRecordsA ? 94 : 113;
+        if (n == 0 || (p.size() - 6) % n) break;
+        const int stride = int(p.size() - 6) / n;
+        if (stride < recLen) break;
+        for (int k = 0; k < n; ++k) {
+            const char *b = p.constData() + 6 + k * stride + (stride - recLen);
+            BtsRecord r;
+            if (f.type == BtsRecordsA ? decodeRecordA(b, recLen, &r) : decodeRecordB(b, recLen, &r)) record(r, c.unitIp, time);
+        }
+        return;
+    }
+    case BtsStatusA:
+    case BtsStatusB: {
+        if (p.size() < 6) break;
+        const int n = uchar(p[5]);
+        if (n == 0 || (p.size() - 6) % n) break;
+        const int stride = int(p.size() - 6) / n;
+        for (int k = 0; k < n; ++k) {
+            const char *b = p.constData() + 6 + k * stride;
+            BtsStatus s;
+            if (f.type == BtsStatusA ? decodeStatusA(b, stride, &s) : decodeStatusB(b, stride, &s)) {
+                s.unit = f.addr;
+                status(s, c.unitIp, time);
+            }
+        }
+        return;
+    }
+    case BtsHeartbeat:
+    case BtsClock:
+    case BtsPing30: return;
+    default: break;
+    }
+    unknown(f, false, time);
+}
+
+void BtsListener::unknown(const BtsFrame &f, bool fromPc, double time) {
+    const QString key = QStringLiteral("%1-%2-%3").arg(f.version).arg(f.type).arg(fromPc);
+    auto it = unknown_.find(key);
+    if (it == unknown_.end()) {
+        BtsUnknown u;
+        u.version = f.version;
+        u.type = f.type;
+        u.length = int(f.payload.size()) + 16;
+        u.fromPc = fromPc;
+        u.firstTime = time;
+        it = unknown_.insert(key, u);
+    }
+    ++it->count;
+    unknownChanged_ = true;
+}
+
+void BtsListener::record(const BtsRecord &r, quint32 ip, double time) {
+    ++stats_.records;
+    const BtsChannelKey ck{ip, r.unit, r.channel};
+    const BtsTestKey tk{ck, r.testId};
+    Test &t = tests_[tk];
+    Row row;
+    row.cycle = r.cycle;
+    row.step = r.step;
+    row.kind = newareStep(r.stepCode);
+    row.t = r.testTime;
+    row.stepT = r.stepTime;
+    row.v = r.v;
+    row.i = r.i;
+    row.qc = r.qCharge;
+    row.qd = r.qDischarge;
+    row.ec = r.eCharge;
+    row.ed = r.eDischarge;
+    row.atMs = r.at.isValid() ? r.at.toMSecsSinceEpoch() : 0;
+    const auto it = t.rows.find(r.seq);
+    if (it != t.rows.end() && !it->second.fromFile) {
+        ++stats_.duplicates;   // the unit sends a record again until the PC acknowledges it
+    } else {
+        t.rows[r.seq] = row;   // a record heard replaces the file's copy
+        ++t.heard;
+        ++t.version;
+    }
+    if (t.firstHeard == 0 || r.seq < t.firstHeard) t.firstHeard = r.seq;
+    BtsChannelInfo &c = channels_[ck];
+    c.key = ck;
+    if (r.testId != c.testId) c.records = 0;
+    c.testId = r.testId;
+    c.records = t.heard;
+    if (!c.lastRecord.isValid() || r.at >= c.lastRecord) c.lastRecord = r.at;
+    c.lastRecordTime = time;
+}
+
+void BtsListener::status(const BtsStatus &s, quint32 ip, double time) {
+    const BtsChannelKey ck{ip, s.unit, s.channel};
+    BtsChannelInfo &c = channels_[ck];
+    c.key = ck;
+    c.hasStatus = true;
+    c.status = s;
+    c.statusTime = time;
+    if (s.testId && s.testId != c.testId) {
+        c.testId = s.testId;
+        const auto it = tests_.find(BtsTestKey{ck, s.testId});
+        c.records = it != tests_.end() ? it->second.heard : 0;
+    }
+}
+
+QVector<BtsChannelInfo> BtsListener::channels() const {
+    QVector<BtsChannelInfo> out;
+    for (const auto &kv : channels_) out << kv.second;
+    return out;
+}
+
+QVector<BtsTestKey> BtsListener::tests() const {
+    QVector<BtsTestKey> out;
+    for (const auto &kv : tests_) out << kv.first;
+    return out;
+}
+
+quint64 BtsListener::version(const BtsTestKey &k) const {
+    const auto it = tests_.find(k);
+    return it == tests_.end() ? 0 : it->second.version;
+}
+
+QStringList BtsListener::mergedFiles(const BtsTestKey &k) const {
+    const auto it = tests_.find(k);
+    return it == tests_.end() ? QStringList() : it->second.files;
+}
+
+CyclerData BtsListener::data(const BtsTestKey &k) const {
+    CyclerData d;
+    const auto it = tests_.find(k);
+    if (it == tests_.end()) return d;
+    const Test &t = it->second;
+    d.instrument = t.instrument.isEmpty() ? QStringLiteral("Neware cycler (network)") : t.instrument;
+    d.channel = btsChannelLabel(k.ch);
+    d.testId = k.testId;
+    d.barcode = t.barcode;
+    d.activeMassG = t.activeMassG;
+    const int n = int(t.rows.size());
+    for (QVector<int> *v : {&d.cycle, &d.step, &d.stepCount}) v->reserve(n);
+    d.kind.reserve(n);
+    for (QVector<double> *v : {&d.t, &d.stepT, &d.v, &d.i, &d.qCharge, &d.qDischarge, &d.eCharge, &d.eDischarge}) v->reserve(n);
+    d.seq.reserve(n);
+    int count = 0, lastCycle = -1, lastStep = -1;
+    double lastStepT = 0;
+    for (const auto &kv : t.rows) {
+        const Row &r = kv.second;
+        if (r.cycle != lastCycle || r.step != lastStep || r.stepT < lastStepT) ++count;
+        lastCycle = r.cycle, lastStep = r.step, lastStepT = r.stepT;
+        d.seq << kv.first;
+        d.cycle << r.cycle;
+        d.step << r.step;
+        d.stepCount << count;
+        d.kind << r.kind;
+        d.t << r.t;
+        d.stepT << r.stepT;
+        d.v << r.v;
+        d.i << r.i;
+        d.qCharge << r.qc;
+        d.qDischarge << r.qd;
+        d.eCharge << r.ec;
+        d.eDischarge << r.ed;
+    }
+    if (t.fileStarted.isValid()) {
+        d.started = t.fileStarted;
+    } else {
+        for (const auto &kv : t.rows)
+            if (kv.second.atMs) {
+                d.started = QDateTime::fromMSecsSinceEpoch(kv.second.atMs - qint64(kv.second.t * 1000));
+                break;
+            }
+    }
+    return d;
+}
+
+QVector<BtsGap> BtsListener::gaps(const BtsTestKey &k) const {
+    QVector<BtsGap> out;
+    const auto it = tests_.find(k);
+    if (it == tests_.end() || it->second.rows.empty()) return out;
+    const auto &rows = it->second.rows;
+    const quint32 first = rows.begin()->first;
+    if (first > 1) {
+        BtsGap g;
+        g.from = 1;
+        g.to = first - 1;
+        g.beforeListening = true;
+        g.tAfter = rows.begin()->second.t;
+        out << g;
+    }
+    auto prev = rows.begin();
+    for (auto x = std::next(rows.begin()); x != rows.end(); prev = x, ++x)
+        if (x->first > prev->first + 1) {
+            BtsGap g;
+            g.from = prev->first + 1;
+            g.to = x->first - 1;
+            g.tBefore = prev->second.t;
+            g.tAfter = x->second.t;
+            out << g;
+        }
+    return out;
+}
+
+bool BtsListener::merge(const CyclerData &file, BtsTestKey *matched) {
+    if (file.testId <= 0 || file.seq.size() != file.size() || file.isEmpty()) return false;
+    for (auto &kv : tests_) {
+        const BtsTestKey &k = kv.first;
+        if (qint64(k.testId) != file.testId) continue;
+        const QString full = btsChannelLabel(k.ch);
+        const QString plain = QStringLiteral("Unit %1 · channel %2").arg(k.ch.ip & 0xff).arg(k.ch.channel);
+        if (!file.channel.isEmpty() && file.channel != full && file.channel != plain) continue;
+        Test &t = kv.second;
+        // align the file's cycle numbers and times with the network's where both hold a record
+        QVector<int> dc;
+        QVector<double> dt;
+        for (int j = 0; j < file.size(); ++j) {
+            const auto r = t.rows.find(quint32(file.seq[j]));
+            if (r == t.rows.end() || r->second.fromFile) continue;
+            dc << r->second.cycle - file.cycle[j];
+            dt << r->second.t - file.t[j];
+        }
+        int cycleOff = 0;
+        double tOff = 0;
+        if (!dc.isEmpty()) {
+            std::sort(dc.begin(), dc.end());
+            std::sort(dt.begin(), dt.end());
+            cycleOff = dc[dc.size() / 2];
+            tOff = dt[dt.size() / 2];
+        }
+        for (int j = 0; j < file.size(); ++j) {
+            const quint32 s = quint32(file.seq[j]);
+            if (t.rows.count(s)) continue;
+            Row r;
+            r.cycle = file.cycle[j] + cycleOff;
+            r.step = file.step[j];
+            r.kind = file.kind[j];
+            r.t = file.t[j] + tOff;
+            r.stepT = file.stepT[j];
+            r.v = file.v[j];
+            r.i = file.i[j];
+            r.qc = file.qCharge[j];
+            r.qd = file.qDischarge[j];
+            r.ec = file.eCharge[j];
+            r.ed = file.eDischarge[j];
+            r.fromFile = true;
+            t.rows[s] = r;
+        }
+        if (!file.path.isEmpty() && !t.files.contains(file.path)) t.files << file.path;
+        if (!file.instrument.isEmpty()) t.instrument = file.instrument;
+        if (file.activeMassG > 0) t.activeMassG = file.activeMassG;
+        if (!file.barcode.isEmpty()) t.barcode = file.barcode;
+        if (file.started.isValid()) t.fileStarted = file.started;
+        ++t.version;
+        if (matched) *matched = k;
+        return true;
+    }
+    return false;
+}
+
+BtsStats BtsListener::stats() const {
+    BtsStats s = stats_;
+    s.unknown = unknown_.values().toVector();
+    return s;
+}
+
+// =====================================================================================================================
+// the simulated cycler
+
+QByteArray simulatedBtsCapture(const BtsSimOptions &o) {
+    struct Event {
+        double t;     // capture time offset (s)
+        int kind;     // 0 record, 1 status
+        int ch;
+        int idx;
+    };
+    QVector<CyclerData> runs(o.channels + 1);
+    QVector<double> phase(o.channels + 1);
+    double span = 0;
+    std::atomic_bool stop{false};
+    for (int c = 1; c <= o.channels; ++c) {
+        if (c == o.stopChannel) continue;
+        const double cap = 0.0015 + 0.00025 * (c % 5);
+        SimCycler sim(cap, 0);
+        CycleSchedule s = CycleSchedule::standard(cap, 0.5, o.cycles);
+        s.recordEvery = o.recordEvery;
+        sim.run(s, &runs[c], stop);
+        phase[c] = (c - 1) * 2.5 * 3600;   // each channel's test began this long before listening did
+        if (!runs[c].isEmpty()) span = std::max(span, runs[c].t.last() - phase[c]);
+    }
+    const double t0 = o.start > 0 ? o.start : double(QDateTime::currentMSecsSinceEpoch()) / 1000 - span;
+    QVector<Event> ev;
+    for (int c = 1; c <= o.channels; ++c)
+        for (int k = 0; k < runs[c].size(); ++k) {
+            const double at = runs[c].t[k] - phase[c];
+            if (at >= 0) ev << Event{at, 0, c, k};
+        }
+    for (double t = 0; t <= span + o.statusEvery; t += o.statusEvery) ev << Event{t + 0.5, 1, 0, 0};
+    std::stable_sort(ev.begin(), ev.end(), [](const Event &a, const Event &b) { return a.t < b.t; });
+
+    PcapngWriter w;
+    w.openMemory(LinkEthernet);
+    const quint16 unitPort = 50002, pcPort = 8001;
+    quint32 useq = 1000, pseq = 5000;
+    auto send = [&](double t, bool fromUnit, quint8 flags, const QByteArray &payload) {
+        CapturedPacket p;
+        p.time = t0 + t;
+        p.data = fromUnit ? makeTcpFrame(o.unitIp, unitPort, o.pcIp, pcPort, useq, pseq, flags, payload)
+                          : makeTcpFrame(o.pcIp, pcPort, o.unitIp, unitPort, pseq, useq, flags, payload);
+        p.origLen = int(p.data.size());
+        w.write(p);
+        quint32 &s = fromUnit ? useq : pseq;
+        s += quint32(payload.size()) + ((flags & TcpSyn) ? 1 : 0);
+    };
+    send(0, true, TcpSyn, {});
+    send(0.0002, false, TcpSyn | TcpAck, {});
+    send(0.0004, true, TcpAck, {});
+    const QDateTime base = QDateTime::fromMSecsSinceEpoch(qint64(t0 * 1000));
+    quint32 frameId = 0x1000;
+    QVector<int> last(o.channels + 1, -1);   // each channel's latest record so far
+    for (const Event &e : ev) {
+        if (e.kind == 0) {
+            const CyclerData &d = runs[e.ch];
+            const int k = e.idx;
+            last[e.ch] = k;
+            BtsRecord r;
+            r.unit = 1;
+            r.channel = e.ch;
+            r.testId = quint32(200 + e.ch);
+            r.seq = quint32(k + 1);
+            r.cycle = d.cycle[k];
+            r.step = d.step[k];
+            r.stepCode = newareCode(d.kind[k]);
+            r.stepTime = d.stepT[k];
+            r.testTime = d.t[k];
+            r.v = d.v[k];
+            r.i = d.i[k];
+            r.qCharge = d.qCharge[k];
+            r.qDischarge = d.qDischarge[k];
+            r.eCharge = d.eCharge[k];
+            r.eDischarge = d.eDischarge[k];
+            r.at = base.addMSecs(qint64(e.t * 1000));
+            QByteArray pl(6, '\0');
+            pl[1] = 1;
+            put<quint32>(pl, 2, frameId);
+            pl += encodeRecordA(r);
+            send(e.t, true, TcpAck | TcpPsh, makeBtsFrame(0x25, 0xfe, BtsRecordsA, pl));
+            QByteArray ack(6, '\0');
+            ack[0] = char(BtsRecordsA & 0xff);
+            ack[1] = char(0x80);
+            put<quint32>(ack, 2, frameId);
+            send(e.t + 0.0003, false, TcpAck | TcpPsh, makeBtsFrame(0x25, 0, BtsAck, ack));
+            frameId += 94;
+        } else {
+            QByteArray pl(6, '\0');
+            pl[1] = 1;
+            pl[5] = char(o.channels);
+            for (int c = 1; c <= o.channels; ++c) {
+                BtsStatus s;
+                s.unit = 1;
+                s.channel = c;
+                const CyclerData &d = runs[c];
+                const int k = last[c];
+                if (c == o.stopChannel || d.isEmpty()) {
+                    s.state = BtsUserStop;
+                    s.testId = quint32(200 + c);
+                    s.cycle = 2, s.step = 2, s.stepCode = 7;
+                    s.v = 3.95;
+                } else if (k < 0) {   // not started yet in this simulated capture: its test is earlier
+                    s.state = BtsRunning;
+                    s.testId = quint32(200 + c);
+                } else {
+                    s.state = k == d.size() - 1 ? BtsUserStop : BtsRunning;
+                    s.testId = quint32(200 + c);
+                    s.cycle = d.cycle[k], s.step = d.step[k], s.stepCode = newareCode(d.kind[k]);
+                    s.stepTime = d.stepT[k], s.testTime = d.t[k], s.v = d.v[k], s.i = s.state == BtsRunning ? d.i[k] : 0;
+                    s.qCharge = d.qCharge[k], s.qDischarge = d.qDischarge[k], s.eCharge = d.eCharge[k], s.eDischarge = d.eDischarge[k];
+                }
+                pl += encodeStatusA(s);
+            }
+            send(e.t, true, TcpAck | TcpPsh, makeBtsFrame(0x25, 1, BtsStatusA, pl));
+            send(e.t + 0.1, true, TcpAck | TcpPsh, makeBtsFrame(0x25, 0xfe, BtsHeartbeat, QByteArray::fromHex("000101010100")));
+        }
+    }
+    return w.bytes();
+}
+
+}  // namespace echem

@@ -1,10 +1,14 @@
 #pragma once
 // LibreCycler's window. Left: the views (capacity, efficiency, voltage profiles, dQ/dV, time, cycles table) and the
 // analysis settings; centre: the plot, the verdict, the values and the findings; right: the cell, Measure / Clear /
-// Stop and the schedule. Files (Neware .nda/.ndax, our CSV) open from the File menu; several files of one cell join.
+// Stop and the source: the simulated cell (with its schedule) or a live session (Listen: the cycler's traffic to BTS
+// overheard; a channel table above the plot, the selected channel's test in the views). Files (Neware .nda/.ndax, our
+// CSV) open from the File menu; several files of one cell join; a .ndax of a test being listened to fills its gaps.
+#include "core/btslive.h"
 #include "core/cycler.h"
 #include "core/cycling.h"
 #include "core/cycpeaks.h"
+#include "cycler/livesession.h"
 
 #include <QMainWindow>
 #include <atomic>
@@ -13,7 +17,9 @@
 #include <thread>
 
 class Plot;
+class QAction;
 class QDoubleSpinBox;
+class QRadioButton;
 class QLabel;
 class QLineEdit;
 class QListWidget;
@@ -33,6 +39,10 @@ public:
     void startSimulation();
     void showView(int v);
     bool running() const { return running_; }
+    void startLive();                                    // asks Listen / Drive and where, then listens
+    void startReplay(const QString &path, double speed); // a capture file ("sim": the simulated cycler)
+    void selectChannel(const QString &name);             // e.g. "37-1-8"
+    void startSession(const LiveSession::Options &o);
 
 protected:
     void closeEvent(QCloseEvent *e) override;
@@ -52,6 +62,14 @@ private:
     void exportExcel();
     void copyResult();
     void showHelp(const QString &page);
+    // live session
+    bool measuring() const;      // the data shown is still being measured (the last cycle unfinished)
+    bool liveRunning() const { return session_ && session_->running(); }
+    void pollLive();
+    void updateChannelTable(const QVector<echem::BtsChannelInfo> &ch);
+    void showLiveTest(bool force);
+    void liveFindings();
+    void sourceChanged();
 
     // data
     echem::CyclerData data_;
@@ -68,6 +86,16 @@ private:
     QString runPath_;
     int savedCount_ = 0;
     QTimer *poll_ = nullptr;
+    // the live session
+    std::unique_ptr<LiveSession> session_;
+    QTimer *liveTimer_ = nullptr;
+    bool liveWasRunning_ = false, haveLiveKey_ = false;
+    echem::BtsChannelKey liveKey_;
+    quint32 liveTest_ = 0;
+    quint64 liveVersion_ = 0;
+    int liveState_ = 0;
+    QVector<echem::BtsChannelKey> rowKeys_;
+    QString pendingChannel_;
 
     // widgets
     QListWidget *views_ = nullptr;
@@ -91,4 +119,9 @@ private:
     QListWidget *fileList_ = nullptr;
     QLabel *simBanner_ = nullptr, *statusLeft_ = nullptr, *statusRight_ = nullptr, *finish_ = nullptr;
     QList<QWidget *> scheduleWidgets_;
+    QRadioButton *srcSim_ = nullptr, *srcLive_ = nullptr;
+    QWidget *scheduleBox_ = nullptr, *liveBox_ = nullptr;
+    QLabel *liveMode_ = nullptr, *liveSource_ = nullptr, *liveRec_ = nullptr, *liveUnknown_ = nullptr;
+    QTableWidget *channels_ = nullptr;
+    QAction *replayAct_ = nullptr;
 };

@@ -9,7 +9,14 @@ battery cycler possibly later). C++17/Qt6 (like LibreDrop); installers by GitHub
   against NewareNDA's reference outputs: `NEWARE_SAMPLES=... NEWARE_REFS=... build/test_neware`), `cycling.*`
   (analysis + findings), `cyclesim.*` (simulated cell), `cycfile.*` (our CSV record, xlsx export). Screenshots:
   `LIBRECYCLER_SHOT=out.png,SECONDS[,VIEW]`, `LIBRECYCLER_RUN=1`, `LIBRECYCLER_SIM_SPEED`. Packaged as its own .deb and
-  .dmg; on Windows inside the LibreEchem installer. Cycler control (Neware BTSPLUS) later; must resume interrupted runs.
+  .dmg; on Windows inside the LibreEchem installer. Live: "Listen" (passive capture, sends nothing; default) and "Drive" (control, later); every live session asks first which mode, so running jobs are never disturbed. Drive must resume interrupted runs.
+  Listen: `core/btslive.*` (TCP reassembly, frames, records/status layouts A and B, per-test CyclerData, gaps, .ndax
+  merge by record number; simulated unit), `core/pcapfile.*` (pcap/pcapng read+write by hand, recording ring),
+  `core/pcaplive.*` (libpcap/Npcap dlopen'd at run time, receive only, no promiscuous mode), `cycler/livesession.*`,
+  `cycler/livedialog.*`; format in `protocols/neware-bts.md`. Hooks: `LIBRECYCLER_REPLAY=path|sim[,speed]`,
+  `LIBRECYCLER_CHANNEL=37-1-8`, `LIBRECYCLER_LISTEN=iface`, `LIBRECYCLER_SHOT_DIALOG`. Tests: `test_btslive` (synthetic);
+  `BTS_CAPTURE=a.pcapng,b.pcapng` (private captures, beryllium `~/work/instruments/bts/`); live path:
+  `BTS_LIVE_LO=1 unshare -rn sh -c 'ip link set lo up; ./test_btslive liveLoopback'`. Captures are private: never commit.
 - The repo also holds two programs: **DTA Converter** (released; 0.1.0 was the same converter in Python/Tk under the name
   LibreEchem) and **LibreEchem** (`src/app`; analysis first: impedance fit, conductivity/cell constant, MacMullin,
   Bruce–Vincent, stability window, CV, chronoamperometry, galvanostatic cycling, charge–discharge, instrument check;

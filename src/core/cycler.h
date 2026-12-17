@@ -40,6 +40,7 @@ struct CyclerData {
     double activeMassG = 0;  // g of active material as entered in the vendor software (0: unknown)
     double nominalAh = 0;    // nominal capacity (0: unknown)
     QStringList assumptions; // how the file was read where it was not certain (shown as notes)
+    qint64 testId = 0;       // the test's number in the vendor software (0: unknown)
 
     // one entry per record, all the same length
     QVector<int> cycle;        // from 1
@@ -55,6 +56,7 @@ struct CyclerData {
     QVector<double> eCharge;   // Wh
     QVector<double> eDischarge;// Wh
     QVector<double> temp;      // °C from an auxiliary sensor (empty if none)
+    QVector<qint64> seq;       // the instrument's record number (empty if unknown; else one per record)
 
     int size() const { return int(v.size()); }
     bool isEmpty() const { return v.isEmpty(); }

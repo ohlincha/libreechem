@@ -1,0 +1,174 @@
+#include "cycler/livesession.h"
+
+#include <QDateTime>
+#include <QDir>
+#include <QElapsedTimer>
+#include <QFile>
+#include <QTextStream>
+#include <chrono>
+
+using namespace echem;
+
+LiveSession::LiveSession(const Options &o) : o_(o), listener_(o.port) {}
+
+LiveSession::~LiveSession() { stop(); }
+
+bool LiveSession::start(QString *error) {
+    stop_ = false;
+    if (o_.source == Network) {
+        if (!cap_.open(o_.iface, o_.port, error)) return false;
+    } else if (o_.source == Replay) {
+        if (!reader_.open(o_.path, error)) return false;
+    }
+    running_ = true;
+    worker_ = std::make_unique<std::thread>([this] { run(); });
+    return true;
+}
+
+void LiveSession::stop() {
+    stop_ = true;
+    if (worker_ && worker_->joinable()) worker_->join();
+    worker_.reset();
+    cap_.close();
+}
+
+QString LiveSession::error() const {
+    std::lock_guard<std::mutex> g(mx_);
+    return error_;
+}
+
+void LiveSession::run() {
+    auto fail = [this](const QString &e) {
+        std::lock_guard<std::mutex> g(mx_);
+        error_ = e;
+    };
+    if (o_.source == Network) {
+        CaptureRing ring(o_.recordDir);
+        bool ringOk = true;
+        QElapsedTimer sinceUnknown;
+        sinceUnknown.start();
+        while (!stop_) {
+            CapturedPacket p;
+            const int r = cap_.next(&p);
+            if (r < 0) {
+                fail(cap_.error());
+                break;
+            }
+            if (r == 1) {
+                if (ringOk) {
+                    QString err;
+                    if (!ring.write(p, &err)) {
+                        ringOk = false;
+                        fail(QStringLiteral("Recording stopped: %1").arg(err));
+                    } else {
+                        std::lock_guard<std::mutex> g(mx_);
+                        recording_ = ring.currentFile();
+                    }
+                }
+                std::lock_guard<std::mutex> g(mx_);
+                listener_.add(p);
+            }
+            if (sinceUnknown.elapsed() > 5000) {
+                sinceUnknown.restart();
+                dropped_ = cap_.dropped();
+                writeUnknown();
+            }
+        }
+        ring.close();
+        writeUnknown();
+        cap_.close();
+        running_ = false;
+        return;
+    }
+    // replay of a file, or of the simulated cycler's capture made here
+    if (o_.source == Simulated) {
+        BtsSimOptions so = o_.sim;
+        QString err;
+        if (!reader_.openData(simulatedBtsCapture(so), &err)) {
+            fail(err);
+            running_ = false;
+            return;
+        }
+    }
+    const qint64 total = std::max<qint64>(1, reader_.size());
+    QElapsedTimer wall;
+    wall.start();
+    double t0 = -1;
+    CapturedPacket p;
+    int n = 0;
+    while (!stop_ && reader_.next(&p)) {
+        if (t0 < 0) t0 = p.time;
+        if (o_.speed > 0) {
+            const double due = (p.time - t0) / o_.speed;   // s after the start
+            for (;;) {
+                const double left = due - wall.elapsed() / 1000.0;
+                if (left <= 0 || stop_) break;
+                std::this_thread::sleep_for(std::chrono::milliseconds(qint64(std::min(0.1, left) * 1000) + 1));
+            }
+        }
+        {
+            std::lock_guard<std::mutex> g(mx_);
+            listener_.add(p);
+        }
+        if (++n % 64 == 0) progress_ = double(reader_.position()) / double(total);
+        if (o_.speed <= 0 && n % 2000 == 0) std::this_thread::yield();
+    }
+    if (!reader_.error().isEmpty()) fail(reader_.error());
+    progress_ = 1;
+    running_ = false;
+}
+
+void LiveSession::writeUnknown() {
+    BtsStats s;
+    {
+        std::lock_guard<std::mutex> g(mx_);
+        if (!listener_.unknownChanged()) return;
+        s = listener_.stats();
+    }
+    QDir().mkpath(o_.recordDir);
+    QFile f(unknownFile());
+    if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text)) return;
+    QTextStream t(&f);
+    t << "first seen,frame version,type,length (bytes),direction,count\n";
+    for (const BtsUnknown &u : s.unknown)
+        t << QDateTime::fromMSecsSinceEpoch(qint64(u.firstTime * 1000)).toString(Qt::ISODate) << ','
+          << QStringLiteral("0x") + QString::number(u.version, 16).toUpper().rightJustified(2, QLatin1Char('0')) << ','
+          << QStringLiteral("0x") + QString::number(u.type, 16).toUpper().rightJustified(4, QLatin1Char('0')) << ','
+          << u.length << ',' << (u.fromPc ? "PC to cycler" : "cycler to PC") << ',' << u.count << '\n';
+}
+
+QString LiveSession::unknownFile() const { return QDir(o_.recordDir).filePath(QStringLiteral("unknown-messages.csv")); }
+
+QString LiveSession::recordingFile() const {
+    std::lock_guard<std::mutex> g(mx_);
+    return recording_;
+}
+
+QVector<BtsChannelInfo> LiveSession::channels() const {
+    std::lock_guard<std::mutex> g(mx_);
+    return listener_.channels();
+}
+BtsStats LiveSession::stats() const {
+    std::lock_guard<std::mutex> g(mx_);
+    return listener_.stats();
+}
+quint64 LiveSession::version(const BtsTestKey &k) const {
+    std::lock_guard<std::mutex> g(mx_);
+    return listener_.version(k);
+}
+CyclerData LiveSession::data(const BtsTestKey &k) const {
+    std::lock_guard<std::mutex> g(mx_);
+    return listener_.data(k);
+}
+QVector<BtsGap> LiveSession::gaps(const BtsTestKey &k) const {
+    std::lock_guard<std::mutex> g(mx_);
+    return listener_.gaps(k);
+}
+QStringList LiveSession::mergedFiles(const BtsTestKey &k) const {
+    std::lock_guard<std::mutex> g(mx_);
+    return listener_.mergedFiles(k);
+}
+bool LiveSession::merge(const CyclerData &file, BtsTestKey *matched) {
+    std::lock_guard<std::mutex> g(mx_);
+    return listener_.merge(file, matched);
+}

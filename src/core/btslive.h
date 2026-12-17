@@ -1,0 +1,236 @@
+#pragma once
+// Listening to a Neware cycler and its BTS software on the network: the cycler unit pushes its channels' status and
+// data records over TCP (the unit connects to the BTS PC, port 8001). This decoder only reads what was captured; it
+// never sends anything. The frame format and the record layouts are described in protocols/neware-bts.md.
+//
+// Feed it TCP segments (both directions, any order; retransmissions and lost packets are handled) and read back the
+// channels' state and, per test, a growing CyclerData in the same form the file readers give.
+#include "core/cycler.h"
+#include "core/pcapfile.h"
+
+#include <QByteArray>
+#include <QDateTime>
+#include <QHash>
+#include <QMap>
+#include <QString>
+#include <QVector>
+#include <map>
+#include <tuple>
+
+namespace echem {
+
+// ---- TCP reassembly (one direction of one connection) ----
+class TcpStream {
+public:
+    // a segment as captured; returns the bytes now in order (empty if none). *hole is set when bytes were given up
+    // as lost before these (the caller resynchronises its framing)
+    QByteArray add(quint32 seq, quint8 flags, const QByteArray &payload, bool *hole);
+    qint64 lostBytes() const { return lost_; }
+    int holes() const { return holes_; }
+    qint64 pendingBytes() const { return pendingBytes_; }
+
+private:
+    qint64 unwrap(quint32 seq) const { return nextPos_ + qint32(seq - nextSeq_); }
+    bool started_ = false;
+    quint32 nextSeq_ = 0;   // sequence number of the next byte expected
+    qint64 nextPos_ = 0;    // its position in the stream
+    std::map<qint64, QByteArray> pending_;   // out of order, by stream position
+    qint64 pendingBytes_ = 0, lost_ = 0;
+    int holes_ = 0;
+};
+
+// ---- frames: FF×8 | version | address | length u16 LE (whole frame) | type (2 bytes, big end first) | payload |
+//      sum8 of the bytes from the version to the end of the payload | 0x5A ----
+struct BtsFrame {
+    quint8 version = 0;    // 0x25 and 0x18 seen (two firmware generations)
+    quint8 addr = 0;       // sub-unit for status frames, 0xFE from the unit, 0 from the PC
+    quint16 type = 0;      // e.g. 0x7F15; a one-byte type (15-byte frame) as 0xNN00
+    QByteArray payload;
+};
+QByteArray makeBtsFrame(quint8 version, quint8 addr, quint16 type, const QByteArray &payload);
+
+class BtsFramer {
+public:
+    void feed(const QByteArray &bytes);
+    bool next(BtsFrame *out);
+    void reset();          // after lost bytes: drop the partial frame
+    int badFrames() const { return bad_; }
+    qint64 skippedBytes() const { return skipped_; }
+
+private:
+    QByteArray buf_;
+    int bad_ = 0;
+    qint64 skipped_ = 0;
+};
+
+// ---- the messages ----
+enum BtsType : quint16 {
+    BtsStatusA = 0x7F39,   // status of a sub-unit's channels (integer layout, 100-byte blocks)
+    BtsRecordsA = 0x7F15,  // data records (integer layout, 94 bytes each)
+    BtsStatusB = 0x7F4C,   // status (float layout, 101-byte blocks)
+    BtsRecordsB = 0x7F4B,  // data records (float layout, 113 bytes after a 16-byte prefix)
+    BtsHeartbeat = 0x7F41,
+    BtsClock = 0x7F27,     // once a minute, a counter
+    BtsPing30 = 0x3000,    // a 15-byte frame: one type byte (0x30), no payload; every 17 s
+    BtsAck = 0xFF00        // from the PC: <type low byte> 80 <id u32>
+};
+
+// a channel's state as the status messages give it (Neware's work-state codes)
+enum BtsState { BtsRunning = 16, BtsUserStop = 32, BtsProtection = 255 };
+QString btsStateName(int state);
+
+// one data record, in SI units (current positive = charge)
+struct BtsRecord {
+    int unit = 0, channel = 0;   // sub-unit (from 1) and channel within it (from 1)
+    quint32 testId = 0, seq = 0; // the test and the record's sequence number in it (from 1)
+    int cycle = 0;               // from 1
+    int step = 0;                // step number in the schedule
+    int stepCode = 0;            // Neware's step-type code (1 CC charge, 2 CC discharge, 4 rest, 7 CCCV charge, ...)
+    double stepTime = 0, testTime = 0;   // s
+    double v = 0, i = 0;                 // V, A
+    double qCharge = 0, qDischarge = 0;  // Ah within the step
+    double eCharge = 0, eDischarge = 0;  // Wh within the step
+    QDateTime at;                        // the unit's clock (local time)
+};
+bool decodeRecordA(const char *b, int len, BtsRecord *r);   // 94 bytes
+bool decodeRecordB(const char *b, int len, BtsRecord *r);   // 113 bytes
+QByteArray encodeRecordA(const BtsRecord &r);               // for the simulated cycler and tests
+
+// one channel's live status
+struct BtsStatus {
+    int unit = 0, channel = 0;
+    quint32 testId = 0;
+    int state = 0;
+    int cycle = 0, step = 0, stepCode = 0;
+    double stepTime = 0, testTime = 0, v = 0, i = 0;
+    double qCharge = 0, qDischarge = 0, eCharge = 0, eDischarge = 0;
+};
+bool decodeStatusA(const char *b, int len, BtsStatus *s);   // 100 bytes
+bool decodeStatusB(const char *b, int len, BtsStatus *s);   // 101 bytes
+QByteArray encodeStatusA(const BtsStatus &s);
+
+// ---- the listener: everything heard, per channel and per test ----
+struct BtsChannelKey {
+    quint32 ip = 0;              // the cycler unit's address
+    int unit = 0, channel = 0;
+    bool operator==(const BtsChannelKey &o) const { return ip == o.ip && unit == o.unit && channel == o.channel; }
+    bool operator<(const BtsChannelKey &o) const {
+        return ip != o.ip ? ip < o.ip : unit != o.unit ? unit < o.unit : channel < o.channel;
+    }
+};
+struct BtsTestKey {
+    BtsChannelKey ch;
+    quint32 testId = 0;
+    bool operator==(const BtsTestKey &o) const { return ch == o.ch && testId == o.testId; }
+    bool operator<(const BtsTestKey &o) const { return ch == o.ch ? testId < o.testId : ch < o.ch; }
+};
+QString btsChannelName(const BtsChannelKey &k);   // "37-1-8": the unit's address (last number), sub-unit, channel
+QString btsChannelLabel(const BtsChannelKey &k);  // "Unit 37 · channel 1-8", as the .ndax files name it
+
+struct BtsChannelInfo {
+    BtsChannelKey key;
+    bool hasStatus = false;
+    BtsStatus status;            // the latest status message
+    double statusTime = 0;       // capture time of that message (s since 1970)
+    quint32 testId = 0;          // the latest test seen (status or record)
+    int records = 0;             // records heard for that test
+    QDateTime lastRecord;        // the unit's clock at the last record
+    double lastRecordTime = 0;   // capture time of the last record
+};
+
+// records missing from a test: seq from..to (inclusive)
+struct BtsGap {
+    quint32 from = 0, to = 0;
+    bool beforeListening = false;   // before the first record heard (the test began earlier)
+    double tBefore = 0, tAfter = 0; // test time (s) of the records either side (0: none)
+};
+
+struct BtsUnknown {
+    quint8 version = 0;
+    quint16 type = 0;
+    int length = 0;
+    bool fromPc = false;
+    qint64 count = 0;
+    double firstTime = 0;
+};
+
+struct BtsStats {
+    qint64 packets = 0, frames = 0, records = 0, duplicates = 0;
+    int badFrames = 0, holes = 0, connections = 0;
+    qint64 lostBytes = 0;
+    double lastTime = 0;           // capture time of the last frame
+    QVector<BtsUnknown> unknown;   // message types not decoded
+};
+
+class BtsListener {
+public:
+    explicit BtsListener(quint16 port = 8001) : port_(port) {}
+    void add(const TcpSegment &s);           // any TCP segment; others than the port's are ignored
+    void add(const CapturedPacket &p);       // parses and adds
+    QVector<BtsChannelInfo> channels() const;
+    QVector<BtsTestKey> tests() const;
+    // the test's records so far, sorted by sequence number; version() changes whenever they do
+    CyclerData data(const BtsTestKey &k) const;
+    quint64 version(const BtsTestKey &k) const;
+    QVector<BtsGap> gaps(const BtsTestKey &k) const;
+    // a file of one of the tests heard (a Neware .ndax with the same test ID and channel): its records fill the gaps,
+    // matched by sequence number. Returns false if the file belongs to no test heard.
+    bool merge(const CyclerData &file, BtsTestKey *matched = nullptr);
+    QStringList mergedFiles(const BtsTestKey &k) const;
+    BtsStats stats() const;
+    bool unknownChanged() { const bool c = unknownChanged_; unknownChanged_ = false; return c; }
+
+private:
+    struct Row {
+        int cycle = 0, step = 0;
+        CycStep kind = CycStep::Other;
+        double t = 0, stepT = 0, v = 0, i = 0, qc = 0, qd = 0, ec = 0, ed = 0;
+        qint64 atMs = 0;   // the unit's clock, ms since 1970 as local wall time (0: unknown)
+        bool fromFile = false;
+    };
+    struct Test {
+        std::map<quint32, Row> rows;
+        quint64 version = 0;
+        QStringList files;
+        quint32 firstHeard = 0;   // the first sequence number heard on the network
+        int heard = 0;            // records heard on the network (not from a file)
+        QString instrument;
+        double activeMassG = 0;
+        QString barcode;
+        QDateTime fileStarted;
+    };
+    struct Conn {
+        TcpStream tcp;
+        BtsFramer framer;
+        bool fromPc = false;
+        quint32 unitIp = 0;
+    };
+    void frame(const BtsFrame &f, const Conn &c, double time);
+    void record(const BtsRecord &r, quint32 ip, double time);
+    void status(const BtsStatus &s, quint32 ip, double time);
+    void unknown(const BtsFrame &f, bool fromPc, double time);
+
+    quint16 port_;
+    std::map<std::tuple<quint32, quint16, quint32, quint16>, Conn> conns_;
+    std::map<BtsChannelKey, BtsChannelInfo> channels_;
+    std::map<BtsTestKey, Test> tests_;
+    BtsStats stats_;
+    QMap<QString, BtsUnknown> unknown_;
+    bool unknownChanged_ = false;
+};
+
+// ---- the simulated cycler: a capture of a unit with several channels running a simulated cell each, as the network
+//      carries it (for working offline and for tests) ----
+struct BtsSimOptions {
+    int channels = 8;
+    int cycles = 12;
+    double recordEvery = 60;      // s between records
+    double statusEvery = 60;      // s between status messages
+    quint32 unitIp = 0xC0A80125;  // 192.168.1.37
+    quint32 pcIp = 0xC0A801FA;    // 192.168.1.250
+    double start = 0;             // capture time of the first packet (0: now minus the simulated span)
+    int stopChannel = 1;          // this channel is stopped (0: none)
+};
+QByteArray simulatedBtsCapture(const BtsSimOptions &o);   // pcapng bytes
+
+}  // namespace echem

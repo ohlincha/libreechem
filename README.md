@@ -42,9 +42,16 @@ verdict, the values and the findings.
 - Rate tests found by themselves: the capacity at each current; retention and fade only at one current.
 - Interruptions and pauses are listed; several files of one cell (a test restarted after a stop) join into one record.
 - Voltage profiles of chosen cycles, dQ/dV, voltage and current over time, the table of cycles; export to Excel.
-- A simulated cell (CCCV charge, CC discharge) for practice. Control of the cycler itself comes later.
+- **Listen** to a running Neware cycler: on the BTS PC, LibreCycler overhears the unit's network traffic to BTS
+  (read-only packet capture through Npcap/libpcap; nothing is sent) and shows every channel live, with the selected
+  test in the analysis views as it runs. Records from before listening come from the test's .ndax (matched by record
+  number). Everything heard is kept as pcapng files; File ▸ Replay a capture plays them again. Message format:
+  [protocols/neware-bts.md](protocols/neware-bts.md). Control of the cycler (Drive) comes later.
+- A simulated cell (CCCV charge, CC discharge) and a simulated eight-channel cycler unit for practice.
 
 ![LibreCycler: voltage profiles of a simulated cell](docs/librecycler.png)
+
+![LibreCycler listening: the channels of a simulated cycler unit, one test analysed as it runs](docs/librecycler-listen.png)
 
 Neware file layout as worked out by the [NewareNDA](https://github.com/d-cogswell/NewareNDA) project (BSD-3-Clause);
 LibreCycler's reader is its own C++ code, checked against NewareNDA's reference outputs for its 12 sample files.
@@ -94,7 +101,8 @@ Tested with: the lab's Gamry Interface 1010E data files (267 files: impedance, C
 chronopotentiometry, LSV, charge/discharge), public sample files and the simulator. The 1010E: LibreEchem connects
 and identifies it (tested against the vendor software's messages, not yet on the instrument); measuring on it is
 being added. Until then, measure with Gamry's software and analyse the files in LibreEchem.
-LibreCycler: tested with public Neware sample files (BTS 7.6, 8.0, 9.0, 9.1) and its simulator; not yet with the lab's
-own Neware files.
+LibreCycler: tested with public Neware sample files (BTS 7.6, 8.0, 9.0, 9.1), the lab's Neware files and its simulator.
+Listen: decoder checked on captures of the lab's two Neware units (8 and 24 channels) and against the BTS screen; live
+capture tested on Linux (loopback), not yet on the BTS PCs (Windows, Npcap).
 
 C. André Ohlin, Umeå University. MIT licence.
