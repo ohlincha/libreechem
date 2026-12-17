@@ -311,16 +311,41 @@ private slots:
         QVERIFY(!constSignal(c, 3, 12.5f, 10.0f, 0.1f, &m, &e));   // beyond ±12 V
     }
 
-    void step() {
+    // the vendor's chronoamperometry signal: VM run "Dstep 0 V 5 s, 0.1 V 10 s, 0.05 V 5 s, 0.1 s", byte for byte
+    // (stand-in converter steps: no rounding of the middle, finest range)
+    void dstep() {
+        Calibration c;
+        c.fine[2] = 400e-6f;
+        c.fine[1] = 50e-6f;
+        c.fine[0] = 12.5e-6f;
+        c.coarse = 1e6f;
+        c.model = 0x40;
         QByteArray m;
         QString e;
-        QVERIFY(stepSignal(cal(), 3, 0.1f, 10.0f, 0.2f, 10.0f, 0.1f, &m, &e));
-        QCOMPARE(m.size(), 56);
-        QCOMPARE(getFloat(m, 0x1c), 0.5f * (0.2f + 0.1f));   // the vendor's step: coarse not on whole steps
-        QCOMPARE(getFloat(m, 0x08), 0.1f - 0.5f * (0.2f + 0.1f));
-        QCOMPARE(getInt(m, 0x10), 200);
-        QCOMPARE(getInt(m, 0x14), 100);
-        QCOMPARE(getInt(m, 0x20), 1);   // ±0.05 V fine: range 1
+        const float v[3] = {0.0f, 0.1f, 0.05f}, t[3] = {5.0f, 10.0f, 5.0f};
+        QVERIFY2(dstepSignal(c, 3, v, t, 0.1f, &m, &e), qPrintable(e));
+        QCOMPARE(m.toHex(), QByteArray("4000030319010000bd4ccccd3d4ccccd00000000000000c80000003200000064000000323d4ccccd0000"
+                                       "00000000000000000001378bcf653e4ccccd3dcccccd"));
+        const float far[3] = {0.0f, 0.2f, 0.0f};
+        QVERIFY(dstepSignal(cal(), 3, far, t, 0.1f, &m, &e));
+        QCOMPARE(getFloat(m, 0x24), 0.1f);   // the middle of the levels
+        QCOMPARE(getInt(m, 0x28), 1);        // ±0.1 V fine with the test steps: range 1
+    }
+
+    // one CV cycle (VM run "Updn -0.2 / 0.2 / -0.2 V, 50 mV/s, 1 mV"), byte for byte
+    void updn() {
+        Calibration c;
+        c.fine[2] = 400e-6f;
+        c.fine[1] = 50e-6f;
+        c.fine[0] = 12.5e-6f;
+        c.coarse = 1e6f;
+        c.model = 0x40;
+        QByteArray m;
+        QString e;
+        QVERIFY2(updnSignal(c, 3, -0.2f, 0.2f, -0.2f, 0.05f, 0.05f, 0.02f, &m, &e), qPrintable(e));
+        QCOMPARE(m.toHex(), QByteArray("640003031d010000be4ccccd3e4ccccdbe4ccccd0000000100000001000000013a83126fba83126f3e4d"
+                                       "4fdf3e4c49bbbe4c49bbbe4d4fdf00000000be4ccccd00000000000000000000000000000000000000"
+                                       "0000000001378bcf653e4ccccd3ca3d70a"));
     }
 
     void ramps() {
@@ -385,8 +410,17 @@ private slots:
         QCOMPARE(p.signalTag, uint8_t(3));
         QCOMPARE(p.dtaqTag, uint8_t(4));
         QCOMPARE(p.expectedPoints, 100u);
+        QCOMPARE(p.signalKind, MakeDstep);   // the vendor's chronoamperometry signal
         const QVector<uint16_t> codes = planCodes();
-        for (const QByteArray &m : p.setup + p.teardown) QVERIFY(codes.contains(getShort(m, 4)));
+        for (const QByteArray &m : p.setup + p.start + p.stop + p.teardown) QVERIFY(codes.contains(getShort(m, 4)));
+        s.kind = echem::Technique::Eis;   // no signal: the potential set directly
+        QVERIFY2(planStep(s, 0, cal(), PlanOptions(), &p, &e), qPrintable(e));
+        QVERIFY(p.eis);
+        for (const QByteArray &m : p.setup + p.stop + p.teardown + eisStart(p.dtaqTag, 1000, 0.01f) + eisNext(p.dtaqTag))
+            QVERIFY(codes.contains(getShort(m, 4)));
+        s.kind = echem::Technique::Ocp;
+        QVERIFY2(planStep(s, 0, cal(), PlanOptions(), &p, &e), qPrintable(e));
+        QCOMPARE(p.dtaqKind, MakeOcv);
         s.kind = echem::Technique::Current;
         QVERIFY(!planStep(s, 0, cal(), PlanOptions(), &p, &e));   // not yet
         QVERIFY(!planStep(s, 0, Calibration(), PlanOptions(), &p, &e));
@@ -419,7 +453,7 @@ private slots:
             Plan p;
             QString e;
             if (!planStep(s, 0, cal(), PlanOptions(), &p, &e)) continue;
-            for (const QByteArray &m : p.setup + p.teardown)
+            for (const QByteArray &m : p.setup + p.start + p.stop + p.teardown)
                 QVERIFY2(ok.contains(getShort(m, 4)), qPrintable(QString::number(getShort(m, 4), 16)));
         }
     }

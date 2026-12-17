@@ -71,23 +71,31 @@ QByteArray pstatInt(uint16_t code, int32_t v);
 QByteArray pstatFloat(uint16_t code, float v);
 QVector<QByteArray> setVoltage(float volts);   // the four orders that set the potential while no signal runs
 
-// object kinds: the create request (on tag 1) and its destroy (create + 2)
+// object kinds: the create request (on tag 1) and its destroy (create + 2). All seen from the vendor software
+// (VM runs 2026-12-17) except MakeRupdn (repeated cyclic sweep: layout from the decompiled library, never seen sent).
 enum Create : uint16_t {
     MakeOcv = 0x0325, MakeChrono = 0x032d, MakeCpiv = 0x0311, MakeEis = 0x0335,
-    MakeConst = 0x0349, MakeRamp = 0x0345, MakeRupdn = 0x0351, MakeStep = 0x0355
+    MakeConst = 0x0349, MakeRamp = 0x0345, MakeUpdn = 0x034d, MakeDstep = 0x0359, MakeRupdn = 0x0351
 };
 enum ChronoType : int32_t { ChronoAmp = 1, ChronoCoul = 2, ChronoPot = 3 };
 QByteArray create(Create kind, uint8_t tag, int32_t chronoType = 0);   // EIS: use eisCreate
 QByteArray destroy(Create kind, uint8_t tag);
 
 // signals (potentiostatic; false with *error when the vendor software would refuse the values)
+// constant potential (0x1801)
 bool constSignal(const Calibration &c, uint8_t tag, float volts, float seconds, float period, QByteArray *out,
                  QString *error, bool tweak = false);
-bool stepSignal(const Calibration &c, uint8_t tag, float v1, float t1, float v2, float t2, float period,
-                QByteArray *out, QString *error);
+// three levels in turn, v[k] for t[k] s (0x1901): the vendor's chronoamperometry (pre-step, step 1, step 2)
+bool dstepSignal(const Calibration &c, uint8_t tag, const float v[3], const float t[3], float period, QByteArray *out,
+                 QString *error);
+// a linear sweep (0x1b01)
 bool rampSignal(const Calibration &c, uint8_t tag, float vInit, float vFinal, float rate, float period,
                 QByteArray *out, QString *error);
-// a cyclic sweep v[0] -> v[1] -> v[2] -> v[3], rates per segment (V/s), holds at v[1..3] (s), cycles
+// one cycle vInit -> vApex -> vFinal (0x1d01); rates V/s
+bool updnSignal(const Calibration &c, uint8_t tag, float vInit, float vApex, float vFinal, float rateUp, float rateDown,
+                float period, QByteArray *out, QString *error);
+// a repeated cyclic sweep v[0] -> v[1] -> v[2] -> v[3], rates per segment (V/s), holds at v[1..3] (s), cycles (0x1e01;
+// not seen from the vendor software yet: plans do not use it)
 bool cycleSignal(const Calibration &c, uint8_t tag, const float v[4], const float rate[3], const float hold[3],
                  float period, int32_t cycles, QByteArray *out, QString *error);
 
@@ -108,18 +116,25 @@ struct EisTiming {
 };
 EisTiming eisTiming(double frequency);
 QByteArray eisCreate(uint8_t tag, double frequency, float amplitude, int32_t cyclesDelay = 1, int32_t continuous = 0);
-QByteArray eisCycleMax(uint8_t tag, int32_t cycles);   // 0x0d04
 
 // running an acquisition
 QByteArray attachSignal(uint8_t signalTag);   // 0x0601
 QByteArray detachSignal(uint8_t signalTag);   // 0x0602
 QByteArray initSignal();                       // 0x0477 on the potentiostat
 QByteArray attachDtaq(uint8_t tag);           // 0x0501
-QByteArray dtaqFlags(uint8_t tag);            // 0x050f request; the answer's u16 at 16 tells how to arm
-QByteArray dtaqArm(uint8_t tag, int32_t mode); // 0x0511 request
-int32_t armMode(uint16_t flags);              // 0x0511's value for the 0x050f answer (-1: cannot run)
+QByteArray detachDtaq(uint8_t tag);           // 0x0502
+QByteArray dtaqArm(uint8_t tag, int32_t mode = 0); // 0x0511 request (the vendor software sends 0)
 QByteArray dtaqRun(uint8_t tag);              // 0x0503 (automatic run)
 QByteArray dtaqStop(uint8_t tag);             // 0x0504
+// the vendor software's sequences around an acquisition (as seen in every VM run)
+QVector<QByteArray> startDtaq(uint8_t tag);   // 0501, 0511 (0), 0503 (1)
+// stopping: 0504, cell off; when the instrument has ended the acquisition itself (0x050a sent), the vendor software
+// sends no 0504 here nor in releaseDtaq (VM run chrono_points)
+QVector<QByteArray> stopDtaq(uint8_t tag, bool running = true);
+// closing the potentiostat: 0469, 0454 (15), 0450 (0), 04c2 (0), 0446 (6), [0602 signal,] 0471
+QVector<QByteArray> closePstat(uint8_t signalTag);   // signalTag 0: no signal attached
+// releasing an acquisition after the close: 0504 x3 (if still running), 0502, destroy
+QVector<QByteArray> releaseDtaq(Create kind, uint8_t tag, bool running = true);
 
 // ---- data -----------------------------------------------------------------------------------------------------
 // a measured point of a chronoamperometry, -potentiometry, open-circuit or sweep acquisition (code 0x0901)
@@ -141,20 +156,25 @@ bool parseEisSample(const QByteArray &frame, EisSample *s);
 // The messages for one step, in order, as the vendor software sends them for the same experiment: making the objects,
 // their settings, potentiostat settings, the run. Requests carry id 0 here; the link numbers them per tag.
 struct Plan {
-    QVector<QByteArray> setup;        // up to attaching the acquisition (0x0501)
+    QVector<QByteArray> setup;        // potentiostat settings, the objects, the potential, the cell
+    QVector<QByteArray> start;        // attach, arm, run (EIS: empty, see eisStart)
+    QVector<QByteArray> stop;         // stop the acquisition, cell off
+    QVector<QByteArray> teardown;     // close the potentiostat, release the objects
+    QVector<QByteArray> stopDone, teardownDone;   // the same after the instrument ended the acquisition (0x050a)
     uint8_t signalTag = 0, dtaqTag = 0;
     Create signalKind = MakeConst, dtaqKind = MakeChrono;
     bool eis = false;
     QVector<double> frequencies;      // EIS: one acquisition per frequency
+    float amplitude = 0;              // EIS: V
     uint32_t expectedPoints = 0;      // 0: unknown (the step ends by time or by the user)
     float period = 0;                 // s between points as the instrument runs it
-    QVector<QByteArray> teardown;     // after the run: cell off, objects released
 };
+// EIS, per frequency: make the acquisition (0x0335 on tag 1), 04c6 (DDS range), then startDtaq
+QVector<QByteArray> eisStart(uint8_t tag, double frequency, float amplitude);
+// EIS, between two frequencies: stop, detach, release (the next frequency makes its acquisition again)
+QVector<QByteArray> eisNext(uint8_t tag);
 struct PlanOptions {
     uint8_t firstTag = 3;
-    int32_t ieRange = 11;     // explicit current range index (the vendor's default for a fresh run)
-    int32_t caSpeed = 2;      // control amplifier speed index (unconfirmed)
-    int32_t ieLowerLimit = 0; // unconfirmed
 };
 // false with *error when the step cannot be run (values outside what the vendor software accepts, or a technique
 // not available yet); levels are absolute (the caller adds the open circuit for vsOcp steps)
