@@ -1224,6 +1224,7 @@ public:
         sampleStep();
         table_ = new QTableWidget(0, 2, this);
         table_->setHorizontalHeaderLabels({QStringLiteral("Voltammogram"), QStringLiteral("Scan rate")});
+        table_->setTextElideMode(Qt::ElideMiddle);
         table_->verticalHeader()->hide();
         table_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
         table_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
@@ -1240,7 +1241,7 @@ public:
         buttons->addWidget(remove_);
         buttons->addStretch(1);
         bl->addLayout(buttons);
-        step(QStringLiteral("Voltammograms (one per scan rate)"), box);
+        step(QStringLiteral("Voltammograms"), box);
         area_ = number("cv/area", 0, 0, 1000, 4, QStringLiteral(" cm²"), QStringLiteral("From the file"));
         step(QStringLiteral("Working electrode area"), area_);
         ru_ = number("cv/ru", 0, 0, 1e6, 2, QStringLiteral(" Ω"), QStringLiteral("— (optional)"));
@@ -1254,8 +1255,8 @@ public:
         step(QStringLiteral("Electrons n, concentration"), pair(n_, conc_));
         temp_ = number("cv/temp", 25, -40, 150, 1, QStringLiteral(" °C"));
         step(QStringLiteral("Temperature"), temp_);
-        note(QStringLiteral("Three or more scan rates spanning a factor of four give b and the capacitive share; "
-                            "n and the concentration give the diffusion coefficient."));
+        note(QStringLiteral("A file per scan rate, or one run through several rates (split by rate). Three or more rates "
+                            "spanning a factor of four give b and the capacitive share; n and the concentration give D."));
         remove_->setEnabled(false);
         connect(n_, &QSpinBox::valueChanged, this, [this](int v) {
             QSettings().setValue("cv/n", v);
@@ -1299,7 +1300,8 @@ public:
     QStringList inputs() const override {
         QStringList l;
         for (int r = 0; r < data_.size(); ++r)
-            l << QStringLiteral("Voltammogram, %1 mV/s: %2").arg(rate(r) * 1e3, 0, 'g', 4).arg(data_[r].meta.path);
+            l << QStringLiteral("Voltammogram, %1 mV/s: %2%3").arg(rate(r) * 1e3, 0, 'g', 4).arg(data_[r].meta.path,
+                                                                                      data_[r].part.isEmpty() ? QString() : QStringLiteral(" (%1 part)").arg(data_[r].part));
         l << QStringLiteral("Area: %1 cm²; cell resistance: %2 Ω; %3 °C").arg(areaUsed()).arg(ru_->value()).arg(temp_->value());
         if (n_->value() > 0) l << QStringLiteral("n = %1; concentration %2 mM").arg(n_->value()).arg(conc_->value());
         return l;
@@ -1425,15 +1427,19 @@ private:
         return row < data_.size() ? scanRateOf(data_[row]) : kNaN;
     }
     void addFile(const QString &p) {
-        Curve c;
+        Curve whole;
         QString err;
-        if (!tryLoad(p, &c, &err)) {
+        if (!tryLoad(p, &whole, &err)) {
             errors_ << err;
             return;
         }
+        for (const Curve &c : splitByRate(whole)) addCurve(c);   // a run stepping the scan rate: one row per rate
+    }
+    void addCurve(const Curve &c) {
+        const QString p = c.meta.path;
         const int row = table_->rowCount();
         table_->insertRow(row);
-        auto *it = new QTableWidgetItem(displayName(p));
+        auto *it = new QTableWidgetItem(c.part.isEmpty() ? displayName(p) : QStringLiteral("%1 · %2").arg(displayName(p), c.part));
         it->setToolTip(p);
         it->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable);
         table_->setItem(row, 0, it);
@@ -1445,7 +1451,7 @@ private:
         const bool known = std::isfinite(fromFile) && fromFile > 0;
         sp->setSpecialValueText(known ? QStringLiteral("%1 mV/s").arg(fromFile * 1e3, 0, 'g', 4) : QStringLiteral("— enter"));
         sp->setToolTip(known ? QStringLiteral("From the file; type another value to override") : QStringLiteral("Not in the file: enter it"));
-        sp->setMinimumWidth(sp->fontMetrics().horizontalAdvance(QStringLiteral("10000.000 mV/s")) + 30);
+        sp->setMinimumWidth(sp->fontMetrics().horizontalAdvance(QStringLiteral("1000 mV/s")) + 30);
         sp->setValue(0);
         connect(sp, &QDoubleSpinBox::valueChanged, this, &Page::recompute);
         table_->setCellWidget(row, 1, sp);

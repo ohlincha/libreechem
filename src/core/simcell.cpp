@@ -3,6 +3,7 @@
 #include <QThread>
 #include <algorithm>
 #include <cmath>
+#include <vector>
 
 namespace echem {
 
@@ -22,6 +23,9 @@ constexpr double kSigmaW = 30;        // Warburg, ohm s^-1/2
 constexpr double kTau = 900;          // concentration relaxation, s
 // blocking cell
 constexpr double kRbBlock = 2.6, kLeads = 2e-7, kQb = 1.2e-5, kNb = 0.92, kOcpBlock = 2.85;
+// redox cell: reversible one-electron couple, only the reduced form in solution at the start
+constexpr double kE0 = 0.40, kDiff = 2.4e-5, kConc = 1e-6 /* mol/cm³ = 1 mM */, kCdl = 20e-6 /* F/cm² */, kRu = 50, kOcpRedox = 0.10;
+constexpr double kF = 96485.33212, kRT = 8.314462618 * 298.15;
 // test cell
 constexpr double kR0 = 100, kR1 = 1000, kC1 = 1e-6;
 }  // namespace
@@ -33,6 +37,7 @@ QString SimInstrument::name() const {
     case TestCell: return QStringLiteral("Simulator: test cell");
     case BlockingCell: return QStringLiteral("Simulator: blocking cell");
     case SodiumCell: return QStringLiteral("Simulator: sodium cell");
+    case RedoxCell: return QStringLiteral("Simulator: redox couple (1 mM, 3 mm disc)");
     }
     return {};
 }
@@ -50,6 +55,7 @@ double SimInstrument::ocpNow() const {
     case TestCell: return 0;
     case BlockingCell: return kOcpBlock - 0.05 * std::exp(-m_age / 1800);
     case SodiumCell: return 0.0015 * std::exp(-m_age / 1800);   // two sodium electrodes: near zero, settling after assembly
+    case RedoxCell: return kOcpRedox;
     }
     return 0;
 }
@@ -58,7 +64,8 @@ cd SimInstrument::impedance(double f) const {
     const double w = 2 * kPi2 * f;
     const cd jw(0, w);
     switch (m_cell) {
-    case TestCell: return kR0 + 1.0 / (1.0 / kR1 + jw * kC1);
+    case TestCell:
+    case RedoxCell: return kR0 + 1.0 / (1.0 / kR1 + jw * kC1);
     case BlockingCell: return jw * kLeads + kRbBlock + 1.0 / (kQb * std::pow(jw, kNb));
     case SodiumCell: {
         const cd zq = 1.0 / (kQi * std::pow(jw, kNi));
@@ -79,6 +86,7 @@ void SimInstrument::wait(double simSeconds, const std::atomic_bool &stop) {
     m_charge += std::abs(m_current) * simSeconds;
     m_age += simSeconds;
     double ms = simSeconds * 1000 / std::max(1.0, m_speed);
+    if (ms < 1) return;   // fast-forwarded: no sleep (a zero sleep still costs a scheduler round)
     while (ms > 0 && !stop) {
         QThread::msleep(ulong(std::min(ms, 50.0)));
         ms -= 50;
@@ -141,7 +149,8 @@ bool SimInstrument::run(const Step &s, double ocp, const std::function<void(cons
         while (t <= s.t0 + s.duration && !stop) {
             double i = 0;
             switch (m_cell) {
-            case TestCell: {
+            case TestCell:
+            case RedoxCell: {
                 const double tau = kR0 * kR1 * kC1 / (kR0 + kR1);
                 i = dv / (kR0 + kR1) + (dv / kR0 - dv / (kR0 + kR1)) * std::exp(-t / tau);
                 break;
@@ -176,7 +185,8 @@ bool SimInstrument::run(const Step &s, double ocp, const std::function<void(cons
             const double i = (half % 2 ? -1 : 1) * s.value, tl = s.reverseS > 0 ? t - half * s.reverseS : t;
             double v = ocpNow();
             switch (m_cell) {
-            case TestCell: v += i * (kR0 + kR1 * (1 - std::exp(-tl / (kR1 * kC1)))); break;
+            case TestCell:
+            case RedoxCell: v += i * (kR0 + kR1 * (1 - std::exp(-tl / (kR1 * kC1)))); break;
             case BlockingCell: v += i * kRbBlock + i * tl / 1e-5; break;   // charging the double layer
             case SodiumCell: v += i * (kRb + interfaceR()) + i * kRb * (1 / m_tPlus - 1) * (1 - std::exp(-tl / kTau)); break;
             }
@@ -195,8 +205,14 @@ bool SimInstrument::run(const Step &s, double ocp, const std::function<void(cons
         return !stop;
     }
     case Technique::Sweep: {
-        if (!(s.rate > 0) || !(s.vStep > 0)) {
-            if (error) *error = QStringLiteral("The scan rate and the step must be positive.");
+        const QVector<double> rates = sweepRates(s);
+        for (double r : rates)
+            if (!(r > 0)) {
+                if (error) *error = QStringLiteral("The scan rates must be positive.");
+                return false;
+            }
+        if (!(s.vStep > 0)) {
+            if (error) *error = QStringLiteral("The step must be positive.");
             return false;
         }
         // vertices
@@ -207,45 +223,94 @@ bool SimInstrument::run(const Step &s, double ocp, const std::function<void(cons
                 vs << (c + 1 < s.cycles ? abs(s.v1) : abs(s.vFinal));
             }
         }
-        double t = 0, prevE = vs.first();
+        double t = 0;
         int cycle = 1;
-        const double dt = s.vStep / s.rate;
-        for (int seg = 0; seg + 1 < vs.size() && !stop; ++seg) {
-            const double a = vs[seg], b = vs[seg + 1];
-            const int n = std::max(1, int(std::round(std::abs(b - a) / s.vStep)));
-            for (int k = (seg == 0 ? 0 : 1); k <= n && !stop; ++k) {
-                const double e = a + (b - a) * k / n, dir = b > a ? 1 : -1;
-                double i = 0;
-                switch (m_cell) {
-                case TestCell: i = (e - ocpNow()) / (kR0 + kR1) + kC1 * s.rate * dir; break;
-                case BlockingCell: {
-                    const double area = s.areaCm2 > 0 ? s.areaCm2 : 1;
-                    // vs sodium: double-layer charging, oxidation of the electrolyte above ~4.6 V, a little reduction
-                    // near 0.5 V
-                    i = area * (2e-5 * s.rate * dir + 2e-6 * std::exp((e - 4.6) / 0.06) - 1e-6 * std::exp(-(e - 0.5) / 0.08));
-                    break;
-                }
-                case SodiumCell: i = (e - ocpNow()) / (kRb + interfaceR()) + 5e-6 * s.rate * dir; break;
-                }
-                Point p;
-                p.t = t;
-                p.v = e + noise(2e-6);
-                p.i = i * (1 + noise(0.003)) + noise(2e-10);
-                if (std::abs(p.i) > 0.3) {   // past the largest range: clipped and flagged, as the instrument would
-                    p.i = std::copysign(0.3, p.i);
-                    p.overload = true;
-                }
-                p.range = rangeFor(p.i);
-                p.cycle = cycle;
-                onPoint(p);
-                prevE = e;
-                wait(dt, stop);
-                t += dt;
+        const double area = s.areaCm2 > 0 ? s.areaCm2 : 1;
+        for (int ri = 0; ri < rates.size() && !stop; ++ri) {
+            const double rate = rates[ri], dt = s.vStep / rate;
+            // redox cell: concentration of the reduced form on a grid from the electrode (backward Euler, the
+            // Nernst equation at the surface); the solution is at rest (uniform) before each scan rate
+            std::vector<double> cr, rhs, cp;
+            double dx = 0, lam = 0;
+            const int sub = 4;
+            if (m_cell == RedoxCell) {
+                double span = 0;
+                for (int k = 0; k + 1 < vs.size(); ++k) span += std::abs(vs[k + 1] - vs[k]);
+                const double total = span / rate;
+                dx = std::sqrt(kDiff * dt / sub);
+                const int n = std::clamp(int(6 * std::sqrt(kDiff * total) / dx) + 10, 50, 20000);
+                cr.assign(n, kConc);
+                rhs.assign(n, 0);
+                cp.assign(n, 0);
+                lam = kDiff * (dt / sub) / (dx * dx);
             }
-            // a cycle (limit 1 → limit 2 → limit 1) ends with segments 2, 4, 6, ...
-            if (!s.lsv && seg >= 2 && seg % 2 == 0) ++cycle;
+            double iPrev = 0;
+            for (int seg = 0; seg + 1 < vs.size() && !stop; ++seg) {
+                const double a = vs[seg], b = vs[seg + 1];
+                const int n = std::max(1, int(std::round(std::abs(b - a) / s.vStep)));
+                for (int k = (seg == 0 ? 0 : 1); k <= n && !stop; ++k) {
+                    const double e = a + (b - a) * k / n, dir = b > a ? 1 : -1;
+                    double i = 0;
+                    switch (m_cell) {
+                    case TestCell: i = (e - ocpNow()) / (kR0 + kR1) + kC1 * rate * dir; break;
+                    case BlockingCell:
+                        // vs sodium: double-layer charging, oxidation of the electrolyte above ~4.6 V, a little reduction
+                        // near 0.5 V
+                        i = area * (2e-5 * rate * dir + 2e-6 * std::exp((e - 4.6) / 0.06) - 1e-6 * std::exp(-(e - 0.5) / 0.08));
+                        break;
+                    case SodiumCell: i = (e - ocpNow()) / (kRb + interfaceR()) + 5e-6 * rate * dir; break;
+                    case RedoxCell: {
+                        // the electrode sees e less the iR drop of the last point
+                        const double eff = e - iPrev * kRu;
+                        const double surf = kConc / (1 + std::exp(kF * (eff - kE0) / kRT));   // reduced form at the surface
+                        const int m = int(cr.size());
+                        double *C = cr.data(), *R = rhs.data(), *P = cp.data();
+                        if (seg > 0 || k > 0)
+                            for (int ss = 0; ss < sub; ++ss) {
+                                // tridiagonal: -lam c[j-1] + (1+2lam) c[j] - lam c[j+1] = old c[j]; c[0] = surf, c[m-1] = bulk
+                                for (int j = 0; j < m; ++j) R[j] = C[j];
+                                R[1] += lam * surf;
+                                R[m - 2] += lam * kConc;
+                                const double bdiag = 1 + 2 * lam;
+                                P[1] = -lam / bdiag;
+                                R[1] /= bdiag;
+                                for (int j = 2; j < m - 1; ++j) {
+                                    const double den = bdiag + lam * P[j - 1];
+                                    P[j] = -lam / den;
+                                    R[j] = (R[j] + lam * R[j - 1]) / den;
+                                }
+                                C[m - 2] = R[m - 2];
+                                for (int j = m - 3; j >= 1; --j) C[j] = R[j] - P[j] * C[j + 1];
+                                C[0] = surf;
+                                cr[m - 1] = kConc;
+                            }
+                        else
+                            cr[0] = surf;
+                        // oxidation current: the reduced form diffusing in to the surface
+                        const double grad = (-3 * cr[0] + 4 * cr[1] - cr[2]) / (2 * dx);
+                        i = kF * area * kDiff * grad + kCdl * area * rate * dir;
+                        iPrev = i;
+                        break;
+                    }
+                    }
+                    Point p;
+                    p.t = t;
+                    p.v = e + noise(2e-6);
+                    p.i = i * (1 + noise(0.003)) + noise(2e-10);
+                    if (std::abs(p.i) > 0.3) {   // past the largest range: clipped and flagged, as the instrument would
+                        p.i = std::copysign(0.3, p.i);
+                        p.overload = true;
+                    }
+                    p.range = rangeFor(p.i);
+                    p.cycle = cycle;
+                    onPoint(p);
+                    wait(dt, stop);
+                    t += dt;
+                }
+                // a cycle (limit 1 → limit 2 → limit 1) ends with segments 2, 4, 6, ...; cycles number on across rates
+                if (!s.lsv && seg >= 2 && seg % 2 == 0) ++cycle;
+            }
         }
-        Q_UNUSED(prevE);
         return !stop;
     }
     }

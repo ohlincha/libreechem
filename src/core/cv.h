@@ -55,6 +55,9 @@ struct CvDetail {
 
 QVector<CvSweep> splitSweeps(const Curve &c, int first, int last);   // at the turning points
 double scanRateOf(const Curve &c);                                  // V/s: the file's setting, else from the data
+// a file with several scan rates in turn (one run stepping the rate) as one curve per rate, cycles numbered from 1 in
+// each; a file with one rate comes back as it is
+QVector<Curve> splitByRate(const Curve &c);
 Result cyclicVoltammetry(const CvInput &in, CvDetail *detail = nullptr);
 
 }  // namespace echem

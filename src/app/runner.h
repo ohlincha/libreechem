@@ -48,6 +48,7 @@ private:
     void work();
     void log(const QString &line);
     bool runStep(int k, echem::Step s, const QString &file, const QString &title, QVector<echem::Point> *pts);
+    bool runRates(int k, echem::Step s, const QString &file, QVector<echem::Point> *pts);
     void writeRecord(const QString &status) const;
     echem::Step firstSpectrum() const;   // the sequence's first spectrum's settings (for spectra between steps)
     std::shared_ptr<echem::Instrument> inst_;

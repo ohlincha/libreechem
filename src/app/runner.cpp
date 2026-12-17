@@ -184,6 +184,67 @@ bool Runner::runStep(int k, Step s, const QString &file, const QString &title, Q
     return true;
 }
 
+bool Runner::runRates(int k, Step s, const QString &file, QVector<Point> *pts) {
+    // a CV through several scan rates into one file; an overloaded rate is kept in a file of its own and the faster
+    // rates are skipped
+    emit stepStarted(k, s.name);
+    s.areaCm2 = cell_.areaCm2;
+    const QString path = QDir(folder_).filePath(file);
+    QElapsedTimer saved;
+    saved.start();
+    QVector<Point> live;   // everything so far, saved every few seconds
+    auto write = [&](const QString &p, const QVector<Point> &v, QVector<double> rates, bool aborted) {
+        if (v.isEmpty()) return true;
+        Step w = s;
+        if (!rates.isEmpty()) w.rate = rates.first();
+        w.rates = rates.size() > 1 ? rates : QVector<double>{};
+        QString e;
+        if (writeDta(p, w, v, cell_.name + QStringLiteral(" · ") + s.name, ocp_, cell_.notes(), inst_->name(), &e, aborted)) return true;
+        log(e);
+        if (error_.isEmpty()) error_ = e;
+        return false;
+    };
+    RateRun rr;
+    QString err;
+    const bool ok = runSweepRates(
+        *inst_, s, ocp_,
+        [&](const Point &p) {
+            live << p;
+            emit point(k, p);
+            if (saved.elapsed() > 3000) {
+                write(path, live, sweepRates(s), true);
+                saved.restart();
+            }
+        },
+        halt_, &rr, &err);
+    *pts = rr.pts;
+    QVector<double> rates = rr.done;
+    if (pts->size() > 0 && (rates.isEmpty() || halt_ || stopAll_)) rates = sweepRates(s);   // stopped part-way: as set
+    bool wrote = pts->isEmpty() ? (QFile::remove(path), true) : write(path, *pts, rates, stopAll_ || halt_);
+    if (!pts->isEmpty() && wrote && !files_.contains(file)) files_ << file;
+    if (std::isfinite(rr.overRate)) {
+        const QString of = QStringLiteral("%1 %2 overload %3 mVs.DTA").arg(k + 1, 2, 10, QChar('0')).arg(s.name).arg(rr.overRate * 1e3, 0, 'g', 4);
+        write(QDir(folder_).filePath(of), rr.overPts, {rr.overRate}, true);
+        QStringList sk;
+        for (double r : rr.skipped) sk << QString::number(r * 1e3, 'g', 4);
+        log(QStringLiteral("Current overload at %1 mV/s: that rate stopped (kept in \"%2\")%3.")
+                .arg(rr.overRate * 1e3, 0, 'g', 4)
+                .arg(of, sk.isEmpty() ? QString() : QStringLiteral("; skipped %1 mV/s").arg(sk.join(QStringLiteral(", ")))));
+    }
+    emit stepDone(k, path);
+    if (!wrote) {
+        stopAll_ = true;
+        return false;
+    }
+    if (!ok && !err.isEmpty()) {
+        log(QStringLiteral("%1: %2").arg(s.name, err));
+        if (error_.isEmpty()) error_ = QStringLiteral("%1: %2").arg(s.name, err);
+        stopAll_ = true;
+        return false;
+    }
+    return true;
+}
+
 void Runner::work() {
     writeRecord(QStringLiteral("running"));
     QString error;
@@ -295,6 +356,8 @@ void Runner::work() {
                     }
                 }
             }
+        } else if (q.step.kind == Technique::Sweep && !q.step.lsv && sweepRates(q.step).size() > 1) {
+            runRates(k, q.step, file, &pts);
         } else {
             runStep(k, q.step, file, q.step.name, &pts);
         }

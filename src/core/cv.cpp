@@ -193,7 +193,10 @@ struct Interp {
     }
 };
 
-QString fileTag(const Curve &c) { return QFileInfo(c.meta.path).fileName(); }
+QString fileTag(const Curve &c) {
+    const QString n = QFileInfo(c.meta.path).fileName();
+    return c.part.isEmpty() ? n : QStringLiteral("%1 (%2)").arg(n, c.part);
+}
 }  // namespace
 
 double scanRateOf(const Curve &c) {
@@ -205,6 +208,63 @@ double scanRateOf(const Curve &c) {
     if (rs.isEmpty()) return kNaN;
     std::nth_element(rs.begin(), rs.begin() + rs.size() / 2, rs.end());
     return rs[rs.size() / 2] > 0 ? rs[rs.size() / 2] : kNaN;
+}
+
+QVector<Curve> splitByRate(const Curve &c) {
+    const int n = int(c.v.size());
+    if (n < 6 || c.t.size() != n) return {c};
+    const QVector<CvSweep> sw = splitSweeps(c, 0, n - 1);
+    // each sweep's rate from its ends; a new group where it differs from the group's by more than 10 %
+    struct G { int first; QVector<double> rates; };
+    QVector<G> groups;
+    for (const CvSweep &s : sw) {
+        const double dt = c.t[s.last] - c.t[s.first];
+        if (!(dt > 0) || s.last - s.first < 3) continue;
+        const double r = std::abs(c.v[s.last] - c.v[s.first]) / dt;
+        if (!(r > 0)) continue;
+        if (groups.isEmpty() || std::abs(r / groups.last().rates.first() - 1) > 0.1) groups << G{s.first, {}};
+        groups.last().rates << r;
+    }
+    if (groups.size() < 2) return {c};
+    groups.first().first = 0;
+    // with a cycle column, a rate starts with a new cycle: put the boundary there (the lowest point of a turn is
+    // decided by noise and can fall either side)
+    if (c.cycle.size() == n)
+        for (int g = 1; g < groups.size(); ++g)
+            for (int d = 0; d <= 5; ++d) {
+                const int j = groups[g].first;
+                if (j + d + 1 < n && c.cycle[j + d] != c.cycle[j + d + 1]) { groups[g].first = j + d; break; }
+                if (j - d >= 0 && j - d + 1 < n && c.cycle[j - d] != c.cycle[j - d + 1]) { groups[g].first = j - d; break; }
+            }
+    QVector<Curve> out;
+    for (int g = 0; g < groups.size(); ++g) {
+        // the turning point between two rates ends the earlier part (it was measured at the earlier rate)
+        const int a = g == 0 ? 0 : groups[g].first + 1, b = g + 1 < groups.size() ? groups[g + 1].first : n - 1;
+        Curve p;
+        p.meta = c.meta;
+        p.maxCurrent = c.maxCurrent;
+        auto slice = [&](const auto &src, auto &dst) {
+            if (src.size() == n) dst = src.mid(a, b - a + 1);
+        };
+        slice(c.t, p.t);
+        slice(c.v, p.v);
+        slice(c.i, p.i);
+        slice(c.cycle, p.cycle);
+        slice(c.range, p.range);
+        slice(c.over, p.over);
+        if (!p.cycle.isEmpty()) {   // cycles from 1 in each part
+            const int c0 = *std::min_element(p.cycle.begin(), p.cycle.end());
+            for (int &x : p.cycle) x -= c0 - 1;
+        }
+        QVector<double> rs = groups[g].rates;
+        std::sort(rs.begin(), rs.end());
+        const double r = rs[rs.size() / 2];
+        const double mag = std::pow(10.0, std::floor(std::log10(r)) - 2);   // three significant digits
+        p.scanRate = std::round(r / mag) * mag;
+        p.part = QStringLiteral("%1 mV/s").arg(p.scanRate * 1e3, 0, 'g', 3);
+        out << p;
+    }
+    return out;
 }
 
 QVector<CvSweep> splitSweeps(const Curve &c, int first, int last) {
@@ -312,9 +372,18 @@ Result cyclicVoltammetry(const CvInput &in, CvDetail *detail) {
                                                                    "checked.")),
                                QStringLiteral("The first cycle often differs (surface films, wetting); run three or more."));
         }
-        for (const CvPeak *p : {&cd.anodic, &cd.cathodic}) {
+        for (CvPeak *p : {&cd.anodic, &cd.cathodic}) {
             if (!p->found) continue;
             const QString which = p->anodic ? QStringLiteral("anodic") : QStringLiteral("cathodic");
+            if ((p->overloaded || p->clipped) && multi) {
+                // one of several scan rates: left out, the others carry the result
+                r.findings << make(Finding::Warning,
+                                   tag(c, QStringLiteral("The %1 peak is %2: this scan rate is left out of the results.")
+                                              .arg(which, p->clipped ? QStringLiteral("at the current limit") : QStringLiteral("overloaded"))),
+                                   QStringLiteral("For this rate, measure again with a higher current range (or a smaller electrode)."));
+                p->found = false;
+                continue;
+            }
             if (p->overloaded || p->clipped)
                 r.findings << make(Finding::Stop,
                                    tag(c, QStringLiteral("The %1 peak is %2: its current is not measured.")

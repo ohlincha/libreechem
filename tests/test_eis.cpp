@@ -1,6 +1,7 @@
 // Analysis tests on synthetic data with known answers.
 #include "core/acquire.h"
 #include "core/checks.h"
+#include "core/sequence.h"
 #include "core/simcell.h"
 #include "core/cv.h"
 #include "core/eis.h"
@@ -346,12 +347,20 @@ private slots:
         QCOMPARE(d.curves[0].cycles, 3);
         // capacitive share: exactly Cdl·v against the total over the common range
         QVERIFY(d.capShare[0] > 0 && d.capShare[0] < d.capShare[4]);
-        // an overloaded peak blocks the result
+        // an overloaded peak: one of several rates is left out with a warning; a single file is not reportable
         Curve &c = in.curves[0];
         c.over = QStringList(c.i.size(), QStringLiteral("..........."));
         const int kp = 800 + 110;   // third cycle, at 0.55 V
         c.over[kp] = QStringLiteral("....I......");
-        QVERIFY(!echem::cyclicVoltammetry(in).reportable());
+        CvDetail d2;
+        const Result r2 = echem::cyclicVoltammetry(in, &d2);
+        QVERIFY(r2.reportable());
+        QVERIFY(has(r2.findings, Finding::Warning, QStringLiteral("left out")));
+        QVERIFY(!d2.curves[0].anodic.found);
+        QVERIFY(std::abs(d2.bA - 0.5) < 0.02);   // from the other rates
+        CvInput one;
+        one.curves = {c};
+        QVERIFY(!echem::cyclicVoltammetry(one).reportable());
         // capacitor only: b near 1, no peaks, the capacitive share is the result
         CvInput cap;
         for (double v : {0.01, 0.02, 0.05, 0.1}) {
@@ -393,6 +402,81 @@ private slots:
         QCOMPARE(c.i[1], 0.4e-3);
     }
 
+    void simulatorCvRates() {
+        // the built-in CV run: the simulator's redox couple through five scan rates in one file, read back, split by
+        // rate and analysed: b near 0.5 and D near the model's 2.4e-5 cm²/s
+        const Sequence seq = defaultSequence(5);
+        QCOMPARE(seq.simCell, SimInstrument::RedoxCell);
+        const Step st = seq.steps.last().step;
+        QCOMPARE(sweepRates(st).size(), 5);
+        SimInstrument sim(SimInstrument::RedoxCell, 1e12);
+        std::atomic_bool stop{false};
+        QString err;
+        QVector<Point> pts;
+        RateRun rr;
+        QVERIFY2(runSweepRates(sim, st, sim.ocpNow(), [&](const Point &) {}, stop, &rr, &err), qPrintable(err));
+        pts = rr.pts;
+        QCOMPARE(rr.done.size(), 5);
+        QTemporaryDir dir;
+        const QString path = dir.filePath(QStringLiteral("cv.DTA"));
+        QVERIFY(writeDta(path, st, pts, QStringLiteral("cv"), sim.ocpNow(), QString(), sim.name(), &err));
+        const QVector<Curve> parts = splitByRate(loadCurve(path));
+        QCOMPARE(parts.size(), 5);
+        for (int k = 0; k < 5; ++k) {
+            QVERIFY(std::abs(parts[k].scanRate / sweepRates(st)[k] - 1) < 0.02);
+            QCOMPARE(*std::max_element(parts[k].cycle.begin(), parts[k].cycle.end()), st.cycles);
+        }
+        CvInput in;
+        in.curves = parts;
+        in.areaCm2 = st.areaCm2;
+        in.electrons = 1;
+        in.concMolL = 1e-3;
+        CvDetail d;
+        const Result r = echem::cyclicVoltammetry(in, &d);
+        for (const Finding &f : r.findings) qDebug() << f.text;
+        QVERIFY(r.reportable());
+        QVERIFY2(std::abs(d.bA - 0.5) < 0.05, qPrintable(QString::number(d.bA)));
+        QVERIFY2(std::abs(d.dA / 2.4e-5 - 1) < 0.2, qPrintable(QString::number(d.dA)));
+        const double sep = d.curves[0].anodic.ep - d.curves[0].cathodic.ep;
+        QVERIFY2(sep > 0.050 && sep < 0.075, qPrintable(QString::number(sep)));
+        // a file with one rate stays whole
+        QCOMPARE(splitByRate(parts[0]).size(), 1);
+    }
+    void cvRatesOverload() {
+        // an instrument whose current overloads from 50 mV/s: 50 mV/s stops at the overload and is kept apart, 100 and
+        // 200 are skipped, the slower 5 mV/s after them still runs (a short range flag does not count)
+        struct Fake : Instrument {
+            QString name() const override { return QStringLiteral("fake"); }
+            bool simulated() const override { return true; }
+            bool run(const Step &s, double, const std::function<void(const Point &)> &on, const std::atomic_bool &stop, QString *) override {
+                for (int k = 0; k < 100 && !stop; ++k) {
+                    Point p;
+                    p.t = k;
+                    p.v = k * 0.01;
+                    p.i = s.rate;
+                    p.cycle = 1 + k / 50;
+                    p.overload = (s.rate >= 0.05 && k >= 40) || k == 10;   // k == 10: one flag while switching range
+                    on(p);
+                }
+                return !stop;
+            }
+        } fake;
+        Step st;
+        st.kind = Technique::Sweep;
+        st.rates = {0.01, 0.02, 0.05, 0.1, 0.2, 0.005};
+        st.vStep = 0.002;
+        std::atomic_bool stop{false};
+        RateRun rr;
+        QString err;
+        QVERIFY(runSweepRates(fake, st, 0, [](const Point &) {}, stop, &rr, &err));
+        QCOMPARE(rr.done, (QVector<double>{0.01, 0.02, 0.005}));
+        QCOMPARE(rr.skipped, (QVector<double>{0.1, 0.2}));
+        QCOMPARE(rr.overRate, 0.05);
+        QCOMPARE(rr.overPts.size(), 43);   // up to the third overloaded point
+        QCOMPARE(rr.pts.size(), 300);
+        QCOMPARE(rr.pts.last().cycle, 6);  // cycles run on across rates
+        QVERIFY(rr.pts[100].t > rr.pts[99].t);
+    }
     void simulatorBruceVincent() { bruceVincentRun(true); }
     void simulatorBruceVincentUnconditioned() { bruceVincentRun(false); }
 

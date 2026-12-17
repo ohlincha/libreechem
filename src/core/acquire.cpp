@@ -20,6 +20,64 @@ QString techniqueName(Technique t) {
     return {};
 }
 
+QVector<double> sweepRates(const Step &s) {
+    QVector<double> r;
+    for (double x : s.rates)
+        if (x > 0) r << x;
+    if (r.isEmpty() || s.lsv) r = {s.rate};
+    return r;
+}
+
+bool runSweepRates(Instrument &inst, const Step &s, double ocp, const std::function<void(const Point &)> &onPoint,
+                   const std::atomic_bool &stop, RateRun *out, QString *error) {
+    double tOff = 0, skipFrom = INFINITY;
+    int cOff = 0;
+    for (double r : sweepRates(s)) {
+        if (stop) break;
+        if (r >= skipFrom) {
+            out->skipped << r;
+            continue;
+        }
+        Step one = s;
+        one.rates.clear();
+        one.rate = r;
+        QVector<Point> part;
+        std::atomic_bool halt{false};
+        int run = 0;
+        bool over = false;
+        const bool ok = inst.run(
+            one, ocp,
+            [&](const Point &p0) {
+                if (over) return;
+                Point p = p0;
+                p.t += tOff;
+                p.cycle += cOff;
+                part << p;
+                onPoint(p);
+                run = p.overload ? run + 1 : 0;
+                if (run >= 3) over = true, halt = true;   // not a flag while the range switches: a real overload
+                if (stop) halt = true;
+            },
+            halt, error);
+        if (over) {
+            out->overRate = r;
+            out->overPts = part;
+            skipFrom = std::min(skipFrom, r);
+            if (error) error->clear();
+            continue;
+        }
+        if (!ok && error && !error->isEmpty()) return false;
+        out->pts += part;
+        if (stop) break;   // stopped during this rate: its points are kept (the file is marked aborted)
+        out->done << r;
+        if (!part.isEmpty()) {
+            tOff = part.last().t + s.vStep / r;
+            cOff = part.last().cycle;
+        }
+    }
+    return true;
+}
+
 EisData toSpectrum(const QVector<Point> &pts, const Meta &meta) {
     EisData e;
     e.meta = meta;
@@ -46,7 +104,7 @@ Curve toCurve(const Step &s, const QVector<Point> &pts, const Meta &meta) {
         c.range << p.range;
         c.over << (p.overload ? QStringLiteral("....I......") : QStringLiteral("..........."));
     }
-    if (s.kind == Technique::Sweep) c.scanRate = s.rate;
+    if (s.kind == Technique::Sweep && sweepRates(s).size() == 1) c.scanRate = s.rate;   // several: read from the data
     return c;
 }
 
@@ -113,7 +171,15 @@ bool writeDta(const QString &path, const Step &s, const QVector<Point> &pts, con
             o << "VFINAL\tPOTEN\t" << num(s.vFinal) << "\t" << (s.vsOcp ? "T" : "F") << "\t&Final E (V)\r\n";
             o << "CYCLES\tIQUANT\t" << s.cycles << "\tC&ycles (#)\r\n";
         }
-        o << "SCANRATE\tQUANT\t" << num(s.rate * 1e3) << "\tScan Ra&te (mV/s)\r\n";
+        {
+            const QVector<double> rs = sweepRates(s);
+            o << "SCANRATE\tQUANT\t" << num(rs.first() * 1e3) << "\tScan Ra&te (mV/s)\r\n";
+            if (rs.size() > 1) {   // several rates in turn, each for all cycles; cycles are numbered on across rates
+                QStringList l;
+                for (double r : rs) l << g(r * 1e3);
+                o << "SCANRATES\tLABEL\t" << l.join(QLatin1Char(' ')) << "\tScan rates in turn (mV/s)\r\n";
+            }
+        }
         o << "STEPSIZE\tQUANT\t" << num(s.vStep * 1e3) << "\tStep &Size (mV)\r\n";
         break;
     }

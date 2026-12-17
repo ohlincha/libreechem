@@ -66,7 +66,7 @@ int main(int argc, char **argv) {
     if (args.size() >= 2 && args[0] == QLatin1String("--cv")) {
         CvInput in;
         try {
-            for (const QString &p : args.mid(1)) in.curves << loadCurve(p);
+            for (const QString &p : args.mid(1)) in.curves << splitByRate(loadCurve(p));
         } catch (const LoadError &e) {
             out << e.message() << "\n";
             return 1;
@@ -76,7 +76,7 @@ int main(int argc, char **argv) {
         out << (r.reportable() ? "REPORTABLE" : "NOT REPORTABLE") << "\n";
         for (int f = 0; f < d.curves.size(); ++f) {
             const CvCurveDetail &c = d.curves[f];
-            out << "  " << QFileInfo(args[f + 1]).fileName() << ": " << c.rate * 1e3 << " mV/s, cycles " << c.cycles << ", used " << c.cycle
+            out << "  " << QFileInfo(in.curves[f].meta.path).fileName() << (in.curves[f].part.isEmpty() ? QString() : QStringLiteral(" (%1)").arg(in.curves[f].part)) << ": " << c.rate * 1e3 << " mV/s, cycles " << c.cycles << ", used " << c.cycle
                 << ", Epa " << c.anodic.ep << " ipa " << c.anodic.ip << ", Epc " << c.cathodic.ep << " ipc " << c.cathodic.ip << "\n";
         }
         if (r.reportable())

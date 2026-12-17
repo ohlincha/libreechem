@@ -77,8 +77,12 @@ QString stepSummary(const SequenceStep &q) {
     case Technique::Sweep:
         if (s.lsv)
             return mv(s.vInit) + QStringLiteral(" → ") + mv(s.v1) + vs(s) + dot + engineering(s.rate, QStringLiteral("V/s"));
-        return mv(s.vInit) + QStringLiteral(" → ") + mv(s.v1) + QStringLiteral(" → ") + mv(s.v2) + vs(s) + dot +
-               engineering(s.rate, QStringLiteral("V/s")) + dot + QStringLiteral("%1 cycles").arg(s.cycles);
+    {
+        QStringList rs;
+        for (double r : sweepRates(s)) rs << QString::number(r * 1e3, 'g', 4);
+        return mv(s.vInit) + QStringLiteral(" → ") + mv(s.v1) + QStringLiteral(" → ") + mv(s.v2) + vs(s) + dot + rs.join(QStringLiteral(", ")) +
+               QStringLiteral(" mV/s") + dot + QStringLiteral("%1 cycles").arg(s.cycles) + (rs.size() > 1 ? QStringLiteral(" each") : QString());
+    }
     }
     return {};
 }
@@ -99,7 +103,9 @@ static double stepSeconds(const SequenceStep &q) {
         double span = std::abs(s.v1 - s.vInit);
         // vInit → limit 1, then each cycle limit 1 → limit 2 → limit 1, the last one ending at vFinal instead
         if (!s.lsv && s.cycles > 0) span += s.cycles * 2 * std::abs(s.v1 - s.v2) - std::abs(s.v2 - s.v1) + std::abs(s.v2 - s.vFinal);
-        return s.rate > 0 ? span / s.rate : 0;
+        double t = 0;
+        for (double r : sweepRates(s)) t += r > 0 ? span / r : 0;
+        return t;
     }
     }
     return 0;
@@ -230,12 +236,32 @@ Sequence defaultSequence(int page) {
         s.steps << rest(600) << lsv;
         break;
     }
-    case 5:   // cell constant
+    case 5: {   // cyclic voltammetry: the scan rates in turn, one file
+        s.name = QStringLiteral("Cyclic voltammetry");
+        s.simCell = SimInstrument::RedoxCell;
+        SequenceStep cv;
+        cv.step.kind = Technique::Sweep;
+        cv.step.name = QStringLiteral("Voltammograms");
+        cv.step.vsOcp = false;
+        cv.step.vInit = 0;
+        cv.step.v1 = 0.8;
+        cv.step.v2 = 0;
+        cv.step.vFinal = 0;
+        cv.step.rate = 0.01;
+        cv.step.rates = {0.01, 0.02, 0.05, 0.1, 0.2};
+        cv.step.vStep = 0.002;
+        cv.step.cycles = 3;
+        cv.step.areaCm2 = 0.0707;   // 3 mm disc
+        cv.analysed = true;
+        s.steps << rest(60) << cv;
+        break;
+    }
+    case 6:   // cell constant
         s.name = QStringLiteral("Cell constant");
         s.simCell = SimInstrument::BlockingCell;
         s.steps << spectrum(QStringLiteral("Impedance spectrum"), 1e6, 10);
         break;
-    case 6:   // instrument check
+    case 7:   // instrument check
         s.name = QStringLiteral("Instrument check");
         s.simCell = SimInstrument::TestCell;
         s.steps << spectrum(QStringLiteral("Impedance spectrum"), 1e6, 1);
