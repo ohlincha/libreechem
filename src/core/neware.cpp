@@ -904,7 +904,7 @@ void fill(QVector<Rec> &r, bool timeIsStep, CyclerData *out) {
         out->assumptions << QStringLiteral("Unknown step status code %1 (shown as Other).").arg(s);
     if (n > 0 && !out->started.isValid() && r.first().tsMs != std::numeric_limits<qint64>::min()) {
         out->started = r.first().tsLocal ? QDateTime::fromMSecsSinceEpoch(r.first().tsMs)
-                                         : QDateTime::fromMSecsSinceEpoch(r.first().tsMs, QTimeZone::UTC).toLocalTime();
+                                         : QDateTime::fromMSecsSinceEpoch(r.first().tsMs, QTimeZone::utc()).toLocalTime();
     }
 }
 
