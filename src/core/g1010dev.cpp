@@ -1,0 +1,142 @@
+#include "core/g1010dev.h"
+
+#include <QElapsedTimer>
+
+namespace echem {
+
+using namespace g1010;
+
+namespace {
+
+constexpr uint8_t TagSystem = 1, TagPstat = 2;
+
+// messages the vendor software was seen to send (connect sequence); experiment messages join the list once confirmed
+const QSet<uint16_t> &allowList() {
+    static const QSet<uint16_t> s = {0x036d, 0x0305, 0x0303, 0x0309, 0x0401, 0x049c, 0x0491};
+    return s;
+}
+
+QString text(const QByteArray &b, int at, int n) {
+    if (at >= b.size()) return {};
+    QByteArray t = b.mid(at, n);
+    const int z = int(t.indexOf('\0'));
+    if (z >= 0) t.truncate(z);
+    return QString::fromLatin1(t).trimmed();
+}
+
+class UsbTransport : public G1010Link::Transport {
+public:
+    bool open(QString *error) { return link_.open(0x0bd8, 0x0030, error); }
+    bool write(const QByteArray &b, QString *error) override { return link_.write(b, 1000, error); }
+    QByteArray read(int timeoutMs, QString *error) override { return link_.read(4096, timeoutMs, error); }
+
+private:
+    UsbLink link_;
+};
+
+}  // namespace
+
+G1010Link::G1010Link(std::unique_ptr<Transport> t) : t_(std::move(t)) {}
+
+bool G1010Link::allowed(uint16_t code) { return allowList().contains(code); }
+
+bool G1010Link::request(uint8_t tag, uint16_t code, const QByteArray &params, Message *answer, int timeoutMs, QString *error) {
+    if (!allowed(code)) {
+        *error = QStringLiteral("Message %1 is not sent to the instrument.").arg(code, 4, 16, QLatin1Char('0'));
+        return false;
+    }
+    const uint32_t id = nextId_.value(tag, 0);
+    nextId_[tag] = id + 1;
+    QByteArray p(6, '\0');   // two zero bytes, the request id (one byte), three zero bytes
+    p[2] = char(id & 0xff);
+    p += params;
+    if (!t_->write(encode(tag, code, p), error)) return false;
+    QElapsedTimer clock;
+    clock.start();
+    while (clock.elapsed() < timeoutMs) {
+        Message m;
+        while (reader_.next(&m)) {
+            if (m.tag == tag && m.code == code + 1 && m.bytes.size() >= 12 && uint8_t(m.bytes[8]) == (id & 0xff)) {
+                *answer = m;
+                return true;
+            }
+            unsolicited_ << m;
+        }
+        const QByteArray b = t_->read(50, error);
+        if (!error->isEmpty()) return false;
+        reader_.feed(b);
+    }
+    *error = QStringLiteral("The instrument did not answer.");
+    return false;
+}
+
+QVector<Message> G1010Link::takeUnsolicited() {
+    QVector<Message> m;
+    m.swap(unsolicited_);
+    return m;
+}
+
+bool G1010Instrument::connectUsb(QString *error) {
+    auto t = std::make_unique<UsbTransport>();
+    if (!t->open(error)) return false;
+    return connectOver(std::move(t), error);
+}
+
+bool G1010Instrument::connectOver(std::unique_ptr<G1010Link::Transport> t, QString *error) {
+    link_ = std::make_unique<G1010Link>(std::move(t));
+    id_ = {};
+    return handshake(error);
+}
+
+// the connect sequence, message for message as the vendor software sends it on finding the instrument
+bool G1010Instrument::handshake(QString *error) {
+    Message a;
+    auto ask = [&](uint8_t tag, uint16_t code, const QByteArray &params = {}) {
+        return link_->request(tag, code, params, &a, 5000, error);
+    };
+    auto word = [](int32_t v) {
+        QByteArray b(4, '\0');
+        putInt(b, 0, v);
+        return b;
+    };
+    if (!ask(TagSystem, 0x036d)) return false;
+    QStringList versions;
+    for (int section = 0; section < 2; ++section) {   // 0: the communications board, 1: the potentiostat
+        if (!ask(TagSystem, 0x0305, word(section))) return false;
+        if (section == 1) {
+            id_.model = getShort(a.bytes, 0x10);
+            id_.serial = text(a.bytes, 0x1c, 10);
+            id_.name = text(a.bytes, 0x2e, 16);
+        }
+        versions << text(a.bytes, 0x27, 6);
+    }
+    for (int k = 0; k < 3; ++k)
+        if (!ask(TagSystem, 0x0303)) return false;
+    versions << text(a.bytes, 0x10, 6);
+    if (!ask(TagSystem, 0x0309, QByteArray(1, '\x02'))) return false;
+    if (!ask(TagPstat, 0x0401)) return false;
+    if (!ask(TagPstat, 0x049c) || !ask(TagPstat, 0x049c)) return false;
+    if (!ask(TagPstat, 0x0491)) return false;
+    versions.removeAll(QString());
+    id_.versions = versions.join(QStringLiteral(" · "));
+    if (!id_.valid()) {
+        *error = QStringLiteral("The instrument did not identify itself.");
+        return false;
+    }
+    return true;
+}
+
+QString G1010Instrument::name() const {
+    QString n = QStringLiteral("Interface 1010E");
+    if (!id_.serial.isEmpty()) n += QStringLiteral(" #") + id_.serial;
+    return n;
+}
+
+bool G1010Instrument::experimentsEnabled() { return false; }
+
+bool G1010Instrument::run(const Step &, double, const std::function<void(const Point &)> &, const std::atomic_bool &, QString *error) {
+    *error = QStringLiteral("Measurements on the Interface 1010E are not available in this version.");
+    return false;
+}
+
+}  // namespace echem

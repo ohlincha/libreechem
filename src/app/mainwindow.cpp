@@ -2,6 +2,7 @@
 
 #include "app/acqviews.h"
 #include "core/eis.h"
+#include "core/g1010dev.h"
 #include "app/helpwindow.h"
 #include "app/runner.h"
 #include "app/theme.h"
@@ -232,7 +233,16 @@ MainWindow::MainWindow() {
     connect(connect_, &QPushButton::clicked, this, [this] {
         if (runner_ && runner_->running()) return;
         if (inst_) inst_.reset();
-        else connectSimulator();
+        else if (instrumentBox_->currentIndex() == 0) connectSimulator();
+        else {
+            auto dev = std::make_shared<echem::G1010Instrument>();
+            QString error;
+            QApplication::setOverrideCursor(Qt::WaitCursor);
+            const bool ok = dev->connectUsb(&error);
+            QApplication::restoreOverrideCursor();
+            if (ok) inst_ = dev;
+            else QMessageBox::warning(this, QStringLiteral("Interface 1010E"), error);
+        }
         updateHeader();
     });
     connect(instrumentBox_, &QComboBox::currentIndexChanged, this, [this] { updateHeader(); });
@@ -299,7 +309,6 @@ void MainWindow::connectSimulator() {
 
 void MainWindow::updateHeader() {
     const bool running = runner_ && runner_->running();
-    const bool sim = instrumentBox_->currentIndex() == 0;
     const Theme &t = Theme::current();
     auto pill = [&](const QColor &dot, const QString &bold, const QString &rest) {
         pill_->setText(QStringLiteral("<span style='color:%1'>●</span>&nbsp; <b>%2</b>&nbsp; <span style='color:%3'>%4</span>")
@@ -313,15 +322,17 @@ void MainWindow::updateHeader() {
     connect_->setProperty("connected", bool(inst_));
     connect_->style()->unpolish(connect_);
     connect_->style()->polish(connect_);
-    connect_->setEnabled(!running && (sim || inst_));
+    connect_->setEnabled(!running);
     instrumentBox_->setEnabled(!inst_);
-    // the 1010E: our own driver is not released until every command it sends has been seen in a recording
-    if (!sim && !inst_) setup_->setCanStart(false, QStringLiteral("The Interface 1010E cannot be controlled yet: measure on the simulator, or open files in Results."));
-    else if (!inst_) setup_->setCanStart(false, QStringLiteral("Connect an instrument or the simulator to measure."));
+    if (!inst_) setup_->setCanStart(false, QStringLiteral("Connect an instrument or the simulator to measure."));
+    else if (!inst_->simulated() && !echem::G1010Instrument::experimentsEnabled())
+        setup_->setCanStart(false, QStringLiteral("Measurements on the Interface 1010E are not available in this version."));
     else setup_->setCanStart(!running, running ? QStringLiteral("A run is in progress.") : QString());
     QStringList left;
     if (inst_) {
         left << inst_->name();
+        if (auto *d = dynamic_cast<echem::G1010Instrument *>(inst_.get()); d && !d->identity().versions.isEmpty())
+            left << QStringLiteral("firmware ") + d->identity().versions;
         if (running && !measure_->readings().isEmpty()) left << measure_->readings();
         if (inst_->simulated()) left << QStringLiteral("%1× speed").arg(speed_);
     } else {

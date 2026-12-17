@@ -1,5 +1,6 @@
 // the 1010E message layer: framing, numbers, splitting a byte stream, points
 #include "core/g1010.h"
+#include "core/g1010dev.h"
 
 #include <QtTest>
 
@@ -8,6 +9,51 @@ using namespace echem::g1010;
 class TestG1010 : public QObject {
     Q_OBJECT
 private slots:
+    // the connect sequence, byte for byte as the vendor software sends it (logged against a stand-in instrument)
+    void handshake() {
+        struct Fake : echem::G1010Link::Transport {
+            QList<QByteArray> sent;
+            QByteArray pending;
+            bool write(const QByteArray &b, QString *) override {
+                sent << b;
+                QByteArray a = b.left(12);          // answer: code + 1, same tag and id
+                a[5] = char(uint8_t(a[5]) + 1);
+                if (b.mid(4, 2) == QByteArray::fromHex("0305")) {
+                    a = b.left(12) + QByteArray(0x3e - 12, '\0');
+                    a[5] = 0x06;
+                    a[0x11] = 0x30;
+                    a.replace(0x1c, 5, "12345");
+                    a.replace(0x27, 4, "4.50");
+                    a.replace(0x2e, 14, "Interface1010E");
+                }
+                a[0] = char(a.size());
+                a[1] = char(checksum(a));
+                pending += a;
+                return true;
+            }
+            QByteArray read(int, QString *) override { QByteArray b; b.swap(pending); return b; }
+        };
+        auto fake = std::make_unique<Fake>();
+        Fake *f = fake.get();
+        echem::G1010Instrument inst;
+        QString error;
+        QVERIFY2(inst.connectOver(std::move(fake), &error), qPrintable(error));
+        const QStringList vendor = {"0c000101036d000000000000", "10000101030500000100000000000000",
+                                    "10000101030500000200000000000001", "0c0001010303000003000000",
+                                    "0c0001010303000004000000", "0c0001010303000005000000",
+                                    "0d000101030900000600000002", "0c0002020401000000000000",
+                                    "0c000202049c000001000000", "0c000202049c000002000000",
+                                    "0c0002020491000003000000"};
+        QCOMPARE(f->sent.size(), vendor.size());
+        for (int k = 0; k < vendor.size(); ++k) QCOMPARE(f->sent[k].toHex(), vendor[k].toLatin1());
+        QCOMPARE(inst.identity().model, uint16_t(0x30));
+        QCOMPARE(inst.identity().serial, QStringLiteral("12345"));
+        QCOMPARE(inst.identity().name, QStringLiteral("Interface1010E"));
+        QCOMPARE(inst.name(), QStringLiteral("Interface 1010E #12345"));
+        QVERIFY(!echem::G1010Link::allowed(0x0483));   // never: the calibration write
+        QVERIFY(!echem::G1010Instrument::experimentsEnabled());
+    }
+
     void setters() {
         // a 12-byte setting: length, sum 0, tag twice, code big-endian, two zero bytes, the value big-endian
         QCOMPARE(setInt(5, 0x040d, 2).toHex(), QByteArray("0c000505040d000000000002"));
