@@ -212,4 +212,5 @@ QTreeWidget#cycleTree {
     background: {{bg}}; alternate-background-color: {{panel}}; color: {{text}}; border: 1px solid {{border}};
     font-size: 13px; selection-background-color: {{panel2}}; selection-color: {{text}};
 }
-QTreeWidget#cycleTree::item { min-height: 21px; }
+QTreeWidget#cycleTree::item { min-height: 21px; padding: 0 10px 0 4px; }
+QTreeWidget#cycleTree QHeaderView::section { padding-right: 10px; }
