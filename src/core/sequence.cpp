@@ -225,7 +225,10 @@ Sequence defaultSequence(int page) {
         cond.step.interval = 5;
         cond.stableIfPct = 5;
         cond.maxRounds = 5;
-        s.steps << rest(4 * 3600) << cond << spectrum(QStringLiteral("Spectrum before")) << hold << after;
+        // The conditioning step is constant current, which the 1010E driver refuses until a recording shows the
+        // vendor software's galvanostatic commands; it stays out of the default so the sequence runs as it stands.
+        Q_UNUSED(cond);
+        s.steps << rest(4 * 3600) << spectrum(QStringLiteral("Spectrum before")) << hold << after;
         break;
     }
     case PageWindow: {   // stability window
