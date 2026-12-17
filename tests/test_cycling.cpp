@@ -22,6 +22,52 @@ class TestCycling : public QObject {
         s.run(sch, &d, stop);
         return d;
     }
+    // a hand-made test: per cycle the charge and discharge passed (Ah) at a current (A); five records per half
+    struct Cyc { double qc, qd, i; };
+    static CyclerData cells(const QVector<Cyc> &cs, double massG = 0, const QString &remarks = {}) {
+        CyclerData d;
+        d.activeMassG = massG;
+        d.remarks = remarks;
+        double t = 0;
+        int stepCount = 0;
+        auto rec = [&](int cyc, int step, CycStep k, double st, double v, double i, double qc, double qd) {
+            d.cycle << cyc, d.step << step, d.stepCount << stepCount, d.kind << k, d.t << t, d.stepT << st, d.v << v, d.i << i;
+            d.qCharge << qc, d.qDischarge << qd, d.eCharge << qc * 3.7, d.eDischarge << qd * 3.5;
+        };
+        for (int c = 0; c < cs.size(); ++c) {
+            const Cyc &x = cs[c];
+            ++stepCount;
+            rec(c + 1, 1, CycStep::Rest, 0, 3.0, 0, 0, 0);
+            t += 60;
+            rec(c + 1, 1, CycStep::Rest, 60, 3.0, 0, 0, 0);
+            ++stepCount;
+            const double tc = x.qc / x.i * 3600;
+            for (int k = 0; k <= 4; ++k) {
+                if (k) t += tc / 4;
+                rec(c + 1, 2, CycStep::CcCharge, tc * k / 4, 3.4 + 0.2 * k, x.i, x.qc * k / 4, 0);
+            }
+            ++stepCount;
+            t += 60;
+            rec(c + 1, 3, CycStep::Rest, 60, 4.1, 0, 0, 0);
+            ++stepCount;
+            const double td = x.qd / x.i * 3600;
+            for (int k = 0; k <= 4; ++k) {
+                if (k) t += td / 4;
+                rec(c + 1, 4, CycStep::CcDischarge, td * k / 4, 3.9 - 0.2 * k, -x.i, 0, x.qd * k / 4);
+            }
+        }
+        return d;
+    }
+    static bool has(const Result &r, const char *t, Finding::Level lv) {
+        for (const Finding &f : r.findings)
+            if (f.level == lv && f.text.contains(QString::fromUtf8(t))) return true;
+        return false;
+    }
+    static bool hasValue(const Result &r, const char *t) {
+        for (const Quantity &q : r.values)
+            if (q.name.contains(QString::fromUtf8(t))) return true;
+        return false;
+    }
 private slots:
     void analysis() {
         CyclingInput in;
@@ -121,6 +167,144 @@ private slots:
         QVERIFY(has(r, "noisy at rest", Finding::Warning));
         QVERIFY(det.rows[13].flagged && det.rows[4].flagged && det.rows[7].flagged && det.rows[9].flagged);
         QVERIFY(!det.rows[2].flagged);
+    }
+    void referenceAfterFormation() {
+        QVector<Cyc> cs{{1.0e-3, 0.55e-3, 1e-4}};   // formation: 55 % coulombic efficiency
+        for (int c = 0; c < 30; ++c) cs << Cyc{0.62e-3 * (1 - 0.003 * c), 0.60e-3 * (1 - 0.003 * c), 1e-4};
+        CyclingInput in;
+        in.data = cells(cs);
+        CyclingDetail det;
+        Result r = cycling(in, &det);
+        QCOMPARE(det.referenceCycle, 2);
+        QVERIFY(has(r, "first complete cycle after formation", Finding::Note));
+        QVERIFY(std::abs(det.rows[1].retention - 1) < 1e-9);
+        in.referenceCycle = 1;   // chosen by the user: kept
+        cycling(in, &det);
+        QCOMPARE(det.referenceCycle, 1);
+        // a cell that starts charged (first cycle above 105 %): the next cycle is the reference
+        cs[0] = Cyc{0.1e-3, 0.6e-3, 1e-4};
+        in.data = cells(cs);
+        in.referenceCycle = 0;
+        r = cycling(in, &det);
+        QCOMPARE(det.referenceCycle, 2);
+    }
+    void shortCycleSameCurrentOnly() {
+        QVector<Cyc> cs;
+        for (int c = 0; c < 8; ++c) cs << Cyc{1.0e-3, 0.99e-3, 1e-4};
+        for (int c = 0; c < 8; ++c) cs << Cyc{0.3e-3, 0.297e-3, 1e-3};   // ten times the current: a third of the capacity
+        for (int c = 0; c < 8; ++c) cs << Cyc{1.0e-3, 0.99e-3, 1e-4};
+        CyclingInput in;
+        in.data = cells(cs);
+        CyclingDetail det;
+        Result r = cycling(in, &det);
+        QCOMPARE(det.rateBreaks, (QVector<int>{9, 17}));
+        QVERIFY(!has(r, "less than half", Finding::Warning));
+        QVERIFY(!has(r, "capacity changes by", Finding::Note));
+        cs[11] = Cyc{0.3e-3, 0.1e-3, 1e-3};   // a real short cycle inside the fast block
+        in.data = cells(cs);
+        r = cycling(in, &det);
+        QVERIFY(has(r, "Cycle 12 delivered less than half", Finding::Warning));
+    }
+    void jumpsIgnoreSettling() {
+        QVector<Cyc> cs;
+        for (int c = 0; c < 8; ++c) cs << Cyc{1.0e-3, 0.99e-3, 1e-4};
+        cs << Cyc{0.5e-3, 0.40e-3, 5e-4} << Cyc{0.5e-3, 0.45e-3, 5e-4} << Cyc{0.5e-3, 0.495e-3, 5e-4};   // settling after the change
+        for (int c = 0; c < 6; ++c) cs << Cyc{0.5e-3, 0.495e-3, 5e-4};
+        CyclingInput in;
+        in.data = cells(cs);
+        CyclingDetail det;
+        Result r = cycling(in, &det);
+        QVERIFY(!has(r, "capacity changes by", Finding::Note));
+        cs[14] = Cyc{0.5e-3, 0.44e-3, 5e-4};   // a jump in the middle of the stretch
+        in.data = cells(cs);
+        r = cycling(in, &det);
+        QVERIFY(has(r, "from cycle 14 to 15", Finding::Note));
+    }
+    void erraticRetentionBlocksCyclesTo80() {
+        QVector<Cyc> cs;
+        for (int c = 0; c < 20; ++c) cs << Cyc{1.0e-3, 0.97e-3 * (1 - 0.03 * c), 1e-4};   // below 80 % from cycle 8
+        CyclingInput in;
+        in.data = cells(cs);
+        CyclingDetail det;
+        Result r = cycling(in, &det);
+        QCOMPARE(det.cyclesTo80, 8);
+        QVERIFY(hasValue(r, "Cycles to 80"));
+        cs[17] = Cyc{1.0e-3, 1.3e-3, 1e-4};   // a failing cell: one cycle far above the reference
+        in.data = cells(cs);
+        r = cycling(in, &det);
+        QVERIFY(has(r, "Retention reaches 134 %", Finding::Warning));
+        QVERIFY(!hasValue(r, "Cycles to 80"));
+        QCOMPARE(det.cyclesTo80, 0);
+        // a single dip below 80 % that recovers is not the crossing
+        cs.clear();
+        for (int c = 0; c < 20; ++c) cs << Cyc{1.0e-3, 0.97e-3 * (1 - 0.003 * c), 1e-4};
+        cs[6] = Cyc{1.0e-3, 0.7e-3, 1e-4};
+        in.data = cells(cs);
+        cycling(in, &det);
+        QCOMPARE(det.cyclesTo80, 0);
+    }
+    void measuredAndFittedCyclesTo80() {
+        // a rate test: fast early fade at the reference current, a long block at five times the current, then the
+        // reference current again: measured and fitted cycles to 80 % agree, and no note explains a difference
+        QVector<Cyc> cs;
+        for (int c = 0; c < 8; ++c) cs << Cyc{1.0e-3, 0.97e-3 * (1 - 0.035 * c), 1e-4};
+        for (int c = 0; c < 48; ++c) cs << Cyc{0.5e-3, 0.49e-3, 5e-4};
+        for (int c = 0; c < 60; ++c) cs << Cyc{0.5e-3, 0.97e-3 * (0.40 - 0.0042 * c), 1e-4};
+        CyclingInput in;
+        in.data = cells(cs);
+        CyclingDetail det;
+        Result r = cycling(in, &det);
+        QCOMPARE(det.cyclesTo80, 7);
+        QVERIFY(!det.models.isEmpty());
+        QVERIFY(std::abs(det.models.first().cyclesTo80 - 7) < 3);
+        QVERIFY(!has(r, "Measured, retention stays below", Finding::Note));
+        // a dip below 80 % before the rate block that recovers afterwards: the crossing is the later, lasting one
+        for (int c = 0; c < 60; ++c) cs[56 + c] = Cyc{0.9e-3, 0.97e-3 * (0.85 - 0.003 * c), 1e-4};
+        in.data = cells(cs);
+        cycling(in, &det);
+        QCOMPARE(det.cyclesTo80, 74);
+        QCOMPARE(det.cyclesTo80After, 0);
+        // above 80 % before the rate block, below after it: the crossing lies in between and is reported as such
+        for (int c = 0; c < 8; ++c) cs[c] = Cyc{1.0e-3, 0.97e-3 * (1 - 0.01 * c), 1e-4};
+        for (int c = 0; c < 60; ++c) cs[56 + c] = Cyc{0.8e-3, 0.97e-3 * (0.70 - 0.002 * c), 1e-4};
+        in.data = cells(cs);
+        r = cycling(in, &det);
+        QCOMPARE(det.cyclesTo80, 57);
+        QCOMPARE(det.cyclesTo80After, 8);
+        QVERIFY(has(r, "the crossing lies somewhere between", Finding::Note));
+        QVERIFY(hasValue(r, "between cycle 8 and 57"));
+    }
+    void efficiencyThresholds() {
+        auto run = [&](double ce) {
+            QVector<Cyc> cs;
+            for (int c = 0; c < 10; ++c) cs << Cyc{1.0e-3, ce * 1.0e-3, 1e-4};
+            CyclingInput in;
+            in.data = cells(cs);
+            return cycling(in);
+        };
+        Result r = run(0.97);
+        QVERIFY(!has(r, "poor", Finding::Warning));
+        QVERIFY(has(r, "median 97.0 % (3.0 % of the charge lost per cycle)", Finding::Note));
+        r = run(0.90);
+        QVERIFY(has(r, "Coulombic efficiency is poor: median 90.0 %", Finding::Warning));
+        r = run(0.999);
+        QVERIFY(!has(r, "poor", Finding::Warning) && !has(r, "lost per cycle", Finding::Note));
+    }
+    void massFromFileAndRemarks() {
+        QVector<Cyc> cs;
+        for (int c = 0; c < 6; ++c) cs << Cyc{1.0e-4, 0.99e-4, 1e-5};
+        CyclingInput in;
+        in.data = cells(cs, 0.001, QStringLiteral("NaCoO2 CA 0.5 2mg"));
+        CyclingDetail det;
+        Result r = cycling(in, &det);
+        QCOMPARE(det.massG, 0.001);
+        QVERIFY(has(r, "say 2 mg, but the active mass used is 1 mg", Finding::Note));
+        QVERIFY(std::abs(r.values.first().value - 99) < 1e-6);   // mAh/g with the file's mass
+        in.massG = 0.002;   // overridden here: matches the remarks
+        r = cycling(in, &det);
+        QCOMPARE(det.massG, 0.002);
+        QVERIFY(has(r, "Active mass 2 mg entered here; the file says 1 mg", Finding::Note));
+        QVERIFY(!has(r, "say 2 mg", Finding::Note));
     }
     void dqdvPeak() {
         const CyclerData d = sim(3, false, false);
