@@ -1,7 +1,9 @@
 // g1010probe: is the Interface 1010E there, and what does it say? Sends nothing to the instrument.
 //   g1010probe            list the instrument(s) on USB, open the first, show its pipes, listen 5 s
 //   g1010probe --listen S listen S seconds
+//   g1010probe --connect  run the connect sequence (the vendor software's, message for message) and show the identity
 #include "core/g1010.h"
+#include "core/g1010dev.h"
 #include "core/usblink.h"
 
 #include <QCoreApplication>
@@ -19,6 +21,18 @@ int main(int argc, char **argv) {
     std::printf("Interface 1010E (USB 0bd8:0030): %s\n",
                 found.isEmpty() ? "none plugged in" : qPrintable(found.join(QStringLiteral("; "))));
     if (found.isEmpty()) return 1;
+    if (a.contains(QStringLiteral("--connect"))) {
+        G1010Instrument inst;
+        QString error;
+        if (!inst.connectUsb(&error)) {
+            std::printf("%s\n", qPrintable(error));
+            return 2;
+        }
+        const G1010Identity &id = inst.identity();
+        std::printf("%s: model %02x, serial %s, firmware %s\n", qPrintable(id.name), id.model, qPrintable(id.serial),
+                    qPrintable(id.versions));
+        return 0;
+    }
     UsbLink link;
     QString error;
     if (!link.open(0x0bd8, 0x0030, &error)) {
