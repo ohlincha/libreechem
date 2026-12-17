@@ -1,40 +1,33 @@
 #include "cycler/cyclerwindow.h"
 
-#include "app/format.h"
-#include "app/plot.h"
-#include "app/theme.h"
+#include "cycler/channeloverview.h"
+#include "cycler/runview.h"
 #include "core/cycfile.h"
 #include "core/cyclesim.h"
-#include "core/neware.h"
 #include "cycler/livedialog.h"
 
 #include <QApplication>
-#include <QClipboard>
 #include <QCloseEvent>
 #include <QDir>
+#include <QDesktopServices>
+#include <QTabWidget>
+#include <QTabBar>
 #include <QDoubleSpinBox>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFormLayout>
 #include <QHBoxLayout>
-#include <QHeaderView>
 #include <QInputDialog>
 #include <QLabel>
 #include <QLineEdit>
-#include <QListWidget>
 #include <QMenuBar>
 #include <QMessageBox>
 #include <QPushButton>
 #include <QRadioButton>
-#include <QRegularExpression>
-#include <QScrollArea>
 #include <QSettings>
 #include <QSpinBox>
-#include <QSplitter>
-#include <QStackedWidget>
 #include <QStandardPaths>
 #include <QStatusBar>
-#include <QTableWidget>
 #include <QTextBrowser>
 #include <QTimer>
 #include <QVBoxLayout>
@@ -43,9 +36,6 @@
 using namespace echem;
 
 namespace {
-enum View { VCapacity, VEfficiency, VFade, VResistance, VProfiles, VDqdv, VPeaks, VTime, VCycles };
-const char *kViewNames[] = {"Capacity", "Efficiency", "Fade fit", "Resistance", "Voltage profiles", "dQ/dV", "dQ/dV peaks", "Voltage and current", "Cycles table"};
-
 QLabel *section(const QString &t, QWidget *p) {
     auto *l = new QLabel(t.toUpper(), p);
     l->setProperty("role", "section");
@@ -61,31 +51,15 @@ QDoubleSpinBox *dspin(QWidget *p, double lo, double hi, double v, int dec, const
     s->setKeyboardTracking(false);
     return s;
 }
-QString esc(const QString &s) { return s.toHtmlEscaped(); }
-// "1, 2, 10" or "1-5" or "every 10": the cycles asked for, among those present
-QVector<int> parseCycles(const QString &text, const QVector<int> &present) {
-    QVector<int> out;
-    const QString t = text.trimmed().toLower();
-    const QRegularExpressionMatch every = QRegularExpression(QStringLiteral("^every\\s+(\\d+)$")).match(t);
-    if (every.hasMatch()) {
-        const int n = std::max(1, every.captured(1).toInt());
-        for (int c : present)
-            if (c == present.first() || (c % n) == 0) out << c;
-        return out;
-    }
-    for (const QString &part : t.split(QRegularExpression(QStringLiteral("[,;\\s]+")), Qt::SkipEmptyParts)) {
-        const QStringList ab = part.split(QLatin1Char('-'));
-        const int a = ab[0].toInt(), b = ab.size() > 1 ? ab[1].toInt() : a;
-        for (int c : present)
-            if (c >= a && c <= b && !out.contains(c)) out << c;
-    }
-    return out;
+void showFormRow(QFormLayout *layout, QWidget *field, bool visible) {
+    field->setVisible(visible);
+    if (auto *label = layout->labelForField(field)) label->setVisible(visible);
 }
 }  // namespace
 
 CyclerWindow::CyclerWindow() {
     setWindowTitle(QStringLiteral("LibreCycler"));
-    resize(1536, 820);
+    resize(1536, 864);
     auto *root = new QWidget(this);
     root->setObjectName(QStringLiteral("root"));
     auto *rl = new QVBoxLayout(root);
@@ -111,17 +85,25 @@ CyclerWindow::CyclerWindow() {
     hl->addStretch(1);
     rl->addWidget(bar);
 
-    auto *split = new QSplitter(root);
-    split->addWidget(buildLeft());
-    split->addWidget(buildCentre());
-    split->addWidget(buildRight());
-    split->setStretchFactor(1, 1);
-    split->setChildrenCollapsible(false);
-    auto *body = new QWidget(root);
-    auto *bl = new QVBoxLayout(body);
-    bl->setContentsMargins(8, 8, 8, 0);
-    bl->addWidget(split);
-    rl->addWidget(body, 1);
+    tabs_ = new QTabWidget(root);
+    tabs_->setObjectName(QStringLiteral("runTabs"));
+    tabs_->setDocumentMode(true);
+    tabs_->tabBar()->setObjectName(QStringLiteral("runSelector"));
+    tabs_->tabBar()->setDrawBase(false);
+    tabs_->setTabsClosable(true);
+    tabs_->setElideMode(Qt::ElideMiddle);
+    auto *home = new QWidget(tabs_);
+    auto *body = new QHBoxLayout(home);
+    body->setContentsMargins(8, 0, 8, 0);
+    overview_ = new ChannelOverview(home);
+    body->addWidget(overview_, 1);
+    body->addWidget(buildRight());
+    tabs_->addTab(home, QStringLiteral("Overview"));
+    tabs_->tabBar()->setTabButton(0, QTabBar::RightSide, nullptr);
+    tabs_->tabBar()->setTabButton(0, QTabBar::LeftSide, nullptr);
+    rl->addWidget(tabs_, 1);
+    connect(overview_, &ChannelOverview::runRequested, this, &CyclerWindow::openLiveRun);
+    connect(tabs_, &QTabWidget::tabCloseRequested, this, &CyclerWindow::closeRun);
     setCentralWidget(root);
 
     statusLeft_ = new QLabel(this);
@@ -129,6 +111,8 @@ CyclerWindow::CyclerWindow() {
     statusBar()->addWidget(statusLeft_, 1);
     statusBar()->addPermanentWidget(statusRight_);
     statusBar()->setSizeGripEnabled(false);
+    statusRight_->setMaximumWidth(360);
+    statusRight_->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
     statusLeft_->setText(QStringLiteral("Idle"));
 
     buildMenus();
@@ -138,8 +122,6 @@ CyclerWindow::CyclerWindow() {
     liveTimer_ = new QTimer(this);
     liveTimer_->setInterval(1000);
     connect(liveTimer_, &QTimer::timeout, this, &CyclerWindow::pollLive);
-    views_->setCurrentRow(QSettings().value(QStringLiteral("view"), 0).toInt());
-    analyse();
     updateButtons();
 }
 
@@ -151,14 +133,16 @@ CyclerWindow::~CyclerWindow() {
 
 void CyclerWindow::buildMenus() {
     QMenu *file = menuBar()->addMenu(QStringLiteral("&File"));
-    file->addAction(QStringLiteral("Open…"), QKeySequence::Open, this, [this] {
+    const auto chooseFiles = [this](bool join) {
         const QStringList f = QFileDialog::getOpenFileNames(
             this, QStringLiteral("Open cycling data"), QSettings().value(QStringLiteral("lastDir")).toString(),
             QStringLiteral("Cycling data (*.ndax *.nda *.csv);;All files (*)"));
         if (f.isEmpty()) return;
         QSettings().setValue(QStringLiteral("lastDir"), QFileInfo(f.first()).absolutePath());
-        openFiles(f);
-    });
+        openFiles(f, join);
+    };
+    file->addAction(QStringLiteral("Open…"), QKeySequence::Open, this, [chooseFiles] { chooseFiles(false); });
+    file->addAction(QStringLiteral("Open and join…"), this, [chooseFiles] { chooseFiles(true); });
     replayAct_ = file->addAction(QStringLiteral("Replay a capture…"), this, [this] {
         const QString f = QFileDialog::getOpenFileName(this, QStringLiteral("Replay a capture"),
                                                        QSettings().value(QStringLiteral("captureDir")).toString(),
@@ -173,7 +157,9 @@ void CyclerWindow::buildMenus() {
         if (!ok) return;
         startReplay(f, values[speeds.indexOf(pick)]);
     });
-    file->addAction(QStringLiteral("Export to Excel…"), this, &CyclerWindow::exportExcel);
+    trafficAct_ = file->addAction(QStringLiteral("Open capture folder…"), this, [this] {
+        QDesktopServices::openUrl(QUrl::fromLocalFile(session_->options().recordDir));
+    });
     file->addSeparator();
     file->addAction(QStringLiteral("Quit"), QKeySequence::Quit, this, &QWidget::close);
     QMenu *help = menuBar()->addMenu(QStringLiteral("&Help"));
@@ -194,157 +180,11 @@ void CyclerWindow::buildMenus() {
     });
 }
 
-QWidget *CyclerWindow::buildLeft() {
-    auto *w = new QWidget(this);
-    w->setObjectName(QStringLiteral("sidePanel"));
-    w->setMinimumWidth(280);
-    w->setMaximumWidth(360);
-    auto *l = new QVBoxLayout(w);
-    l->setContentsMargins(12, 12, 12, 12);
-    l->addWidget(section(QStringLiteral("View"), w));
-    views_ = new QListWidget(w);
-    views_->setObjectName(QStringLiteral("methodList"));
-    for (const char *n : kViewNames) views_->addItem(QString::fromUtf8(n));
-    views_->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    views_->setFixedHeight((views_->sizeHintForRow(0) + 8) * views_->count() + 2 * views_->frameWidth() + 8);
-    l->addWidget(views_);
-
-    // the selected view's own settings
-    viewSettings_ = new QStackedWidget(w);
-    auto page = [&](QWidget *content) {
-        viewSettings_->addWidget(content ? content : new QWidget(viewSettings_));
-    };
-    page(nullptr);   // capacity
-    page(nullptr);   // efficiency
-    page(nullptr);   // fade fit
-    page(nullptr);   // resistance
-    {
-        auto *p = new QWidget(viewSettings_);
-        auto *f = new QFormLayout(p);
-        f->setContentsMargins(0, 8, 0, 0);
-        profileCycles_ = new QLineEdit(QStringLiteral("every 10"), p);
-        profileCycles_->setToolTip(QStringLiteral("e.g. 1, 2, 50  or  1-5  or  every 10"));
-        f->addRow(QStringLiteral("Cycles"), profileCycles_);
-        connect(profileCycles_, &QLineEdit::editingFinished, this, &CyclerWindow::redraw);
-        page(p);
-    }
-    {
-        auto *p = new QWidget(viewSettings_);
-        auto *f = new QFormLayout(p);
-        f->setContentsMargins(0, 8, 0, 0);
-        dqCycle_ = new QSpinBox(p);
-        dqCycle_->setRange(1, 100000);
-        dqCycle_->setValue(2);
-        dqCycle_->setKeyboardTracking(false);
-        dqBin_ = dspin(p, 1, 50, 5, 0, QStringLiteral(" mV"));
-        f->addRow(QStringLiteral("Cycle"), dqCycle_);
-        f->addRow(QStringLiteral("Voltage step"), dqBin_);
-        connect(dqCycle_, &QSpinBox::valueChanged, this, &CyclerWindow::redraw);
-        connect(dqBin_, &QDoubleSpinBox::valueChanged, this, &CyclerWindow::redraw);
-        page(p);
-    }
-    page(nullptr);   // peaks
-    page(nullptr);   // time
-    page(nullptr);   // table
-    l->addWidget(viewSettings_);
-
-    l->addSpacing(12);
-    l->addWidget(section(QStringLiteral("Analysis"), w));
-    auto *f = new QFormLayout;
-    f->setContentsMargins(0, 4, 0, 0);
-    mass_ = dspin(w, 0, 100000, 0, 2, QStringLiteral(" mg"), 0.1);
-    mass_->setSpecialValueText(QStringLiteral("not given"));
-    mass_->setToolTip(QStringLiteral("Mass of active material: capacities in mAh/g"));
-    refCycle_ = new QSpinBox(w);
-    refCycle_->setRange(0, 100000);
-    refCycle_->setSpecialValueText(QStringLiteral("after formation"));
-    refCycle_->setKeyboardTracking(false);
-    f->addRow(QStringLiteral("Active mass"), mass_);
-    f->addRow(QStringLiteral("Retention vs cycle"), refCycle_);
-    l->addLayout(f);
-    l->addStretch(1);
-    connect(mass_, &QDoubleSpinBox::valueChanged, this, &CyclerWindow::analyse);
-    connect(refCycle_, &QSpinBox::valueChanged, this, &CyclerWindow::analyse);
-    connect(views_, &QListWidget::currentRowChanged, this, [this](int r) {
-        if (r < 0) return;
-        viewSettings_->setCurrentIndex(r);
-        centreStack_->setCurrentIndex(r == VCycles ? 1 : 0);
-        QSettings().setValue(QStringLiteral("view"), r);
-        redraw();
-    });
-    return w;
-}
-
-QWidget *CyclerWindow::buildCentre() {
-    auto *w = new QWidget(this);
-    auto *l = new QVBoxLayout(w);
-    l->setContentsMargins(8, 0, 8, 0);
-    channels_ = new QTableWidget(0, 8, w);
-    channels_->setHorizontalHeaderLabels({QStringLiteral("Channel"), QStringLiteral("Test"), QStringLiteral("State"),
-                                          QStringLiteral("Step"), QStringLiteral("Cycle"), QStringLiteral("Voltage (V)"),
-                                          QStringLiteral("Current (mA)"), QStringLiteral("Last record")});
-    channels_->verticalHeader()->hide();
-    channels_->verticalHeader()->setDefaultSectionSize(24);
-    channels_->setEditTriggers(QAbstractItemView::NoEditTriggers);
-    channels_->setSelectionBehavior(QAbstractItemView::SelectRows);
-    channels_->setSelectionMode(QAbstractItemView::SingleSelection);
-    channels_->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
-    channels_->horizontalHeader()->setSectionResizeMode(3, QHeaderView::ResizeToContents);
-    channels_->hide();
-    l->addWidget(channels_);
-    connect(channels_, &QTableWidget::itemSelectionChanged, this, [this] {
-        const int r = channels_->currentRow();
-        if (r < 0 || r >= rowKeys_.size()) return;
-        if (haveLiveKey_ && liveKey_ == rowKeys_[r]) return;
-        haveLiveKey_ = true;
-        liveKey_ = rowKeys_[r];
-        liveTest_ = 0;
-        showLiveTest(true);
-    });
-    centreStack_ = new QStackedWidget(w);
-    plot_ = new Plot(centreStack_);
-    plot_->setPlaceholder(QStringLiteral("Open a cycling file (File ▸ Open) or press Measure for a simulated cell."));
-    cycles_ = new QTableWidget(centreStack_);
-    cycles_->verticalHeader()->hide();
-    cycles_->setEditTriggers(QAbstractItemView::NoEditTriggers);
-    cycles_->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
-    centreStack_->addWidget(plot_);
-    centreStack_->addWidget(cycles_);
-    l->addWidget(centreStack_, 3);
-
-    auto *vr = new QHBoxLayout;
-    verdict_ = new QLabel(w);
-    verdict_->setTextFormat(Qt::RichText);
-    verdict_->setWordWrap(true);
-    copy_ = new QPushButton(QStringLiteral("Copy result"), w);
-    export_ = new QPushButton(QStringLiteral("Export to Excel…"), w);
-    vr->addWidget(verdict_, 1);
-    vr->addWidget(copy_);
-    vr->addWidget(export_);
-    l->addLayout(vr);
-    auto *row = new QHBoxLayout;
-    values_ = new QTableWidget(0, 2, w);
-    values_->setHorizontalHeaderLabels({QStringLiteral("Quantity"), QStringLiteral("Value")});
-    values_->verticalHeader()->hide();
-    values_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
-    values_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
-    values_->setEditTriggers(QAbstractItemView::NoEditTriggers);
-    values_->setSelectionMode(QAbstractItemView::NoSelection);
-    findings_ = new QTextBrowser(w);
-    row->addWidget(values_, 1);
-    row->addWidget(findings_, 1);
-    l->addLayout(row, 2);
-    connect(copy_, &QPushButton::clicked, this, &CyclerWindow::copyResult);
-    connect(export_, &QPushButton::clicked, this, &CyclerWindow::exportExcel);
-    return w;
-}
-
 QWidget *CyclerWindow::buildRight() {
     auto *w = new QWidget(this);
     w->setObjectName(QStringLiteral("sidePanel"));
     w->setProperty("side", "right");
-    w->setMinimumWidth(300);
-    w->setMaximumWidth(360);
+    w->setFixedWidth(272);
     auto *l = new QVBoxLayout(w);
     l->setContentsMargins(12, 12, 12, 12);
     l->addWidget(section(QStringLiteral("Cell"), w));
@@ -372,7 +212,7 @@ QWidget *CyclerWindow::buildRight() {
     l->addWidget(section(QStringLiteral("Source"), w));
     srcSim_ = new QRadioButton(QStringLiteral("Simulated cell"), w);
     srcLive_ = new QRadioButton(QStringLiteral("Cycler on the network"), w);
-    (QSettings().value(QStringLiteral("source")).toString() == QLatin1String("live") ? srcLive_ : srcSim_)->setChecked(true);
+    (QSettings().value(QStringLiteral("source"), QStringLiteral("live")).toString() == QLatin1String("live") ? srcLive_ : srcSim_)->setChecked(true);
     l->addWidget(srcSim_);
     l->addWidget(srcLive_);
     connect(srcSim_, &QRadioButton::toggled, this, &CyclerWindow::sourceChanged);
@@ -407,9 +247,9 @@ QWidget *CyclerWindow::buildRight() {
     auto *lb = new QVBoxLayout(liveBox_);
     lb->setContentsMargins(0, 0, 0, 0);
     lb->addWidget(section(QStringLiteral("Live session"), liveBox_));
-    auto *lf = new QFormLayout;
-    lf->setContentsMargins(0, 4, 0, 0);
-    liveMode_ = new QLabel(QStringLiteral("Listen: nothing is sent"), liveBox_);
+    liveDetails_ = new QFormLayout;
+    liveDetails_->setContentsMargins(0, 4, 0, 0);
+    auto *mode = new QLabel(QStringLiteral("Listen · Receive only"), liveBox_);
     liveSource_ = new QLabel(QStringLiteral("—"), liveBox_);
     liveRec_ = new QLabel(QStringLiteral("—"), liveBox_);
     liveUnknown_ = new QLabel(QStringLiteral("—"), liveBox_);
@@ -417,19 +257,13 @@ QWidget *CyclerWindow::buildRight() {
         x->setWordWrap(true);
         x->setTextInteractionFlags(Qt::TextSelectableByMouse);
     }
-    lf->addRow(QStringLiteral("Mode"), liveMode_);
-    lf->addRow(QStringLiteral("Source"), liveSource_);
-    lf->addRow(QStringLiteral("Recording"), liveRec_);
-    lf->addRow(QStringLiteral("Unknown messages"), liveUnknown_);
-    lb->addLayout(lf);
+    liveDetails_->addRow(mode);
+    liveDetails_->addRow(QStringLiteral("Source"), liveSource_);
+    liveDetails_->addRow(QStringLiteral("Recording"), liveRec_);
+    liveDetails_->addRow(QStringLiteral("Unknown types"), liveUnknown_);
+    lb->addLayout(liveDetails_);
     l->addWidget(liveBox_);
 
-    l->addSpacing(12);
-    l->addWidget(section(QStringLiteral("Files"), w));
-    fileList_ = new QListWidget(w);
-    fileList_->setTextElideMode(Qt::ElideMiddle);
-    fileList_->setMaximumHeight(140);
-    l->addWidget(fileList_);
     l->addStretch(1);
     connect(measure_, &QPushButton::clicked, this, [this] {
         if (srcLive_->isChecked()) startLive();
@@ -437,294 +271,61 @@ QWidget *CyclerWindow::buildRight() {
     });
     sourceChanged();
     connect(stop_btn_, &QPushButton::clicked, this, &CyclerWindow::stopRun);
-    connect(clear_, &QPushButton::clicked, this, &CyclerWindow::clearAll);
-    connect(cell_, &QLineEdit::editingFinished, this, [this] { data_.barcode = cell_->text().trimmed(); });
+    connect(clear_, &QPushButton::clicked, this, &CyclerWindow::clearOverview);
+    connect(cell_, &QLineEdit::textChanged, this, &CyclerWindow::updateButtons);
     return w;
 }
 
-void CyclerWindow::openFiles(const QStringList &paths) {
-    if (running_) return;
-    if (session_) {
-        // a file of a test heard: its records fill the gaps
-        QStringList other, errors;
-        for (const QString &p : paths) {
-            CyclerData d;
-            QString err;
-            if (!readCyclerFile(p, &d, &err)) {
-                errors << err;
-                continue;
-            }
-            BtsTestKey k;
-            if (session_->merge(d, &k)) {
-                selectChannel(btsChannelName(k.ch));
-                showLiveTest(true);
-            } else {
-                other << QFileInfo(p).fileName();
-            }
+RunView *CyclerWindow::addRun(const QString &title) {
+    auto *view = new RunView(title, tabs_);
+    const int i = tabs_->addTab(view, title);
+    tabs_->setTabToolTip(i, title);
+    tabs_->setCurrentIndex(i);
+    if (requestedView_ >= 0) view->showView(requestedView_);
+    connect(view, &RunView::message, statusBar(), [this](const QString &text) { statusBar()->showMessage(text, 5000); });
+    return view;
+}
+
+void CyclerWindow::closeRun(int index) {
+    if (index <= 0) return;
+    auto *view = static_cast<RunView *>(tabs_->widget(index));
+    if (view == simulation_) simulation_ = nullptr;
+    for (auto it = liveTabs_.begin(); it != liveTabs_.end(); ++it)
+        if (it->second.view == view) {
+            liveTabs_.erase(it);
+            break;
         }
-        if (!other.isEmpty())
-            errors << QStringLiteral("%1: not a test of this live session. Clear the session to open it on its own.")
-                          .arg(other.join(QStringLiteral(", ")));
-        if (!errors.isEmpty()) QMessageBox::information(this, QStringLiteral("Open"), errors.join(QStringLiteral("\n")));
-        return;
-    }
+    tabs_->removeTab(index);
+    view->deleteLater();
+}
+
+void CyclerWindow::openFiles(const QStringList &paths, bool join) {
     QVector<CyclerData> parts;
     QStringList errors, used;
     for (const QString &p : paths) {
         CyclerData d;
-        QString err;
-        if (readCyclerFile(p, &d, &err)) {
+        QString error;
+        if (!readCyclerFile(p, &d, &error)) {
+            errors << error;
+            continue;
+        }
+        BtsTestKey key;
+        if (!join && session_ && session_->merge(d, &key)) {
+            openLiveRun(key);
+        } else if (join) {
             parts << d;
             used << p;
         } else {
-            errors << err;
+            addRun(QFileInfo(p).completeBaseName())->setData(d, {p});
         }
     }
-    if (!errors.isEmpty()) QMessageBox::warning(this, QStringLiteral("Open"), errors.join(QStringLiteral("\n")));
-    if (parts.isEmpty()) return;
-    simBanner_->hide();
-    setData(parts.size() == 1 ? parts.first() : joinRuns(parts), used);
-}
-
-void CyclerWindow::setData(const CyclerData &d, const QStringList &files) {
-    data_ = d;
-    files_ = files;
-    fileList_->clear();
-    for (const QString &f : files) {
-        auto *it = new QListWidgetItem(QFileInfo(f).fileName(), fileList_);
-        it->setToolTip(f);
-    }
-    cell_->setText(d.barcode.isEmpty() && !files.isEmpty() ? QFileInfo(files.first()).completeBaseName() : d.barcode);
-    {
-        const QSignalBlocker b(mass_);
-        mass_->setValue(d.activeMassG * 1e3);
-        mass_->setToolTip(d.activeMassG > 0 ? QStringLiteral("Mass of active material: %1 mg from the file; change it to override")
-                                                  .arg(d.activeMassG * 1e3, 0, 'g', 4)
-                                            : QStringLiteral("Mass of active material: capacities in mAh/g"));
-    }
-    statusRight_->setText(files.isEmpty() ? QString() : files.first());
-    analyse();
-}
-
-void CyclerWindow::analyse() {
-    CyclingInput in;
-    in.data = data_;
-    in.massG = mass_->value() / 1e3;
-    in.referenceCycle = refCycle_->value();
-    in.running = measuring();
-    det_ = {};
-    if (data_.isEmpty()) {
-        result_ = {};
-        verdict_->setText(QString());
-        values_->setRowCount(0);
-        findings_->clear();
-        redraw();
-        updateButtons();
-        return;
-    }
-    result_ = cycling(in, &det_);
-    // dQ/dV peaks followed over the cycles (at most 60 cycles, evenly spread); after the run, as it takes a moment
-    tracks_.clear();
-    if (!in.running) {
-        QVector<int> cyc;
-        for (const CycleRow &r : det_.rows)
-            if (r.qCharge > 0 && r.qDischarge > 0) cyc << r.cycle;
-        if (cyc.size() > 60) {
-            QVector<int> sub;
-            for (int k = 0; k < 60; ++k) sub << cyc[int(std::lround(k * (cyc.size() - 1) / 59.0))];
-            cyc = sub;
-        }
-        if (cyc.size() >= 2) {
-            tracks_ = trackPeaks(data_, cyc);
-            for (const Finding &f : readTracks(tracks_)) result_.findings << f;
-        }
-    }
-    liveFindings();
-    const bool stop = blocks(result_.findings);
-    bool warn = false;
-    for (const Finding &f : result_.findings) warn |= f.level == Finding::Warning;
-    const Theme &t = Theme::current();
-    const QString state = stop ? QStringLiteral("<span style='color:%1'>Not usable</span> — the reasons are listed").arg(t.bad.name())
-                          : warn ? QStringLiteral("<span style='color:%1'>Usable, with care</span> — report the warnings with the values").arg(t.warn.name())
-                                 : QStringLiteral("<span style='color:%1'>Usable</span>").arg(t.green.name());
-    verdict_->setText(QStringLiteral("<span style='font-size:17px; font-weight:600'>%1</span>").arg(state));
-    values_->setRowCount(stop ? 0 : int(result_.values.size()));
-    if (!stop)
-        for (int k = 0; k < result_.values.size(); ++k) {
-            values_->setItem(k, 0, new QTableWidgetItem(result_.values[k].name));
-            values_->setItem(k, 1, new QTableWidgetItem(formatQuantity(result_.values[k])));
-        }
-    QString html;
-    for (const Finding::Level lv : {Finding::Stop, Finding::Warning, Finding::Note})
-        for (const Finding &f : result_.findings) {
-            if (f.level != lv) continue;
-            const QColor c = lv == Finding::Stop ? t.bad : lv == Finding::Warning ? t.warn : t.muted;
-            html += QStringLiteral("<p><b style='color:%1'>%2</b> %3").arg(c.name(), levelName(lv), esc(f.text));
-            if (!f.advice.isEmpty()) html += QStringLiteral("<br><span style='color:%1'>What to do:</span> %2").arg(t.accent.name(), esc(f.advice));
-            html += QStringLiteral("</p>");
-        }
-    findings_->setHtml(html);
-    // the cycle choosers follow the data
-    if (!det_.rows.isEmpty()) {
-        const int last = det_.rows.last().cycle;
-        dqCycle_->setMaximum(std::max(1, last));
-        refCycle_->setMaximum(std::max(1, last));
-    }
-    redraw();
-    updateButtons();
-}
-
-void CyclerWindow::redraw() {
-    const int v = views_->currentRow();
-    const Theme &t = Theme::current();
-    const bool mass = det_.massG > 0;
-    const double qs = mass ? 1e3 / det_.massG : 1e3;
-    const QString qUnit = mass ? QStringLiteral("mAh/g") : QStringLiteral("mAh");
-    QVector<Plot::Series> s;
-    plot_->setLog(false, false);
-    if (data_.isEmpty()) {
-        plot_->clear();
-        cycles_->setRowCount(0);
-        return;
-    }
-    if (v == VCapacity) {
-        Plot::Series ch{{}, t.series(1), false, true, QStringLiteral("Charge")}, dis{{}, t.series(0), false, true, QStringLiteral("Discharge")};
-        for (const CycleRow &r : det_.rows) {
-            if (r.qDischarge > 0) dis.flagged << r.flagged;
-            if (r.qCharge > 0) ch.flagged << false;
-            // the cycle being measured, or a last cycle that stopped part-way: not a cycle's capacity
-            if (&r == &det_.rows.last() && (!r.complete || measuring())) break;
-            if (r.qCharge > 0) ch.pts << QPointF(r.cycle, r.qCharge * qs);
-            if (r.qDischarge > 0) dis.pts << QPointF(r.cycle, r.qDischarge * qs);
-        }
-        ch.flagged.resize(ch.pts.size());
-        dis.flagged.resize(dis.pts.size());
-        s << ch << dis;
-        plot_->setLabels(QStringLiteral("Cycle"), QStringLiteral("Capacity (%1)").arg(qUnit));
-    } else if (v == VFade) {
-        // retention at the reference current, the fitted models (the best drawn strongest) and where they head
-        Plot::Series pts{{}, t.series(0), false, true, QStringLiteral("Retention")};
-        for (int k = 0; k < det_.fitCycles.size(); ++k) {
-            pts.pts << QPointF(det_.fitCycles[k], det_.fitRetention[k] * 100);
-            pts.flagged << det_.outliers.contains(int(det_.fitCycles[k]));
-        }
-        s << pts;
-        if (!det_.fitCycles.isEmpty()) {
-            const double a = det_.fitCycles.first(), b = det_.fitCycles.last();
-            const double end = b + (b - a);   // drawn as far again as measured
-            for (int m = int(det_.models.size()) - 1; m >= 0; --m) {   // the best drawn last, on top
-                const FadeModel &fm = det_.models[m];
-                Plot::Series c{{}, m == 0 ? t.series(1) : t.faint, true, false,
-                               m == 0 ? QStringLiteral("%1 (best)").arg(fm.name) : (fm.dAic < 2 ? fm.name : QString())};
-                for (int j = 0; j <= 200; ++j) {
-                    const double n = a + (end - a) * j / 200;
-                    c.pts << QPointF(n, fm.eval(n) * 100);
-                }
-                s << c;
-            }
-            Plot::Series line80{{QPointF(a, 80), QPointF(end, 80)}, t.bad, true, false, QStringLiteral("80 %")};
-            s << line80;
-        }
-        plot_->setLabels(QStringLiteral("Cycle"), QStringLiteral("Retention (%)"));
-        if (det_.fitCycles.isEmpty()) plot_->setPlaceholder(QStringLiteral("A fade fit needs eight or more cycles at one current."));
-    } else if (v == VResistance) {
-        Plot::Series rc{{}, t.series(1), false, true, QStringLiteral("At the start of charge")}, rd{{}, t.series(0), false, true, QStringLiteral("At the start of discharge")};
-        for (const CycleRow &r : det_.rows) {
-            if (std::isfinite(r.rCharge)) rc.pts << QPointF(r.cycle, r.rCharge);
-            if (std::isfinite(r.rDischarge)) rd.pts << QPointF(r.cycle, r.rDischarge);
-        }
-        s << rc << rd;
-        plot_->setLabels(QStringLiteral("Cycle"), QStringLiteral("DC resistance (Ω)"));
-        if (rc.pts.isEmpty() && rd.pts.isEmpty()) plot_->setPlaceholder(QStringLiteral("No rest before a charge or discharge: no resistance step."));
-    } else if (v == VEfficiency) {
-        Plot::Series ce{{}, t.series(0), false, true, QStringLiteral("Coulombic")}, ee{{}, t.series(1), false, true, QStringLiteral("Energy")};
-        for (const CycleRow &r : det_.rows) {
-            if (std::isfinite(r.ce)) ce.pts << QPointF(r.cycle, r.ce * 100);
-            if (std::isfinite(r.ee)) ee.pts << QPointF(r.cycle, r.ee * 100);
-        }
-        s << ce << ee;
-        plot_->setLabels(QStringLiteral("Cycle"), QStringLiteral("Efficiency (%)"));
-    } else if (v == VProfiles) {
-        QVector<int> present;
-        for (const CycleRow &r : det_.rows) present << r.cycle;
-        const QVector<int> want = parseCycles(profileCycles_->text(), present);
-        int k = 0;
-        for (int c : want.mid(0, 12)) {
-            for (const Profile &p : voltageProfile(data_, c)) {
-                Plot::Series x{{}, t.series(k), true, false, p.charge ? QStringLiteral("Cycle %1").arg(c) : QString()};
-                for (int j = 0; j < p.q.size(); ++j) x.pts << QPointF(p.q[j] * qs, p.v[j]);
-                s << x;
-            }
-            ++k;
-        }
-        plot_->setLabels(QStringLiteral("Capacity (%1)").arg(qUnit), QStringLiteral("Voltage (V)"));
-    } else if (v == VDqdv) {
-        const double unit = mass ? 1e3 / det_.massG : 1e3;
-        for (const Dqdv &d : dqdv(data_, dqCycle_->value(), dqBin_->value() / 1e3)) {
-            Plot::Series x{{}, d.charge ? t.series(1) : t.series(0), true, false, d.charge ? QStringLiteral("Charge") : QStringLiteral("Discharge")};
-            for (int j = 0; j < d.v.size(); ++j) x.pts << QPointF(d.v[j], d.dqdv[j] * unit);
-            s << x;
-            const PeakFit pf = fitDqdvPeaks(d);   // the fitted peaks, drawn faint over the data
-            if (pf.ok) {
-                Plot::Series f{{}, t.faint, true, false, d.charge ? QStringLiteral("Peak fit") : QString()};
-                for (int j = 0; j < pf.v.size(); ++j) f.pts << QPointF(pf.v[j], pf.fit[j] * unit);
-                s << f;
-            }
-        }
-        plot_->setLabels(QStringLiteral("Voltage (V)"), QStringLiteral("dQ/dV (%1/V)").arg(qUnit));
-        if (s.isEmpty()) plot_->setPlaceholder(QStringLiteral("Cycle %1 has no constant-current part.").arg(dqCycle_->value()));
-    } else if (v == VPeaks) {
-        // peak position against cycle, one series per tracked peak (charge blue-amber as elsewhere)
-        int nc = 0, nd = 0;
-        for (const PeakTrack &tr : tracks_) {
-            const int idx = tr.charge ? nc++ : nd++;
-            Plot::Series x{{}, tr.charge ? t.series(1) : t.series(0), true, true,
-                           idx == 0 ? (tr.charge ? QStringLiteral("Charge peaks") : QStringLiteral("Discharge peaks")) : QString()};
-            for (int k = 0; k < tr.cycles.size(); ++k) x.pts << QPointF(tr.cycles[k], tr.v[k]);
-            s << x;
-        }
-        plot_->setLabels(QStringLiteral("Cycle"), QStringLiteral("Peak position (V)"));
-        if (s.isEmpty())
-            plot_->setPlaceholder(measuring() ? QStringLiteral("Peaks are followed when the run ends.")
-                                                         : QStringLiteral("No dQ/dV peak followed over two or more cycles."));
-    } else if (v == VTime) {
-        Plot::Series vv{{}, t.series(0), true, false, QStringLiteral("Voltage (V)")};
-        Plot::Series ii{{}, t.series(1), true, false, QStringLiteral("Current (mA ÷ 10)")};
-        // thinned to about 20 000 points for drawing
-        const int step = std::max(1, data_.size() / 20000);
-        for (int k = 0; k < data_.size(); k += step) {
-            vv.pts << QPointF(data_.t[k] / 3600, data_.v[k]);
-            ii.pts << QPointF(data_.t[k] / 3600, data_.i[k] * 1e2);
-        }
-        s << vv << ii;
-        plot_->setLabels(QStringLiteral("Time (h)"), QStringLiteral("Voltage (V) · current (mA ÷ 10)"));
-    } else if (v == VCycles) {
-        const QStringList head{QStringLiteral("Cycle"), QStringLiteral("Charge (%1)").arg(qUnit), QStringLiteral("Discharge (%1)").arg(qUnit),
-                               QStringLiteral("CE (%)"), QStringLiteral("EE (%)"), QStringLiteral("Retention (%)"),
-                               QStringLiteral("Mean V charge"), QStringLiteral("Mean V discharge"), QStringLiteral("I charge (mA)"),
-                               QStringLiteral("I discharge (mA)"), QStringLiteral("CV share (%)")};
-        cycles_->setColumnCount(int(head.size()));
-        cycles_->setHorizontalHeaderLabels(head);
-        cycles_->setRowCount(int(det_.rows.size()));
-        auto cell = [](double x, int dec) { return std::isfinite(x) ? QString::number(x, 'f', dec) : QStringLiteral("—"); };
-        for (int r = 0; r < det_.rows.size(); ++r) {
-            const CycleRow &c = det_.rows[r];
-            const QStringList vals{QString::number(c.cycle), cell(c.qCharge * qs, 2), cell(c.qDischarge * qs, 2), cell(c.ce * 100, 2),
-                                   cell(c.ee * 100, 2), cell(c.retention * 100, 1), cell(c.vCharge, 3), cell(c.vDischarge, 3),
-                                   cell(c.iCharge * 1e3, 3), cell(c.iDischarge * 1e3, 3), cell(c.cvShare * 100, 1)};
-            for (int k = 0; k < vals.size(); ++k) {
-                auto *it = new QTableWidgetItem(vals[k]);
-                it->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
-                cycles_->setItem(r, k, it);
-            }
-        }
-        return;
-    }
-    plot_->setSeries(s);
+    if (!parts.isEmpty())
+        addRun(QFileInfo(used.first()).completeBaseName())->setData(joinRuns(parts), used);
+    if (!errors.isEmpty()) QMessageBox::warning(this, QStringLiteral("Open"), errors.join(QLatin1Char('\n')));
 }
 
 void CyclerWindow::startSimulation() {
-    if (running_) return;
+    if (running_ || liveRunning()) return;
     // the schedule from the panel
     const double cap = capMah_->value() / 1e3;
     CycleSchedule sch = CycleSchedule::standard(cap, cRate_->value(), nCycles_->value());
@@ -740,14 +341,14 @@ void CyclerWindow::startSimulation() {
     QDir().mkpath(dir);
     runPath_ = QDir(dir).filePath(QDateTime::currentDateTime().toString(QStringLiteral("yyyy-MM-dd HHmmss")) + QStringLiteral(".csv"));
     savedCount_ = 0;
-    data_ = {};
-    files_.clear();
-    fileList_->clear();
+    if (session_) clearOverview();
+    cell_->setText(name);
+    simulation_ = addRun(name);
+    simBanner_->setText(QStringLiteral("SIMULATOR"));
     simBanner_->show();
     {
         std::lock_guard<std::mutex> g(mx_);
         live_ = {};
-        liveCount_ = 0;
     }
     stop_ = false;
     finished_ = false;
@@ -763,7 +364,6 @@ void CyclerWindow::startSimulation() {
             std::lock_guard<std::mutex> g(mx_);
             live_ = d;
             live_.barcode = name;
-            liveCount_ = k;
         });
         std::lock_guard<std::mutex> g(mx_);
         live_ = d;
@@ -777,11 +377,12 @@ void CyclerWindow::startSimulation() {
 
 void CyclerWindow::pollRun() {
     CyclerData snap;
+    bool done;
     {
         std::lock_guard<std::mutex> g(mx_);
         snap = live_;
+        done = finished_;
     }
-    const bool done = finished_;
     if (!snap.isEmpty()) {
         const int k = snap.size() - 1;
         statusLeft_->setText(QStringLiteral("Simulator: cycle %1 · %2 · %3 V · %4 mA")
@@ -790,8 +391,10 @@ void CyclerWindow::pollRun() {
         if (snap.cycle[k] > 1 && !done) {
             const double perCycle = snap.t[k] / (snap.cycle[k] - 1 + 0.5);
             const double speed = qEnvironmentVariableIsSet("LIBRECYCLER_SIM_SPEED") ? qEnvironmentVariable("LIBRECYCLER_SIM_SPEED").toDouble() : 3600;
-            const double left = std::max(0.0, perCycle * nCycles_->value() - snap.t[k]) / speed;
-            finish_->setText(QStringLiteral("Estimated finish: %1").arg(QDateTime::currentDateTime().addSecs(qint64(left)).toString(QStringLiteral("HH:mm"))));
+            if (speed > 0) {
+                const double left = std::max(0.0, perCycle * nCycles_->value() - snap.t[k]) / speed;
+                finish_->setText(QStringLiteral("Estimated finish: %1").arg(QDateTime::currentDateTime().addSecs(qint64(left)).toString(QStringLiteral("HH:mm"))));
+            }
         }
         // saved as it comes in (every few hundred records) and at the end
         if (done || snap.size() - savedCount_ > 500) {
@@ -800,14 +403,9 @@ void CyclerWindow::pollRun() {
             else statusLeft_->setText(err);
         }
         snap.path = runPath_;
-        data_ = snap;
-        files_ = {runPath_};
-        if (fileList_->count() == 0) {
-            auto *it = new QListWidgetItem(QFileInfo(runPath_).fileName(), fileList_);
-            it->setToolTip(runPath_);
-        }
-        statusRight_->setText(runPath_);
-        analyse();
+        statusRight_->setText(QFileInfo(runPath_).fileName());
+        statusRight_->setToolTip(runPath_);
+        if (simulation_) simulation_->setData(snap, {runPath_}, !done || stop_);
     }
     if (done) {
         poll_->stop();
@@ -830,77 +428,35 @@ void CyclerWindow::stopRun() {
     statusLeft_->setText(QStringLiteral("Stopping"));
 }
 
-void CyclerWindow::clearAll() {
+void CyclerWindow::clearOverview() {
     if (running_ || liveRunning()) return;
     session_.reset();
+    sourceChanged();
+    liveTabs_.clear();
     liveTimer_->stop();
-    haveLiveKey_ = false;
     pendingChannel_.clear();
-    liveTest_ = 0;
-    liveState_ = 0;
-    rowKeys_.clear();
-    channels_->setRowCount(0);
-    channels_->hide();
-    cell_->setReadOnly(false);
-    for (QLabel *x : {liveSource_, liveRec_, liveUnknown_}) x->setText(QStringLiteral("—"));
-    data_ = {};
-    files_.clear();
-    fileList_->clear();
+    overview_->setChannels({}, 0, QStringLiteral("Start a live session or open cycling data."));
+    for (QLabel *label : {liveSource_, liveRec_, liveUnknown_}) label->setText(QStringLiteral("—"));
     cell_->clear();
     simBanner_->hide();
     statusRight_->clear();
+    statusRight_->setToolTip({});
     statusLeft_->setText(QStringLiteral("Idle"));
-    sourceChanged();   // the empty view's hint
-    analyse();
+    updateButtons();
 }
 
 void CyclerWindow::updateButtons() {
-    const bool run = running_, live = liveRunning();
-    measure_->setEnabled(!run && !live);
-    stop_btn_->setEnabled(run || live);
-    clear_->setEnabled(!run && !live && (!data_.isEmpty() || session_));
+    const bool run = running_, listening = liveRunning();
+    measure_->setEnabled(!run && !listening);
+    stop_btn_->setEnabled(run || listening);
+    clear_->setEnabled(!run && !listening && (session_ || !cell_->text().isEmpty()));
     for (QWidget *w : scheduleWidgets_) w->setEnabled(!run);
-    srcSim_->setEnabled(!run && !live);
-    srcLive_->setEnabled(!run && !live);
-    if (replayAct_) replayAct_->setEnabled(!run && !live);
+    srcSim_->setEnabled(!run && !listening);
+    srcLive_->setEnabled(!run && !listening);
+    if (replayAct_) replayAct_->setEnabled(!run && !listening);
+    if (trafficAct_) trafficAct_->setEnabled(session_ && session_->options().source == LiveSession::Network);
     cell_->setReadOnly(run || session_);
-    const bool ok = !data_.isEmpty() && result_.reportable();
-    copy_->setEnabled(ok);
-    export_->setEnabled(!data_.isEmpty() && !det_.rows.isEmpty());
-}
-
-void CyclerWindow::copyResult() {
-    if (!result_.reportable()) return;
-    QStringList l;
-    l << (cell_->text().isEmpty() ? QStringLiteral("Cell") : cell_->text());
-    for (const Quantity &q : result_.values) l << QStringLiteral("%1 = %2").arg(q.name, formatQuantity(q));
-    for (const Finding &f : result_.findings)
-        if (f.level == Finding::Warning) l << QStringLiteral("Warning: %1").arg(f.text);
-    QApplication::clipboard()->setText(l.join(QLatin1Char('\n')));
-    statusLeft_->setText(QStringLiteral("Result copied"));
-}
-
-void CyclerWindow::exportExcel() {
-    if (data_.isEmpty() || det_.rows.isEmpty()) return;
-    const QString base = files_.isEmpty() ? cell_->text() : QFileInfo(files_.first()).completeBaseName();
-    const QString dir = files_.isEmpty() ? QSettings().value(QStringLiteral("lastDir")).toString() : QFileInfo(files_.first()).absolutePath();
-    const QString path = QFileDialog::getSaveFileName(this, QStringLiteral("Export to Excel"), QDir(dir).filePath(base + QStringLiteral(".xlsx")),
-                                                      QStringLiteral("Excel workbook (*.xlsx)"));
-    if (path.isEmpty()) return;
-    CyclerData d = data_;
-    d.barcode = cell_->text();
-    QString err;
-    if (writeCyclerXlsx(path, d, det_, &err)) statusLeft_->setText(QStringLiteral("Exported: %1").arg(path));
-    else QMessageBox::warning(this, QStringLiteral("Export"), err);
-}
-
-
-// =====================================================================================================================
-// live session
-
-bool CyclerWindow::measuring() const {
-    if (running_ && !finished_) return true;
-    return liveRunning() && haveLiveKey_ && liveState_ == BtsRunning;
+    cell_->setPlaceholderText(srcLive_->isChecked() ? QStringLiteral("Multiple channels") : QStringLiteral("Cell name"));
 }
 
 void CyclerWindow::sourceChanged() {
@@ -909,9 +465,10 @@ void CyclerWindow::sourceChanged() {
     measure_->setText(live ? QStringLiteral("Start live session…") : QStringLiteral("Measure"));
     scheduleBox_->setVisible(!live);
     liveBox_->setVisible(live);
-    if (data_.isEmpty() && !session_)
-        plot_->setPlaceholder(live ? QStringLiteral("Open a cycling file (File ▸ Open) or start a live session.")
-                                   : QStringLiteral("Open a cycling file (File ▸ Open) or press Measure for a simulated cell."));
+    showFormRow(liveDetails_, liveSource_, session_ != nullptr);
+    showFormRow(liveDetails_, liveRec_, session_ && session_->options().source == LiveSession::Network);
+    showFormRow(liveDetails_, liveUnknown_, session_ && !session_->stats().unknown.isEmpty());
+    if (overview_) updateButtons();
 }
 
 void CyclerWindow::startLive() {
@@ -923,6 +480,7 @@ void CyclerWindow::startLive() {
         o.source = LiveSession::Simulated;
         o.speed = d.simSpeed();
         o.sim.cycles = 30;
+        o.sim.channels = d.simChannels();
     } else {
         o.source = LiveSession::Network;
         o.iface = d.iface();
@@ -935,9 +493,10 @@ void CyclerWindow::startLive() {
 
 void CyclerWindow::startReplay(const QString &path, double speed) {
     LiveSession::Options o;
-    if (path == QLatin1String("sim")) {
+    if (path == QLatin1String("sim") || path == QLatin1String("sim24")) {
         o.source = LiveSession::Simulated;
         o.sim.cycles = 30;
+        o.sim.channels = path == QLatin1String("sim24") ? 24 : 8;
     } else {
         o.source = LiveSession::Replay;
         o.path = path;
@@ -948,7 +507,6 @@ void CyclerWindow::startReplay(const QString &path, double speed) {
 
 void CyclerWindow::startSession(const LiveSession::Options &o) {
     if (running_ || liveRunning()) return;
-    session_.reset();
     auto session = std::make_unique<LiveSession>(o);
     QString err;
     if (!session->start(&err)) {
@@ -957,19 +515,14 @@ void CyclerWindow::startSession(const LiveSession::Options &o) {
         return;
     }
     session_ = std::move(session);
+    liveTabs_.clear();
+    tabs_->setCurrentIndex(0);
     srcLive_->setChecked(true);
-    haveLiveKey_ = false;
-    if (qEnvironmentVariableIsSet("LIBRECYCLER_CHANNEL")) pendingChannel_ = qEnvironmentVariable("LIBRECYCLER_CHANNEL");
-    liveTest_ = 0;
-    liveVersion_ = 0;
-    liveState_ = 0;
-    liveWasRunning_ = true;
-    rowKeys_.clear();
-    channels_->setRowCount(0);
-    channels_->show();
-    data_ = {};
-    files_.clear();
-    fileList_->clear();
+    sourceChanged();
+    pendingChannel_ = qEnvironmentVariable("LIBRECYCLER_CHANNEL");
+    sessionEmpty_ = o.source == LiveSession::Network ? QStringLiteral("Waiting for channels on port %1.").arg(o.port)
+                                                     : QStringLiteral("Waiting for channels.");
+    overview_->setChannels({}, 0, sessionEmpty_);
     cell_->clear();
     const QString speed = o.speed > 0 ? QStringLiteral("× %1").arg(o.speed) : QStringLiteral("as fast as possible");
     if (o.source == LiveSession::Network) {
@@ -985,116 +538,50 @@ void CyclerWindow::startSession(const LiveSession::Options &o) {
         liveSource_->setText(QStringLiteral("Simulated cycler, %1 channels (%2)").arg(o.sim.channels).arg(speed));
         liveRec_->setText(QStringLiteral("—"));
     }
-    liveMode_->setText(QStringLiteral("Listen: nothing is sent"));
     liveUnknown_->setText(QStringLiteral("none"));
     simBanner_->show();
-    plot_->setPlaceholder(QStringLiteral("Select a channel above."));
-    statusLeft_->setText(QStringLiteral("Listening: waiting for the cycler"));
+    statusLeft_->setText(sessionEmpty_);
     statusRight_->clear();
-    analyse();
+    statusRight_->setToolTip({});
     liveTimer_->start();
     updateButtons();
 }
 
-void CyclerWindow::selectChannel(const QString &name) {
-    for (int r = 0; r < rowKeys_.size(); ++r)
-        if (btsChannelName(rowKeys_[r]) == name) {
-            channels_->selectRow(r);
-            return;
-        }
-    pendingChannel_ = name;   // not in the table yet: selected when it appears
+void CyclerWindow::openLiveRun(const BtsTestKey &key) {
+    if (!session_) return;
+    auto &tab = liveTabs_[key];
+    if (!tab.view) tab.view = addRun(QStringLiteral("%1 · %2").arg(btsChannelName(key.ch)).arg(key.testId));
+    else tabs_->setCurrentWidget(tab.view);
+    refreshLiveRun(key, tab, session_->channels());
 }
 
-void CyclerWindow::updateChannelTable(const QVector<BtsChannelInfo> &ch) {
-    const QSignalBlocker b(channels_);
-    rowKeys_.clear();
-    channels_->setRowCount(int(ch.size()));
-    const QDate today = QDate::currentDate();
-    int sel = -1;
-    for (int r = 0; r < ch.size(); ++r) {
-        const BtsChannelInfo &c = ch[r];
-        rowKeys_ << c.key;
-        if ((haveLiveKey_ && c.key == liveKey_) || (!pendingChannel_.isEmpty() && btsChannelName(c.key) == pendingChannel_)) sel = r;
-        const BtsStatus &s = c.status;
-        const bool st = c.hasStatus;
-        QString last = QStringLiteral("—");
-        if (c.records > 0 && c.lastRecord.isValid())
-            last = c.lastRecord.date() == today ? c.lastRecord.toString(QStringLiteral("HH:mm:ss"))
-                                                : c.lastRecord.toString(QStringLiteral("MM-dd HH:mm"));
-        const QStringList vals{btsChannelName(c.key),
-                               c.testId ? QString::number(c.testId) : QStringLiteral("—"),
-                               st ? btsStateName(s.state) : QStringLiteral("—"),
-                               st && s.step ? QStringLiteral("%1 · %2").arg(s.step).arg(stepName(newareStep(s.stepCode))) : QStringLiteral("—"),
-                               st && s.step ? QString::number(s.cycle) : QStringLiteral("—"),
-                               st ? QString::number(s.v, 'f', 4) : QStringLiteral("—"),
-                               st ? QString::number(s.i * 1e3, 'f', 4) : QStringLiteral("—"),
-                               last};
-        for (int k = 0; k < vals.size(); ++k) {
-            auto *it = new QTableWidgetItem(vals[k]);
-            it->setTextAlignment(k >= 4 && k <= 6 ? (Qt::AlignRight | Qt::AlignVCenter) : (Qt::AlignLeft | Qt::AlignVCenter));
-            if (st && s.state != BtsRunning) it->setForeground(Theme::current().muted);
-            channels_->setItem(r, k, it);
+void CyclerWindow::refreshLiveRun(const BtsTestKey &key, LiveTab &tab, const QVector<BtsChannelInfo> &channels) {
+    bool unfinished = tab.unfinished;
+    for (const auto &channel : channels)
+        if (channel.key == key.ch && channel.testId == key.testId) {
+            // Ending a capture leaves the last cycle open unless the cycler reports the schedule ended.
+            unfinished = btsTile(channel) != BtsTile::Finished;
+            break;
         }
-    }
-    // up to eight rows shown; more scroll inside the table
-    const int rows = std::clamp(int(ch.size()), 4, 8);
-    channels_->setFixedHeight(channels_->horizontalHeader()->height() + rows * channels_->verticalHeader()->defaultSectionSize() +
-                              2 * channels_->frameWidth() + 2);
-    if (sel >= 0 && !(haveLiveKey_ && liveKey_ == rowKeys_[sel])) {
-        // a channel asked for by name: shown now
-        pendingChannel_.clear();
-        haveLiveKey_ = true;
-        liveKey_ = rowKeys_[sel];
-        liveTest_ = 0;
-    }
-    if (sel >= 0) channels_->selectRow(sel);
+    const quint64 version = session_->version(key);
+    if (tab.loaded && version == tab.version && unfinished == tab.unfinished) return;
+    tab.version = version;
+    tab.unfinished = unfinished;
+    tab.loaded = true;
+    CyclerData data = session_->data(key);
+    if (data.activeMassG <= 0 && session_->options().source == LiveSession::Simulated) data.activeMassG = session_->options().sim.activeMassG;
+    tab.view->setData(data, session_->mergedFiles(key), unfinished, liveFindings(key));
 }
 
-void CyclerWindow::showLiveTest(bool force) {
-    if (!session_ || !haveLiveKey_) return;
-    quint32 test = 0;
-    int state = 0;
-    for (const BtsChannelInfo &c : session_->channels())
-        if (c.key == liveKey_) {
-            test = c.testId;
-            state = c.hasStatus ? c.status.state : BtsRunning;
-        }
-    if (!test) return;
-    const BtsTestKey k{liveKey_, test};
-    const quint64 v = session_->version(k);
-    const bool newTest = test != liveTest_;
-    const bool stateChanged = state != liveState_;
-    liveState_ = state;
-    if (!force && !newTest && !stateChanged && v == liveVersion_) return;
-    liveVersion_ = v;
-    liveTest_ = test;
-    CyclerData d = session_->data(k);
-    data_ = d;
-    files_ = session_->mergedFiles(k);
-    fileList_->clear();
-    for (const QString &f : files_) {
-        auto *it = new QListWidgetItem(QFileInfo(f).fileName(), fileList_);
-        it->setToolTip(f);
-    }
-    if (newTest || force) {
-        cell_->setText(d.barcode.isEmpty() ? QStringLiteral("%1 · test %2").arg(btsChannelName(liveKey_)).arg(test) : d.barcode);
-        const QSignalBlocker b(mass_);
-        mass_->setValue(d.activeMassG * 1e3);
-    }
-    if (data_.isEmpty()) plot_->setPlaceholder(QStringLiteral("No records of test %1 heard yet.").arg(test));
-    analyse();
-}
-
-void CyclerWindow::liveFindings() {
-    if (!session_ || !haveLiveKey_ || !liveTest_) return;
-    const BtsTestKey k{liveKey_, liveTest_};
+QVector<Finding> CyclerWindow::liveFindings(const BtsTestKey &k) const {
+    QVector<Finding> findings;
     auto hm = [](double s) { return QStringLiteral("%1 h").arg(s / 3600, 0, 'f', 1); };
     const QString advice = QStringLiteral("Open the test's .ndax file (File ▸ Open) to fill them in.");
     int missed = 0;
     QString missedText;
     for (const BtsGap &g : session_->gaps(k)) {
         if (g.beforeListening) {
-            result_.findings << Finding{Finding::Warning,
+            findings << Finding{Finding::Warning,
                                         QStringLiteral("Records 1–%1 (test time 0–%2) were made before listening began: "
                                                        "retention and fade are relative to the first cycle heard.")
                                             .arg(g.to).arg(hm(g.tAfter)),
@@ -1107,35 +594,26 @@ void CyclerWindow::liveFindings() {
         }
     }
     if (missed > 0)
-        result_.findings << Finding{Finding::Warning, QStringLiteral("%1 records missed while listening: %2.").arg(missed).arg(missedText), advice};
+        findings << Finding{Finding::Warning, QStringLiteral("%1 records missed while listening: %2.").arg(missed).arg(missedText), advice};
     const BtsStats st = session_->stats();
     if (st.holes > 0)
-        result_.findings << Finding{Finding::Note,
+        findings << Finding{Finding::Note,
                                     QStringLiteral("The capture missed %1 bytes in %2 places (shown as missed records).")
                                         .arg(st.lostBytes).arg(st.holes),
                                     QString()};
+    return findings;
 }
 
 void CyclerWindow::pollLive() {
     if (!session_) return;
     const bool run = session_->running();
     const QVector<BtsChannelInfo> ch = session_->channels();
-    updateChannelTable(ch);
-    if (ch.isEmpty()) plot_->setPlaceholder(QStringLiteral("Waiting for the cycler's messages on port %1.").arg(session_->options().port));
-    // nothing selected yet: the first channel with records of a running test
-    bool pendingSeen = false;
-    for (const BtsChannelInfo &c : ch) pendingSeen |= btsChannelName(c.key) == pendingChannel_;
-    if (!haveLiveKey_ && (pendingChannel_.isEmpty() || (!pendingSeen && !ch.isEmpty()))) {
-        int pick = -1;
-        for (int r = 0; r < ch.size() && pick < 0; ++r)
-            if (ch[r].records > 0 && (!ch[r].hasStatus || ch[r].status.state == BtsRunning)) pick = r;
-        for (int r = 0; r < ch.size() && pick < 0; ++r)
-            if (ch[r].records > 0) pick = r;
-        if (pick >= 0) channels_->selectRow(pick);   // shows it (selection signal)
-    }
-    showLiveTest(false);
+    overview_->setChannels(ch, session_->captureTime(), sessionEmpty_);
+    if (!pendingChannel_.isEmpty() && overview_->openChannel(pendingChannel_)) pendingChannel_.clear();
+    for (auto &[key, tab] : liveTabs_) refreshLiveRun(key, tab, ch);
     const BtsStats st = session_->stats();
     const LiveSession::Options &o = session_->options();
+    showFormRow(liveDetails_, liveUnknown_, !st.unknown.isEmpty());
     liveUnknown_->setText(st.unknown.isEmpty() ? QStringLiteral("none")
                                                : QStringLiteral("%1 types (%2)").arg(st.unknown.size()).arg(QFileInfo(session_->unknownFile()).fileName()));
     if (o.source == LiveSession::Network) {
@@ -1143,7 +621,8 @@ void CyclerWindow::pollLive() {
         if (!rec.isEmpty()) {
             liveRec_->setText(QFileInfo(rec).fileName());
             liveRec_->setToolTip(QDir::toNativeSeparators(rec));
-            statusRight_->setText(QDir::toNativeSeparators(rec));
+            statusRight_->setText(QFileInfo(rec).fileName());
+            statusRight_->setToolTip(QDir::toNativeSeparators(rec));
         }
     }
     QString state;
@@ -1164,19 +643,27 @@ void CyclerWindow::pollLive() {
         if (!e.isEmpty()) state += QStringLiteral(" · ") + e;
         statusLeft_->setText(state);
     }
-    if (liveWasRunning_ && !run) {
-        liveWasRunning_ = false;
+    if (!run) {
         liveTimer_->stop();
         const QString e = session_->error();
-        statusLeft_->setText(!e.isEmpty() ? QStringLiteral("Stopped: %1").arg(e)
-                             : o.source == LiveSession::Network ? QStringLiteral("Listening stopped")
-                                                                : QStringLiteral("Replay finished"));
-        showLiveTest(true);   // analysed as finished: peaks followed
+        const bool finished = session_->progress() >= 1;
+        const QString end = o.source == LiveSession::Network ? QStringLiteral("Listening stopped")
+                            : o.source == LiveSession::Simulated
+                                ? (finished ? QStringLiteral("Simulation finished") : QStringLiteral("Simulation stopped"))
+                                : (finished ? QStringLiteral("Replay finished") : QStringLiteral("Replay stopped"));
+        statusLeft_->setText(e.isEmpty() ? end : QStringLiteral("Stopped: %1").arg(e));
+        if (ch.isEmpty()) {
+            sessionEmpty_ = e.isEmpty() ? QStringLiteral("No channels heard.") : e;
+            overview_->setChannels(ch, session_->captureTime(), sessionEmpty_);
+        }
         updateButtons();
     }
 }
 
-void CyclerWindow::showView(int v) { views_->setCurrentRow(v); }
+void CyclerWindow::showView(int view) {
+    requestedView_ = view;
+    if (tabs_->currentIndex() > 0) static_cast<RunView *>(tabs_->currentWidget())->showView(view);
+}
 
 void CyclerWindow::showHelp(const QString &page) {
     auto *b = new QTextBrowser;

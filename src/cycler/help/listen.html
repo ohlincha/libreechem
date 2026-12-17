@@ -11,10 +11,10 @@ available in this version.)</p>
 <li>Under Source (right) choose <b>Cycler on the network</b> and press <b>Start live session…</b>.</li>
 <li>Choose <b>Listen</b>. The interface on which the cycler's traffic (port 8001) is seen is chosen for you when it
 can be found within a few seconds; otherwise choose the network card the cycler is connected to.</li>
-<li>Press <b>Start listening</b>. The channel table above the plot fills within a few seconds: test, state, step,
-cycle, voltage and current of every channel, and the time of the last data record.</li>
-<li>Select a channel: its test is shown in the views on the left as it runs (the last cycle counts as unfinished).</li>
-<li><b>Stop</b> ends listening; the tests go on in BTS. <b>Clear</b> empties the view.</li>
+<li>Press <b>Start listening</b>. The Overview groups channels by unit and sub-unit. Channels are marked
+<b>Stale</b> after three minutes without status or records. Use <b>List</b> for a table.</li>
+<li>Double-click a channel or select it and press <b>Open run</b>. Each run updates in its own tab.</li>
+<li><b>Stop</b> ends listening. <b>Clear</b> empties the Overview.</li>
 </ol>
 
 <h3>Records before listening and missed records</h3>
@@ -29,12 +29,11 @@ test is analysed from its start.</p>
 <p>While listening, everything heard on the port is kept in the recording folder (Documents/LibreCycler/capture
 unless changed in the Live session dialog) as pcapng files of up to 100 MB; the last 50 files are kept. The files
 open in Wireshark, and in LibreCycler with File ▸ Replay a capture. Message types LibreCycler does not know are
-counted in unknown-messages.csv in the same folder.</p>
+counted in unknown-messages.csv in the same folder. Use File ▸ Open capture folder to see the recordings.</p>
 
 <h3>Offline</h3>
 <p><b>File ▸ Replay a capture…</b> plays a recording (or a Wireshark capture of the cycler's traffic) as if
-listening, in real time or faster. <b>Simulated cycler (offline)</b> in the Live session dialog plays a simulated
-unit with eight channels.</p>
+listening, in real time or faster. Choose an 8- or 24-channel <b>Simulated cycler</b> in the Live session dialog to work offline.</p>
 
 <h3>Permission to capture</h3>
 <ul>

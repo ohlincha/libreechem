@@ -22,7 +22,7 @@ namespace {
 QString defaultDir() {
     return QDir(QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation)).filePath(QStringLiteral("LibreCycler/capture"));
 }
-constexpr int kSim = -1;   // the source entry of the simulated cycler
+constexpr int kSim = -8;   // the source entry of the simulated cycler
 }  // namespace
 
 LiveDialog::LiveDialog(QWidget *parent) : QDialog(parent) {
@@ -56,7 +56,8 @@ LiveDialog::LiveDialog(QWidget *parent) : QDialog(parent) {
         ifs_ = LiveCapture::interfaces(&why);
         for (int k = 0; k < ifs_.size(); ++k) source_->addItem(ifs_[k].label, k);
     }
-    source_->addItem(QStringLiteral("Simulated cycler (offline)"), kSim);
+    source_->addItem(QStringLiteral("Simulated cycler · 8 channels"), kSim);
+    source_->addItem(QStringLiteral("Simulated cycler · 24 channels"), -24);
     found_ = new QLabel(this);
     found_->setProperty("role", "muted");
     found_->setWordWrap(true);
@@ -107,7 +108,7 @@ LiveDialog::LiveDialog(QWidget *parent) : QDialog(parent) {
     const QString last = QSettings().value(QStringLiteral("live/iface")).toString();
     for (int k = 0; k < ifs_.size(); ++k)
         if (ifs_[k].name == last) source_->setCurrentIndex(k);
-    if (qEnvironmentVariableIsSet("LIBRECYCLER_SIM_SOURCE")) source_->setCurrentIndex(source_->count() - 1);
+    if (qEnvironmentVariableIsSet("LIBRECYCLER_SIM_SOURCE")) source_->setCurrentIndex(source_->count() - 2);
     sourceChanged();
     probe();
 }
@@ -166,7 +167,7 @@ void LiveDialog::probe() {
     });
 }
 
-bool LiveDialog::simulated() const { return source_->currentData().toInt() == kSim; }
+bool LiveDialog::simulated() const { return source_->currentData().toInt() < 0; }
 QString LiveDialog::iface() const {
     const int k = source_->currentData().toInt();
     return k >= 0 && k < ifs_.size() ? ifs_[k].name : QString();
@@ -175,3 +176,5 @@ QString LiveDialog::ifaceLabel() const { return source_->currentText(); }
 quint16 LiveDialog::port() const { return quint16(port_->value()); }
 QString LiveDialog::recordDir() const { return dir_->text().trimmed().isEmpty() ? defaultDir() : dir_->text().trimmed(); }
 double LiveDialog::simSpeed() const { return speed_->currentData().toDouble(); }
+
+int LiveDialog::simChannels() const { return -source_->currentData().toInt(); }

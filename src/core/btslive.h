@@ -135,8 +135,18 @@ struct BtsChannelInfo {
     quint32 testId = 0;          // the latest test seen (status or record)
     int records = 0;             // records heard for that test
     QDateTime lastRecord;        // the unit's clock at the last record
+    BtsStatus recordReading;    // latest record, used when status for its test has not arrived
     double lastRecordTime = 0;   // capture time of the last record
 };
+
+// what an overview tile shows for a channel: its state, grouped for colour
+enum class BtsTile { Charge, Discharge, Cv, Rest, Stopped, Finished, Protected, NoData };
+const BtsStatus *btsReading(const BtsChannelInfo &c);
+BtsTile btsTile(const BtsChannelInfo &c);
+QString btsTileName(BtsTile t);   // "Charge", "Discharge", "CV", "Rest", "Stopped", "Finished", "Protection", "No data"
+// no status or record heard for longer than `after` seconds, by the capture clock `now` (s since 1970)
+bool btsStale(const BtsChannelInfo &c, double now, double after = 180);
+constexpr int kNewareEndStep = 6;   // step type "End": the schedule has finished
 
 // records missing from a test: seq from..to (inclusive)
 struct BtsGap {
@@ -222,13 +232,14 @@ private:
 // ---- the simulated cycler: a capture of a unit with several channels running a simulated cell each, as the network
 //      carries it (for working offline and for tests) ----
 struct BtsSimOptions {
-    int channels = 8;
+    int channels = 8;             // up to eight channels per sub-unit
     int cycles = 12;
     double recordEvery = 60;      // s between records
     double statusEvery = 60;      // s between status messages
     quint32 unitIp = 0xC0A80125;  // 192.168.1.37
     quint32 pcIp = 0xC0A801FA;    // 192.168.1.250
     double start = 0;             // capture time of the first packet (0: now minus the simulated span)
+    double activeMassG = 0.008;   // mass assigned to each simulated cell for specific-capacity views
     int stopChannel = 1;          // this channel is stopped (0: none)
 };
 QByteArray simulatedBtsCapture(const BtsSimOptions &o);   // pcapng bytes

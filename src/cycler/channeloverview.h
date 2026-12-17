@@ -1,0 +1,38 @@
+#pragma once
+
+#include "core/btslive.h"
+#include <QWidget>
+#include <map>
+
+class ChannelTile;
+class QLabel;
+class QPushButton;
+class QStackedWidget;
+class QTableWidget;
+class QVBoxLayout;
+
+class ChannelOverview : public QWidget {
+    Q_OBJECT
+public:
+    explicit ChannelOverview(QWidget *parent = nullptr);
+    void setChannels(const QVector<echem::BtsChannelInfo> &channels, double now, const QString &empty);
+    bool openChannel(const QString &name);
+
+signals:
+    void runRequested(echem::BtsTestKey key);
+
+private:
+    void select(int row);
+    void openSelected();
+    void rebuildTiles();
+    QVector<echem::BtsChannelInfo> channels_;
+    QStackedWidget *pages_ = nullptr;
+    QLabel *empty_ = nullptr;
+    QWidget *tiles_ = nullptr;
+    QVBoxLayout *groups_ = nullptr;
+    QTableWidget *list_ = nullptr;
+    QPushButton *open_ = nullptr;
+    QPushButton *listToggle_ = nullptr;
+    std::map<echem::BtsChannelKey, ChannelTile *> cards_;
+    int selected_ = -1;
+};

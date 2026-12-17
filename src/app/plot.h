@@ -21,9 +21,13 @@ public:
         QStringList text;        // per point: a short label next to it
         double size = 0;         // marker radius (0: automatic)
         bool ring = false;       // markers as open rings (a point read off another series)
+        bool rightAxis = false;  // use the secondary vertical scale
     };
     explicit Plot(QWidget *parent = nullptr);
     void setSeries(const QVector<Series> &s);
+    void setRightLabel(const QString &label);
+    void setInteractionEnabled(bool enabled) { m_interactive = enabled; }
+    void resetView();
     void setLabels(const QString &x, const QString &y);
     void setLog(bool x, bool y);
     void setEqualScale(bool on);   // same units per pixel on both axes (Nyquist)
@@ -37,6 +41,10 @@ public:
 protected:
     void paintEvent(QPaintEvent *) override;
     void mouseMoveEvent(QMouseEvent *) override;
+    void wheelEvent(QWheelEvent *e) override;
+    void mousePressEvent(QMouseEvent *e) override;
+    void mouseReleaseEvent(QMouseEvent *e) override;
+    void mouseDoubleClickEvent(QMouseEvent *e) override;
     void leaveEvent(QEvent *) override;
 
 private:
@@ -46,12 +54,15 @@ private:
     bool usable(const QPointF &p) const;
     void bounds();
     double px(double x) const;
-    double py(double y) const;
+    double py(double y, bool right = false) const;
     QVector<Series> m_s;
     QStringList m_cat;
-    QString m_xl, m_yl, m_placeholder;
+    QString m_xl, m_yl, m_rightLabel, m_placeholder;
     bool m_logX = false, m_logY = false, m_equal = false;
     double m_xMax = 0;
     double m_x0 = 0, m_x1 = 1, m_y0 = 0, m_y1 = 1;
+    double m_right0 = 0, m_right1 = 1;
+    bool m_interactive = false, m_dragging = false;
+    QRectF m_view{0, 0, 1, 1};   // fractions of the automatic bounds, y increasing upwards
     QPointF m_mouse{-1, -1};
 };

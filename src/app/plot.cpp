@@ -2,6 +2,7 @@
 
 #include <QFontDatabase>
 #include <QMouseEvent>
+#include <QWheelEvent>
 #include <QFontInfo>
 #include <QPainter>
 #include <QPainterPath>
@@ -17,6 +18,16 @@ void Plot::setSeries(const QVector<Series> &s) {
     m_s = s;
     update();
 }
+void Plot::setRightLabel(const QString &label) {
+    m_rightLabel = label;
+    update();
+}
+
+void Plot::resetView() {
+    m_view = QRectF(0, 0, 1, 1);
+    update();
+}
+
 void Plot::setLabels(const QString &x, const QString &y) {
     m_xl = x;
     m_yl = y;
@@ -48,7 +59,10 @@ void Plot::clear() {
     update();
 }
 
-QRectF Plot::area() const { return QRectF(78, 16, std::max(10, width() - 96), std::max(10, height() - 62)); }
+QRectF Plot::area() const {
+    const int right = m_rightLabel.isEmpty() ? 18 : 78;
+    return QRectF(78, 16, std::max(10, width() - 78 - right), std::max(10, height() - 62));
+}
 
 bool Plot::usable(const QPointF &p) const {
     return std::isfinite(p.x()) && std::isfinite(p.y()) && (!m_logX || p.x() > 0) && (!m_logY || p.y() > 0);
@@ -56,22 +70,33 @@ bool Plot::usable(const QPointF &p) const {
 
 void Plot::bounds() {
     double a = INFINITY, b = -INFINITY, c = INFINITY, d = -INFINITY;
+    double rightLo = INFINITY, rightHi = -INFINITY;
     for (const Series &s : m_s)
         for (const QPointF &p : s.pts) {
             if (!usable(p) || (m_xMax > 0 && p.x() > m_xMax)) continue;
             a = std::min(a, tx(p.x()));
             b = std::max(b, tx(p.x()));
-            c = std::min(c, ty(p.y()));
-            d = std::max(d, ty(p.y()));
+            double &lo = s.rightAxis ? rightLo : c;
+            double &hi = s.rightAxis ? rightHi : d;
+            lo = std::min(lo, ty(p.y()));
+            hi = std::max(hi, ty(p.y()));
         }
     for (const Series &s : m_s)
         for (int i = 0; i < s.pts.size() && i < s.yErr.size(); ++i) {
             const QPointF p = s.pts[i];
             if (!usable(p) || !(s.yErr[i] > 0) || m_logY) continue;
-            c = std::min(c, p.y() - s.yErr[i]);
-            d = std::max(d, p.y() + s.yErr[i]);
+            double &lo = s.rightAxis ? rightLo : c;
+            double &hi = s.rightAxis ? rightHi : d;
+            lo = std::min(lo, p.y() - s.yErr[i]);
+            hi = std::max(hi, p.y() + s.yErr[i]);
         }
-    if (!std::isfinite(a) || !std::isfinite(b) || !std::isfinite(c) || !std::isfinite(d)) a = 0, b = 1, c = 0, d = 1;
+    if (!std::isfinite(a)) a = 0, b = 1;
+    if (!std::isfinite(c)) c = 0, d = 1;
+    if (!std::isfinite(rightLo)) rightLo = 0, rightHi = 1;
+    if (rightHi - rightLo < 1e-12) rightLo -= 0.5, rightHi += 0.5;
+    const double margin = (rightHi - rightLo) * 0.06;
+    rightLo -= margin;
+    rightHi += margin;
     if (m_xMax > 0) b = tx(m_xMax);
     if (b - a < 1e-12) a -= 0.5, b += 0.5;
     if (d - c < 1e-12) c -= 0.5, d += 0.5;
@@ -96,16 +121,22 @@ void Plot::bounds() {
         a -= m_logX ? 0 : px, b += m_logX ? 0 : px;
         c -= py, d += py;
     }
-    m_x0 = a, m_x1 = b, m_y0 = c, m_y1 = d;
+    m_x0 = a + (b - a) * m_view.left();
+    m_x1 = a + (b - a) * m_view.right();
+    m_y0 = c + (d - c) * m_view.top();
+    m_y1 = c + (d - c) * m_view.bottom();
+    m_right0 = rightLo + (rightHi - rightLo) * m_view.top();
+    m_right1 = rightLo + (rightHi - rightLo) * m_view.bottom();
 }
 
 double Plot::px(double x) const {
     const QRectF r = area();
     return r.left() + (tx(x) - m_x0) / (m_x1 - m_x0) * r.width();
 }
-double Plot::py(double y) const {
+double Plot::py(double y, bool right) const {
     const QRectF r = area();
-    return r.bottom() - (ty(y) - m_y0) / (m_y1 - m_y0) * r.height();
+    const double lo = right ? m_right0 : m_y0, hi = right ? m_right1 : m_y1;
+    return r.bottom() - (ty(y) - lo) / (hi - lo) * r.height();
 }
 
 static QVector<double> linTicks(double a, double b, int want) {
@@ -188,6 +219,14 @@ void Plot::paintEvent(QPaintEvent *) {
     };
     axis(true);
     axis(false);
+    if (!m_rightLabel.isEmpty()) {
+        p.setPen(muted);
+        for (double v : linTicks(m_right0, m_right1, 5)) {
+            const double y = py(v, true);
+            p.drawLine(QPointF(r.right(), y), QPointF(r.right() + 4, y));
+            p.drawText(QRectF(r.right() + 7, y - 9, 45, 18), Qt::AlignLeft | Qt::AlignVCenter, fmt(v));
+        }
+    }
     p.setPen(QPen(muted, 1));
     p.setBrush(Qt::NoBrush);
     p.drawRect(r);
@@ -198,6 +237,13 @@ void Plot::paintEvent(QPaintEvent *) {
     p.rotate(-90);
     p.drawText(QRectF(-r.height() / 2, -11, r.height(), 22), Qt::AlignCenter, m_yl);
     p.restore();
+    if (!m_rightLabel.isEmpty()) {
+        p.save();
+        p.translate(width() - 16, r.center().y());
+        p.rotate(90);
+        p.drawText(QRectF(-r.height() / 2, -11, r.height(), 22), Qt::AlignCenter, m_rightLabel);
+        p.restore();
+    }
     bool any = false;
     for (const Series &s : m_s) any |= !s.pts.isEmpty();
     if (!any) {
@@ -216,7 +262,7 @@ void Plot::paintEvent(QPaintEvent *) {
                     started = false;
                     continue;
                 }
-                const QPointF z(px(q.x()), py(q.y()));
+                const QPointF z(px(q.x()), py(q.y(), s.rightAxis));
                 if (!started) path.moveTo(z), started = true;
                 else path.lineTo(z);
             }
@@ -227,7 +273,7 @@ void Plot::paintEvent(QPaintEvent *) {
         for (int i = 0; i < s.pts.size() && i < s.yErr.size(); ++i) {
             const QPointF q = s.pts[i];
             if (!usable(q) || !(s.yErr[i] > 0)) continue;
-            const double x = px(q.x()), y0 = py(q.y() - s.yErr[i]), y1 = py(q.y() + s.yErr[i]);
+            const double x = px(q.x()), y0 = py(q.y() - s.yErr[i], s.rightAxis), y1 = py(q.y() + s.yErr[i], s.rightAxis);
             p.setPen(QPen(s.color, 1.4));
             p.drawLine(QPointF(x, y0), QPointF(x, y1));
             p.drawLine(QPointF(x - 5, y0), QPointF(x + 5, y0));
@@ -237,14 +283,14 @@ void Plot::paintEvent(QPaintEvent *) {
             const QPointF q = s.pts[i];
             if (!usable(q) || s.text[i].isEmpty()) continue;
             p.setPen(fg);
-            p.drawText(QPointF(px(q.x()) + 10, py(q.y()) + 18), s.text[i]);
+            p.drawText(QPointF(px(q.x()) + 10, py(q.y(), s.rightAxis) + 18), s.text[i]);
         }
         if (!s.markers) continue;
         const double rad = s.size > 0 ? s.size : s.pts.size() > 400 ? 1.6 : 3.2;
         for (int i = 0; i < s.pts.size(); ++i) {
             const QPointF q = s.pts[i];
             if (!usable(q)) continue;
-            const QPointF z(px(q.x()), py(q.y()));
+            const QPointF z(px(q.x()), py(q.y(), s.rightAxis));
             if (s.ring) {
                 p.setPen(QPen(s.color, 2));
                 p.setBrush(Qt::NoBrush);
@@ -287,7 +333,7 @@ void Plot::paintEvent(QPaintEvent *) {
                         havePrev = false;
                         continue;
                     }
-                    const QPointF z(px(q.x()), py(q.y()));
+                    const QPointF z(px(q.x()), py(q.y(), s.rightAxis));
                     if (box.contains(z)) ++hits;
                     else if (s.line && havePrev) {   // a line crossing the box between two points
                         const int steps = std::min(200, int(QLineF(prev, z).length() / 4));
@@ -335,7 +381,7 @@ void Plot::paintEvent(QPaintEvent *) {
             if (!s.markers) continue;
             for (const QPointF &q : s.pts) {
                 if (!usable(q)) continue;
-                const double d = std::hypot(px(q.x()) - m_mouse.x(), py(q.y()) - m_mouse.y());
+                const double d = std::hypot(px(q.x()) - m_mouse.x(), py(q.y(), s.rightAxis) - m_mouse.y());
                 if (d < best)
                     best = d, read = QStringLiteral("%1, %2").arg(m_cat.isEmpty() ? fmt(q.x()) : m_cat.value(int(std::lround(q.x()))), fmt(q.y()));
             }
@@ -348,10 +394,55 @@ void Plot::paintEvent(QPaintEvent *) {
 }
 
 void Plot::mouseMoveEvent(QMouseEvent *e) {
+    if (m_dragging) {
+        const QPointF delta = e->position() - m_mouse;
+        const QRectF r = area();
+        m_view.translate(-delta.x() * m_view.width() / r.width(), delta.y() * m_view.height() / r.height());
+    }
     m_mouse = e->position();
     update();
 }
 void Plot::leaveEvent(QEvent *) {
-    m_mouse = QPointF(-1, -1);
+    if (!m_dragging) m_mouse = QPointF(-1, -1);
     update();
+}
+
+void Plot::wheelEvent(QWheelEvent *e) {
+    const QRectF r = area();
+    if (!m_interactive || !r.contains(e->position()) || e->angleDelta().y() == 0) {
+        QWidget::wheelEvent(e);
+        return;
+    }
+    const double factor = std::pow(0.8, e->angleDelta().y() / 120.0);
+    const double width = std::clamp(m_view.width() * factor, 0.0001, 16.0);
+    const double height = std::clamp(m_view.height() * factor, 0.0001, 16.0);
+    const double x = (e->position().x() - r.left()) / r.width();
+    const double y = (r.bottom() - e->position().y()) / r.height();
+    m_view = QRectF(m_view.x() + x * (m_view.width() - width), m_view.y() + y * (m_view.height() - height), width, height);
+    e->accept();
+    update();
+}
+
+void Plot::mousePressEvent(QMouseEvent *e) {
+    if (m_interactive && e->button() == Qt::LeftButton && area().contains(e->position())) {
+        m_dragging = true;
+        m_mouse = e->position();
+        setCursor(Qt::ClosedHandCursor);
+    } else {
+        QWidget::mousePressEvent(e);
+    }
+}
+
+void Plot::mouseReleaseEvent(QMouseEvent *e) {
+    if (m_dragging && e->button() == Qt::LeftButton) {
+        m_dragging = false;
+        unsetCursor();
+    } else {
+        QWidget::mouseReleaseEvent(e);
+    }
+}
+
+void Plot::mouseDoubleClickEvent(QMouseEvent *e) {
+    if (m_interactive && e->button() == Qt::LeftButton && area().contains(e->position())) resetView();
+    else QWidget::mouseDoubleClickEvent(e);
 }

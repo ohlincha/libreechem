@@ -39,6 +39,7 @@ public:
     QVector<echem::BtsGap> gaps(const echem::BtsTestKey &k) const;
     QStringList mergedFiles(const echem::BtsTestKey &k) const;
     bool merge(const echem::CyclerData &file, echem::BtsTestKey *matched);
+    double captureTime() const;
     double progress() const { return progress_; }   // replay: fraction of the file done
     QString recordingFile() const;
     qint64 dropped() const { return dropped_; }
@@ -52,7 +53,7 @@ private:
     echem::BtsListener listener_;
     std::unique_ptr<std::thread> worker_;
     std::atomic_bool stop_{false}, running_{false};
-    std::atomic<double> progress_{0};
+    std::atomic<double> progress_{0}, replayTime_{0};
     std::atomic<qint64> dropped_{0};
     QString error_, recording_;
     echem::LiveCapture cap_;
