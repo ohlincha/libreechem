@@ -1,0 +1,43 @@
+<h2>Charge–discharge</h2>
+<p>Galvanostatic charge and discharge of a supercapacitor or battery: capacitance or capacity, series resistance,
+efficiencies and retention; and the self-discharge when the cell rests at open circuit after a charge.</p>
+<h3>Measuring</h3>
+<ul>
+<li>Constant current, alternating charge and discharge between fixed voltage limits, several cycles.</li>
+<li>At least 50 points per discharge; sample fast around the switch if the series resistance matters.</li>
+<li>Self-discharge: charge (or hold at the voltage), then open circuit for 12–24 h.</li>
+<li>Enter the active mass of both electrodes for specific values.</li>
+</ul>
+<h3>Calculation</h3>
+<ul>
+<li>Steps are found from the sign of the current: charge, discharge, rest; a step at constant voltage with a falling
+current is a hold.</li>
+<li><b>Capacitance</b> (cell): C = I / |dV/dt| from a straight line through the discharge after the IR drop [1], with
+its uncertainty from the slope. Also C = I·Δt/ΔV over the same part. For a symmetric two-electrode cell one
+electrode's specific capacitance is 4·C/m with m the mass of both electrodes [1].</li>
+<li>When the discharge is not straight (r² &lt; 0.995: battery-like or pseudocapacitive) the discharge capacity
+(mAh) is given instead; a capacitance from such a curve means little.</li>
+<li><b>ESR</b>: the voltage before the switch less the discharge line extrapolated back to the switch, divided by
+the change in current.</li>
+<li><b>Coulombic and energy efficiency</b>: discharge over charge, of ∫I dt and ∫VI dt. <b>Retention</b>: last
+cycle over first. Report cycle life, efficiency and self-discharge together with capacitance [2].</li>
+<li><b>Self-discharge</b>: the voltage at the start and end of the rest, the retention, the drop over the first
+hour, and the leakage current at the end of a hold. The decay's form is compared against V ∝ √t (diffusion
+control), an exponential (leakage through a resistance) and V ∝ log t (activation control) [3]; the forms are
+told apart reliably only over more than a decade of time.</li>
+</ul>
+<h3>What is checked</h3>
+<ul>
+<li>A file with a charge only, or no decay after a self-discharge charge.</li>
+<li>A hold that never reached its set voltage, a voltage that does not fall on discharge (short circuit, resistor,
+open leads).</li>
+<li>Too few points per discharge; one cycle only; efficiencies above 105 % or below 90 %.</li>
+<li>A short rest for self-discharge.</li>
+</ul>
+<h3>References</h3>
+<p>[1] M. D. Stoller, R. S. Ruoff, Best practice methods for determining an electrode material's performance for
+ultracapacitors, <i>Energy Environ. Sci.</i> 3 (2010) 1294.<br>
+[2] Y. Gogotsi, P. Simon, True performance metrics in electrochemical energy storage, <i>Science</i> 334 (2011)
+917.<br>
+[3] B. E. Conway, W. G. Pell, T.-C. Liu, Diagnostic analyses for mechanisms of self-discharge of electrochemical
+capacitors and batteries, <i>J. Power Sources</i> 65 (1997) 53.</p>

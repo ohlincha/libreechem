@@ -1,5 +1,6 @@
 #include "circuitview.h"
 #include "app/pages.h"
+#include "app/transientpages.h"
 #include "core/cv.h"
 
 #include <QCheckBox>
@@ -1171,6 +1172,16 @@ public:
             const double x = result_.values[0].value;
             v.series << Plot::Series{{QPointF(x, ymin), QPointF(x, ymax)}, cFit, true, false, QStringLiteral("Limit"), {}, {}};
         }
+        if (std::isfinite(wd_.onset)) {   // tangent method: baseline and tangent (|j| on the log axis, sampled)
+            Plot::Series b{{}, cRef, true, false, QString(), {}, {}}, t = b;
+            for (int k = 0; k <= 40; ++k) {
+                const double e0 = wd_.base0 + (wd_.base1 - wd_.base0) * k / 40.0, e1 = wd_.tan0 + (wd_.tan1 - wd_.tan0) * k / 40.0;
+                const double j0 = std::abs(wd_.baseA + wd_.baseB * e0) * 1e3, j1 = std::abs(wd_.tanA + wd_.tanB * e1) * 1e3;
+                if (j0 > 0) b.pts << QPointF(e0, j0);
+                if (j1 > 0) t.pts << QPointF(e1, j1);
+            }
+            v.series << b << t;
+        }
         return {v};
     }
 
@@ -1185,11 +1196,13 @@ protected:
         in.areaCm2 = area_->value() > 0 ? area_->value() : kNaN;
         in.thresholdAcm2 = thr_->value() * 1e-3;
         in.metal = metal_->currentData().toString();
-        result_ = stabilityWindow(in);
+        wd_ = WindowDetail{};
+        result_ = stabilityWindow(in, &wd_);
     }
 
 private:
     double area() const { return area_->value() > 0 ? area_->value() : c_.meta.areaCm2; }
+    WindowDetail wd_;
     FileSlot *slot_;
     QDoubleSpinBox *area_, *thr_;
     QComboBox *metal_;
@@ -1636,7 +1649,9 @@ private:
 }  // namespace
 
 QVector<Page *> makePages(QWidget *parent) {
-    return {new ImpedancePage(parent),    new ConductivityPage(parent), new MacMullinPage(parent), new TransferencePage(parent),
-            new WindowPage(parent),       new CvPage(parent),
-            new CellConstantPage(parent), new InstrumentPage(parent)};
+    QVector<Page *> pages{new ImpedancePage(parent),    new ConductivityPage(parent), new MacMullinPage(parent), new TransferencePage(parent),
+            new WindowPage(parent),       new CvPage(parent)};
+    pages << makeTransientPages(parent);   // chronoamperometry, galvanostatic cycling, charge-discharge
+    pages << QVector<Page *>{new CellConstantPage(parent), new InstrumentPage(parent)};
+    return pages;
 }

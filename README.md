@@ -17,14 +17,18 @@ it can be copied or reported, and the findings say what to do when it doesn't.
 
 - Impedance fit (equivalent circuits, Kramers–Kronig check), conductivity, MacMullin number (stacks of 1, 2, 3
   layers), transference number (Bruce–Vincent, with conditioning and spectra during the polarisation), stability
-  window, cyclic voltammetry (peaks, b-value, capacitive share, Randles–Ševčík D), cell constant and instrument check.
+  window (threshold and tangent onset), cyclic voltammetry (peaks, b-value, capacitive share, Randles–Ševčík D),
+  chronoamperometry (charge, steady state, decay time, Cottrell D), galvanostatic cycling of symmetric Na/Li cells
+  (overpotential per cycle, short circuits, Sand's transition time; V/I of a resistor), charge–discharge of
+  capacitors and batteries (capacitance, ESR, efficiencies, retention, self-discharge), cell constant and instrument
+  check.
 - Reads Gamry .DTA files and CSV. A CV run steps through several scan rates in one file; Gamry's one file per rate
   works too. An overloaded rate stops, is kept apart, and the faster rates are skipped.
 - Uncertainties (k = 1) on every result, a comparison across samples, PDF reports with all plots, inputs and findings.
 
 ![LibreEchem: cyclic voltammetry over five scan rates (simulated redox couple)](docs/libreechem.png)
 
-Command line checker: `echemcheck --summary FILE…`, `echemcheck --cv FILE…`.
+Command line checker: `echemcheck --summary FILE…`, `echemcheck --cv FILE…`, `--window`, `--ca`, `--cp`, `--gcd`.
 
 ## LibreCycler
 

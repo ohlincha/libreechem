@@ -1120,8 +1120,9 @@ Result bruceVincent(const BruceVincentInput &in, BruceVincentDetail *detail) {
 
 // ------------------------------------------------------------------ stability window
 
-Result stabilityWindow(const WindowInput &in) {
+Result stabilityWindow(const WindowInput &in, WindowDetail *detail) {
     Result r;
+    WindowDetail wd;
     const Curve &c = in.sweep;
     r.findings << checkCurve(c);
     const double area = in.areaCm2 > 0 ? in.areaCm2 : c.meta.areaCm2;
@@ -1205,9 +1206,104 @@ Result stabilityWindow(const WindowInput &in) {
                                       "potentials are as measured (vs. %2/%2⁺ in a %2|separator|steel cell).")
                            .arg(in.thresholdAcm2 * 1e3, 0, 'g', 3)
                            .arg(in.metal == QLatin1String("Li") ? QStringLiteral("Li") : QStringLiteral("Na")));
+    // the tangent method (independent of the threshold): the baseline before the rise and the steepest tangent after the
+    // threshold, crossing at the onset; x runs in the sweep's direction
+    wd.anodic = anodic;
+    wd.end = end;
+    wd.limit = reached ? limit : kNaN;
+    int kLim = -1;
+    for (int k = 0; reached && k < end; ++k)
+        if (c.v[k] == limit) {
+            kLim = k;
+            break;
+        }
+    if (kLim > 5 && end - kLim >= 6) {
+        auto x = [&](int k) { return anodic ? c.v[k] : -c.v[k]; };
+        auto j = [&](int k) { return (anodic ? c.i[k] : -c.i[k]) / area; };
+        const int w = std::max(5, (end - kLim) / 10);
+        Line best;
+        int bestK = -1;
+        for (int k = kLim; k + w <= end; ++k) {
+            QVector<double> tx, ty;
+            bool over = false;
+            for (int q = k; q < k + w; ++q) {
+                over |= c.overloadedAt(q);
+                tx << x(q), ty << j(q);
+            }
+            if (over) continue;
+            const Line l = fitLine(tx, ty);
+            if (std::isfinite(l.slope) && (bestK < 0 || l.slope > best.slope)) best = l, bestK = k;
+        }
+        // the baseline: the flattest stretch (same width) before the tangent, the last one if several are as flat
+        Line base;
+        int baseK = -1;
+        for (int k = 0; bestK >= 0 && k + w <= bestK; k += std::max(1, w / 2)) {
+            QVector<double> bx, by;
+            for (int q = k; q < k + w; ++q)
+                if (!c.overloadedAt(q)) bx << x(q), by << j(q);
+            const Line l = fitLine(bx, by);
+            if (std::isfinite(l.slope) && (baseK < 0 || std::abs(l.slope) <= std::abs(base.slope))) base = l, baseK = k;
+        }
+        if (baseK >= 0 && bestK >= 0 && best.slope > 3 * std::max(base.slope, 0.0) && best.slope > 0) {
+            const double xs = (base.intercept - best.intercept) / (best.slope - base.slope);
+            if (xs >= x(0) && xs <= x(bestK + w - 1)) {
+                const double sgn = anodic ? 1 : -1;
+                wd.onset = sgn * xs;
+                // as j(E) in the measured direction (for plotting against E)
+                wd.baseB = base.slope * sgn;
+                wd.baseA = base.intercept;
+                wd.tanB = best.slope * sgn;
+                wd.tanA = best.intercept;
+                wd.base0 = c.v[baseK];
+                wd.base1 = wd.onset;
+                wd.tan0 = wd.onset;
+                wd.tan1 = c.v[bestK + w - 1];
+            }
+        }
+        if (!std::isfinite(wd.onset))
+            r.findings << make(Finding::Note, QStringLiteral("No clear rise for the tangent method: only the threshold value is given."));
+        // a peak after the threshold: the current falls back by half
+        double runMax = 0;
+        int kMax = -1;
+        for (int k = kLim; k < end; ++k) {
+            if (c.overloadedAt(k)) continue;
+            if (j(k) > runMax) runMax = j(k), kMax = k;
+            if (kMax >= 0 && runMax > 2 * in.thresholdAcm2 && j(k) < 0.5 * runMax) {
+                wd.peak = c.v[kMax];
+                break;
+            }
+        }
+        // ... or levels off well above the threshold (within 20 % over 0.3 V) before rising to twice that (a plateau)
+        bool plateau = false;
+        for (int k = kLim; !std::isfinite(wd.peak) && k < end; ++k) {
+            if (!(j(k) > 10 * in.thresholdAcm2)) continue;
+            double lo = j(k), hi = j(k);
+            int q = k;
+            while (q + 1 < end && std::abs(c.v[q + 1] - c.v[k]) < 0.3) {
+                ++q;
+                lo = std::min(lo, j(q)), hi = std::max(hi, j(q));
+            }
+            double later = 0;   // and rises well above it afterwards
+            for (int u = q + 1; u < end; ++u) later = std::max(later, j(u));
+            if (q + 1 < end && std::abs(c.v[q] - c.v[k]) >= 0.29 && hi <= 1.2 * lo && lo > 10 * in.thresholdAcm2 && later > 2 * hi) {
+                wd.peak = c.v[k];
+                plateau = true;
+            }
+        }
+        if (std::isfinite(wd.peak))
+            r.findings << make(Finding::Warning,
+                               QStringLiteral("The current %1 at %2 V: an electrode reaction (e.g. an active cathode material or a "
+                                              "passivating film), not continuous decomposition of the electrolyte.")
+                                   .arg(plateau ? QStringLiteral("levels off (a plateau)") : QStringLiteral("passes a peak and falls again"))
+                                   .arg(wd.peak, 0, 'f', 2),
+                               QStringLiteral("Measure the stability window on an inert working electrode (stainless steel, "
+                                              "platinum, aluminium), not on a cathode."));
+    }
+    if (detail) *detail = wd;
     const QString name = reached ? (anodic ? QStringLiteral("Oxidation limit") : QStringLiteral("Reduction limit"))
                                  : (anodic ? QStringLiteral("Stable up to at least") : QStringLiteral("Stable down to at least"));
     r.values << Quantity{name, QStringLiteral("V"), limit, 0};
+    if (std::isfinite(wd.onset)) r.values << Quantity{QStringLiteral("Onset (tangent method)"), QStringLiteral("V"), wd.onset, 0};
     r.values << Quantity{QStringLiteral("Scan rate"), QStringLiteral("mV/s"), rate * 1e3, 0};
     return r;
 }
