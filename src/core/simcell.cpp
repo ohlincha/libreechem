@@ -227,27 +227,51 @@ bool SimInstrument::run(const Step &s, double ocp, const std::function<void(cons
         int cycle = 1;
         const double area = s.areaCm2 > 0 ? s.areaCm2 : 1;
         for (int ri = 0; ri < rates.size() && !stop; ++ri) {
-            const double rate = rates[ri], dt = s.vStep / rate;
+            const double rate = rates[ri], dt0 = s.vStep / rate;   // the nominal time per point (sets the grid)
             // redox cell: concentration of the reduced form on a grid from the electrode (backward Euler, the
             // Nernst equation at the surface); the solution is at rest (uniform) before each scan rate
-            std::vector<double> cr, rhs, cp;
-            double dx = 0, lam = 0;
+            std::vector<double> cr, rhs, cp, ca, cb;
+            double dx = 0;
             const int sub = 4;
             if (m_cell == RedoxCell) {
                 double span = 0;
                 for (int k = 0; k + 1 < vs.size(); ++k) span += std::abs(vs[k + 1] - vs[k]);
                 const double total = span / rate;
-                dx = std::sqrt(kDiff * dt / sub);
+                dx = std::sqrt(kDiff * dt0 / sub);
                 const int n = std::clamp(int(6 * std::sqrt(kDiff * total) / dx) + 10, 50, 20000);
                 cr.assign(n, kConc);
                 rhs.assign(n, 0);
                 cp.assign(n, 0);
-                lam = kDiff * (dt / sub) / (dx * dx);
+                ca.assign(n, 0);
+                cb.assign(n, 0);
             }
-            double iPrev = 0;
+            // one backward-Euler step from cr with the surface held at surf, into out
+            auto diffuse = [&](double surf, double lam, std::vector<double> &out) {
+                const int m = int(cr.size());
+                double *R = rhs.data(), *P = cp.data(), *O = out.data();
+                for (int j = 0; j < m; ++j) R[j] = cr[j];
+                R[1] += lam * surf;
+                R[m - 2] += lam * kConc;
+                const double bdiag = 1 + 2 * lam;
+                P[1] = -lam / bdiag;
+                R[1] /= bdiag;
+                for (int j = 2; j < m - 1; ++j) {
+                    const double den = bdiag + lam * P[j - 1];
+                    P[j] = -lam / den;
+                    R[j] = (R[j] + lam * R[j - 1]) / den;
+                }
+                O[m - 2] = R[m - 2];
+                for (int j = m - 3; j >= 1; --j) O[j] = R[j] - P[j] * O[j + 1];
+                O[0] = surf;
+                O[m - 1] = kConc;
+            };
+            auto grad = [&](const std::vector<double> &c) { return (-3 * c[0] + 4 * c[1] - c[2]) / (2 * dx); };
             for (int seg = 0; seg + 1 < vs.size() && !stop; ++seg) {
                 const double a = vs[seg], b = vs[seg + 1];
+                if (std::abs(b - a) < 1e-12) continue;   // a leg of no length
                 const int n = std::max(1, int(std::round(std::abs(b - a) / s.vStep)));
+                // the time per point from the actual step of this leg, so that the rate is the one set
+                const double dt = std::abs(b - a) / n / rate;
                 for (int k = (seg == 0 ? 0 : 1); k <= n && !stop; ++k) {
                     const double e = a + (b - a) * k / n, dir = b > a ? 1 : -1;
                     double i = 0;
@@ -260,36 +284,36 @@ bool SimInstrument::run(const Step &s, double ocp, const std::function<void(cons
                         break;
                     case SodiumCell: i = (e - ocpNow()) / (kRb + interfaceR()) + 5e-6 * rate * dir; break;
                     case RedoxCell: {
-                        // the electrode sees e less the iR drop of the last point
-                        const double eff = e - iPrev * kRu;
-                        const double surf = kConc / (1 + std::exp(kF * (eff - kE0) / kRT));   // reduced form at the surface
-                        const int m = int(cr.size());
-                        double *C = cr.data(), *R = rhs.data(), *P = cp.data();
-                        if (seg > 0 || k > 0)
-                            for (int ss = 0; ss < sub; ++ss) {
-                                // tridiagonal: -lam c[j-1] + (1+2lam) c[j] - lam c[j+1] = old c[j]; c[0] = surf, c[m-1] = bulk
-                                for (int j = 0; j < m; ++j) R[j] = C[j];
-                                R[1] += lam * surf;
-                                R[m - 2] += lam * kConc;
-                                const double bdiag = 1 + 2 * lam;
-                                P[1] = -lam / bdiag;
-                                R[1] /= bdiag;
-                                for (int j = 2; j < m - 1; ++j) {
-                                    const double den = bdiag + lam * P[j - 1];
-                                    P[j] = -lam / den;
-                                    R[j] = (R[j] + lam * R[j - 1]) / den;
-                                }
-                                C[m - 2] = R[m - 2];
-                                for (int j = m - 3; j >= 1; --j) C[j] = R[j] - P[j] * C[j + 1];
-                                C[0] = surf;
-                                cr[m - 1] = kConc;
+                        // the electrode sees e less the iR drop of this current: the diffusion step is linear in the
+                        // surface concentration, so solve for surface held empty and full, then find the surface
+                        // concentration consistent with the Nernst equation at e − i·Ru (bisection; monotonic)
+                        const double cap = kCdl * area * rate * dir;
+                        const double lam = kDiff * (dt / sub) / (dx * dx);
+                        auto solveSurf = [&](double ia, double ib) {   // current = ia + (ib − ia)·surf/kConc
+                            double lo = 0, hi = kConc;
+                            for (int it = 0; it < 60; ++it) {
+                                const double mid = (lo + hi) / 2, cur = ia + (ib - ia) * mid / kConc + cap;
+                                const double nernst = kConc / (1 + std::exp(kF * (e - cur * kRu - kE0) / kRT));
+                                (mid > nernst ? hi : lo) = mid;
                             }
-                        else
+                            return (lo + hi) / 2;
+                        };
+                        double surf;
+                        if (seg > 0 || k > 0) {
+                            for (int ss = 0; ss < sub; ++ss) {
+                                diffuse(0, lam, ca);
+                                diffuse(kConc, lam, cb);
+                                const double ia = kF * area * kDiff * grad(ca), ib = kF * area * kDiff * grad(cb);
+                                surf = solveSurf(ia, ib);
+                                const double f = surf / kConc;
+                                for (size_t j = 0; j < cr.size(); ++j) cr[j] = ca[j] + (cb[j] - ca[j]) * f;
+                            }
+                        } else {   // the first point: no time has passed, no faradaic current yet
+                            surf = kConc / (1 + std::exp(kF * (e - cap * kRu - kE0) / kRT));
                             cr[0] = surf;
+                        }
                         // oxidation current: the reduced form diffusing in to the surface
-                        const double grad = (-3 * cr[0] + 4 * cr[1] - cr[2]) / (2 * dx);
-                        i = kF * area * kDiff * grad + kCdl * area * rate * dir;
-                        iPrev = i;
+                        i = kF * area * kDiff * grad(cr) + cap;
                         break;
                     }
                     }

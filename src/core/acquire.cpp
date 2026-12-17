@@ -5,7 +5,9 @@
 #include <QFileInfo>
 #include <QSaveFile>
 #include <QTextStream>
+#include <chrono>
 #include <cmath>
+#include <thread>
 
 namespace echem {
 
@@ -29,7 +31,8 @@ QVector<double> sweepRates(const Step &s) {
 }
 
 bool runSweepRates(Instrument &inst, const Step &s, double ocp, const std::function<void(const Point &)> &onPoint,
-                   const std::atomic_bool &stop, RateRun *out, QString *error) {
+                   const std::atomic_bool &stop, RateRun *out, QString *error,
+                   const std::function<void(bool, int)> &onRateEnd) {
     double tOff = 0, skipFrom = INFINITY;
     int cOff = 0;
     for (double r : sweepRates(s)) {
@@ -42,9 +45,17 @@ bool runSweepRates(Instrument &inst, const Step &s, double ocp, const std::funct
         one.rates.clear();
         one.rate = r;
         QVector<Point> part;
-        std::atomic_bool halt{false};
+        // the instrument's own halt: set by an overload, and by the user's Stop at once (also between points)
+        std::atomic_bool halt{false}, running{true};
+        std::thread watch([&] {
+            while (running) {
+                if (stop) halt = true;
+                std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            }
+        });
         int run = 0;
         bool over = false;
+        QString err;
         const bool ok = inst.run(
             one, ocp,
             [&](const Point &p0) {
@@ -56,20 +67,28 @@ bool runSweepRates(Instrument &inst, const Step &s, double ocp, const std::funct
                 onPoint(p);
                 run = p.overload ? run + 1 : 0;
                 if (run >= 3) over = true, halt = true;   // not a flag while the range switches: a real overload
-                if (stop) halt = true;
             },
-            halt, error);
+            halt, &err);
+        running = false;
+        watch.join();
         if (over) {
-            out->overRate = r;
-            out->overPts = part;
+            out->overloads << RateRun::Overload{r, part};
             skipFrom = std::min(skipFrom, r);
-            if (error) error->clear();
+            if (onRateEnd) onRateEnd(true, int(part.size()));
             continue;
         }
-        if (!ok && error && !error->isEmpty()) return false;
-        out->pts += part;
-        if (stop) break;   // stopped during this rate: its points are kept (the file is marked aborted)
-        out->done << r;
+        out->pts += part;   // kept also when stopped or failed part-way
+        if (!part.isEmpty()) out->done << r;
+        if (onRateEnd) onRateEnd(false, int(part.size()));
+        if (!ok && !err.isEmpty()) {
+            out->cutShort = true;
+            if (error) *error = err;
+            return false;
+        }
+        if (stop) {
+            out->cutShort = true;
+            break;
+        }
         if (!part.isEmpty()) {
             tOff = part.last().t + s.vStep / r;
             cOff = part.last().cycle;

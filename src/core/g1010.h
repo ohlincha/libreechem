@@ -25,12 +25,14 @@ struct Message {
 uint8_t checksum(const QByteArray &msg);   // over every byte but the sum itself
 bool checksumOk(const QByteArray &msg);    // true also when the sum is 0 (not filled in)
 
-// a message: header + payload (the sum left 0, as the computer sends it)
+constexpr int MaxPayload = 255 - 6;   // the length byte counts the whole message
+// a message: header + payload (the sum left 0, as the computer sends it); empty when the payload is too long
 QByteArray encode(uint8_t tag, uint16_t code, const QByteArray &payload);
 // the common 12-byte setting: two zero bytes, then a 32-bit value
 QByteArray setInt(uint8_t tag, uint16_t code, int32_t value);
 QByteArray setFloat(uint8_t tag, uint16_t code, float value);
 
+// numbers at a byte offset; a read that would run past the end gives 0, such a write does nothing
 void putInt(QByteArray &b, int at, int32_t v);
 void putFloat(QByteArray &b, int at, float v);
 int32_t getInt(const QByteArray &b, int at);

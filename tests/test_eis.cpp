@@ -206,6 +206,82 @@ private slots:
         QVERIFY(has(bruceVincent(in).findings, Finding::Stop, QStringLiteral("steady state")));
     }
 
+    // a Bruce–Vincent set with known t+ = 0.40 (Rb 20, Ri 80 -> riss, ΔV 10 mV), for the review findings below
+    static BruceVincentInput bvSet(double riss, double *issOut = nullptr) {
+        const double rb = 20, ri0 = 80, dV = 0.010, t = 0.40, i0 = dV / (rb + ri0);
+        const double iss = t * i0 * dV / (dV - i0 * ri0 + t * i0 * riss);
+        if (issOut) *issOut = iss;
+        BruceVincentInput in;
+        in.before = synth(QStringLiteral("R0-p(R1,Q1)-W1"), {rb, ri0, 5e-6, 0.9, 30}, 1e6, 0.1);
+        in.after = synth(QStringLiteral("R0-p(R1,Q1)-W1"), {rb, riss, 5e-6, 0.9, 30}, 1e6, 0.1);
+        for (int k = 0; k <= 400; ++k) {
+            const double tt = k * 25.0;
+            in.polarisation.t << tt;
+            in.polarisation.v << dV;
+            in.polarisation.i << iss + (i0 - iss) * std::exp(-tt / 600);
+        }
+        in.symmetricMetalCell = true;
+        return in;
+    }
+    static EisData duringSpectrum(double ri, double tpol, const QString &name) {
+        EisData e = synth(QStringLiteral("R0-p(R1,Q1)-W1"), {20, ri, 5e-6, 0.9, 30}, 1e6, 0.1);
+        if (std::isfinite(tpol)) e.meta.settings.insert(QStringLiteral("TPOL"), QString::number(tpol));
+        e.meta.path = name;
+        return e;
+    }
+    void bruceVincentOneDuringSpectrum() {
+        // #6: one spectrum during the run is compared with the end, not taken as steady on its own; spectra are
+        // ordered by their polarisation time, not by name
+        BruceVincentInput in = bvSet(90);
+        in.during << duringSpectrum(40, 6000, QStringLiteral("hold spectrum 1.DTA"));   // t+ ≈ 0.20 then
+        BruceVincentDetail d;
+        Result r = bruceVincent(in, &d);
+        QVERIFY(has(r.findings, Finding::Warning, QStringLiteral("not steady")));
+        QVERIFY(!has(r.findings, Finding::Note, QStringLiteral("Steady")));
+        in.during.clear();
+        in.during << duringSpectrum(90, 8000, QStringLiteral("hold spectrum 10.DTA")) << duringSpectrum(90, 4000, QStringLiteral("hold spectrum 2.DTA"));
+        r = bruceVincent(in, &d);
+        QCOMPARE(d.duringT.size(), 3);
+        QVERIFY(d.duringT[0] < d.duringT[1] && d.duringT[1] < d.duringT[2]);
+        QVERIFY(has(r.findings, Finding::Note, QStringLiteral("Steady")));
+    }
+    void bruceVincentUnusableDuringKeepsStop() {
+        // #7: a 60 % interface change stays blocked unless checked spectra show t+ steady
+        BruceVincentInput in = bvSet(130);
+        QVERIFY(has(bruceVincent(in).findings, Finding::Stop, QStringLiteral("interface resistance changed")));
+        in.during << duringSpectrum(130, kNaN, QStringLiteral("no time.DTA"));
+        QVERIFY(has(bruceVincent(in).findings, Finding::Stop, QStringLiteral("interface resistance changed")));
+        EisData aborted = duringSpectrum(130, 6000, QStringLiteral("aborted.DTA"));
+        aborted.meta.aborted = true;
+        in.during = {aborted};
+        const Result r = bruceVincent(in);
+        QVERIFY(has(r.findings, Finding::Stop, QStringLiteral("interface resistance changed")));
+        QVERIFY(has(r.findings, Finding::Warning, QStringLiteral("left out")));
+        QVERIFY(!r.reportable());
+    }
+    void bruceVincentAfterBias() {
+        // #18: the spectrum after at another bias than the hold is blocked
+        BruceVincentInput in = bvSet(90);
+        in.polarisation.meta.settings.insert(QStringLiteral("VSTEP1"), QStringLiteral("0.01 T"));
+        in.polarisation.meta.settings.insert(QStringLiteral("TSTEP1"), QStringLiteral("10000"));
+        in.after.meta.settings.insert(QStringLiteral("VDC"), QStringLiteral("0.01 T"));
+        QVERIFY(!has(bruceVincent(in).findings, Finding::Stop, QStringLiteral("spectrum after was taken at")));
+        in.after.meta.settings.insert(QStringLiteral("VDC"), QStringLiteral("-0.01 T"));
+        const Result r = bruceVincent(in);
+        QVERIFY(has(r.findings, Finding::Stop, QStringLiteral("spectrum after was taken at")));
+        QVERIFY(!r.reportable());
+    }
+    void bruceVincentReferenceSign() {
+        // #19: -10 mV against the reference with the open circuit at +20 mV is 30 mV across the cell
+        BruceVincentInput in = bvSet(90);
+        for (double &v : in.polarisation.v) v = -0.010;
+        in.polarisation.meta.settings.insert(QStringLiteral("VSTEP1"), QStringLiteral("-0.01 F"));
+        in.polarisation.meta.settings.insert(QStringLiteral("TSTEP1"), QStringLiteral("10000"));
+        in.before.meta.settings.insert(QStringLiteral("EOC"), QStringLiteral("0.02"));
+        const Result r = bruceVincent(in);
+        QVERIFY(has(r.findings, Finding::Stop, QStringLiteral("the cell saw about 30 mV")));
+    }
+
     void stabilityWindowSweep() {
         Curve c;
         for (int k = 0; k <= 300; ++k) {   // 3.0 -> 6.0 V at 1 mV/s; exponential breakdown near 4.6 V
@@ -442,6 +518,39 @@ private slots:
         // a file with one rate stays whole
         QCOMPARE(splitByRate(parts[0]).size(), 1);
     }
+    void cvSplitRates() {
+        // vendor-like data without a cycle column: 10 then 20 mV/s, each from 0.2 V (a jump back to the start between
+        // rates), 2 cycles 0.2 -> 0.8 -> 0 -> 0.8 ...; then 100 and 105 mV/s kept apart; an LSV never split
+        auto tri = [](Curve *c, double rate, double vInit, int cycles, double *t) {
+            QVector<double> vs{vInit, 0.8};
+            for (int k = 0; k < cycles; ++k) vs << 0.0 << (k + 1 < cycles ? 0.8 : 0.0);
+            for (int g = 0; g + 1 < vs.size(); ++g) {
+                const int n = int(std::round(std::abs(vs[g + 1] - vs[g]) / 0.002));
+                for (int k = (g == 0 ? 0 : 1); k <= n; ++k) {
+                    c->v << vs[g] + (vs[g + 1] - vs[g]) * k / n;
+                    c->t << *t;
+                    c->i << 1e-6 * std::sin(c->v.last() * 7);
+                    *t += 0.002 / rate;
+                }
+            }
+        };
+        Curve c;
+        double t = 0;
+        tri(&c, 0.010, 0.2, 2, &t);
+        tri(&c, 0.020, 0.2, 2, &t);
+        QVector<Curve> parts = splitByRate(c);
+        QCOMPARE(parts.size(), 2);
+        QVERIFY(std::abs(parts[0].scanRate - 0.010) < 1e-4);
+        QVERIFY(std::abs(parts[1].scanRate - 0.020) < 1e-4);
+        Curve d;
+        t = 0;
+        tri(&d, 0.100, 0.0, 2, &t);
+        tri(&d, 0.105, 0.0, 2, &t);
+        QCOMPARE(splitByRate(d).size(), 2);
+        Curve l = c;
+        l.meta.experiment = QStringLiteral("LSV");
+        QCOMPARE(splitByRate(l).size(), 1);
+    }
     void cvRatesOverload() {
         // an instrument whose current overloads from 50 mV/s: 50 mV/s stops at the overload and is kept apart, 100 and
         // 200 are skipped, the slower 5 mV/s after them still runs (a short range flag does not count)
@@ -471,8 +580,9 @@ private slots:
         QVERIFY(runSweepRates(fake, st, 0, [](const Point &) {}, stop, &rr, &err));
         QCOMPARE(rr.done, (QVector<double>{0.01, 0.02, 0.005}));
         QCOMPARE(rr.skipped, (QVector<double>{0.1, 0.2}));
-        QCOMPARE(rr.overRate, 0.05);
-        QCOMPARE(rr.overPts.size(), 43);   // up to the third overloaded point
+        QCOMPARE(rr.overloads.size(), 1);
+        QCOMPARE(rr.overloads[0].rate, 0.05);
+        QCOMPARE(rr.overloads[0].pts.size(), 43);   // up to the third overloaded point
         QCOMPARE(rr.pts.size(), 300);
         QCOMPARE(rr.pts.last().cycle, 6);  // cycles run on across rates
         QVERIFY(rr.pts[100].t > rr.pts[99].t);

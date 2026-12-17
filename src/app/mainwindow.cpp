@@ -373,6 +373,8 @@ void MainWindow::runFinished(bool completed, const QString &error) {
     // their checks say they are incomplete
     const echem::Sequence &seq = runner_->sequence();
     if (seq.page >= 0 && seq.page < pages_.size() && !runner_->analysedFiles().isEmpty()) {
+        // a run's files replace whatever the page held: never mixed with an earlier run or cell
+        pages_[seq.page]->clearData();
         pages_[seq.page]->setSample(runner_->cell().name);
         openFiles(seq.page, runner_->analysedFiles());
     }

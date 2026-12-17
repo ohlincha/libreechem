@@ -165,8 +165,21 @@ CvPeak findPeak(const Curve &c, const CvSweep &sw) {
         p.ip = s * (iPk - (p.baseA + p.baseB * p.ep));
         if (!(p.ip > 0)) continue;
         p.found = true;
-        for (int j = std::max(sw.first, kk0 - 2); j <= std::min(sw.last, kk0 + 2); ++j) {
+        // overloads anywhere in the points the peak and its baseline were read from
+        for (int j = std::max(sw.first, kk0 - h - w); j <= std::min(sw.last, kk0 + h + w); ++j)
             if (c.overloadedAt(j)) p.overloaded = true;
+        if (js >= 0)
+            for (int j = std::max(s0, js - L / 2); j <= std::min(k - m, js + L / 2); ++j)
+                if (c.overloadedAt(sw.first + j)) p.overloaded = true;
+        // at the current limit: the peak's current within 2 % of the largest the instrument was set to measure
+        if (c.maxCurrent > 0 && std::abs(p.iRaw) >= 0.98 * c.maxCurrent) p.clipped = true;
+        // or a flat top: the raw current pinned at its extreme for five points or more
+        {
+            int pinned = 0;
+            const double ext = s * iPk;
+            for (int j = std::max(sw.first, kk0 - 3 * h); j <= std::min(sw.last, kk0 + 3 * h); ++j)
+                if (std::isfinite(c.i[j]) && std::abs(s * c.i[j] - ext) <= 1e-9 * std::max(1e-12, std::abs(ext)) + 0.0005 * std::abs(ext)) ++pinned;
+            if (pinned >= 5 && pinned >= (6 * h + 1) / 2) p.clipped = true;
         }
         if (!best.found || p.ip > best.ip) best = p;
     }
@@ -183,8 +196,11 @@ struct Interp {
         std::sort(pts.begin(), pts.end());
         for (const auto &q : pts) e << q.first, i << q.second;
     }
-    double at(double x) const {
-        if (e.size() < 2 || x < e.first() || x > e.last()) return kNaN;
+    double at(double x) const {   // NaN outside the sweep
+        if (e.size() < 2 || !std::isfinite(x)) return kNaN;
+        const double tol = 1e-9 * std::max(1.0, std::abs(e.last() - e.first()));   // the range's own ends (rounding)
+        if (x < e.first() - tol || x > e.last() + tol) return kNaN;
+        x = std::clamp(x, e.first(), e.last());
         const int k = int(std::upper_bound(e.begin(), e.end(), x) - e.begin());
         if (k <= 0) return i.first();
         if (k >= e.size()) return i.last();
@@ -210,21 +226,81 @@ double scanRateOf(const Curve &c) {
     return rs[rs.size() / 2] > 0 ? rs[rs.size() / 2] : kNaN;
 }
 
+namespace {
+// a part of a curve, points a..b, cycles from 1, at this rate
+Curve cvPart(const Curve &c, int a, int b, double rate) {
+    const int n = int(c.v.size());
+    Curve p;
+    p.meta = c.meta;
+    p.maxCurrent = c.maxCurrent;
+    auto slice = [&](const auto &src, auto &dst) {
+        if (src.size() == n) dst = src.mid(a, b - a + 1);
+    };
+    slice(c.t, p.t);
+    slice(c.v, p.v);
+    slice(c.i, p.i);
+    slice(c.cycle, p.cycle);
+    slice(c.range, p.range);
+    slice(c.over, p.over);
+    if (!p.cycle.isEmpty()) {
+        const int c0 = *std::min_element(p.cycle.begin(), p.cycle.end());
+        for (int &x : p.cycle) x -= c0 - 1;
+    }
+    p.scanRate = rate;
+    p.part = QStringLiteral("%1 mV/s").arg(rate * 1e3, 0, 'g', 3);
+    return p;
+}
+// a sweep's rate: the median point-to-point |dE/dt| inside it (the ends and any jump between rates left out)
+double sweepRate(const Curve &c, const CvSweep &s) {
+    const int len = s.last - s.first;
+    const int a = s.first + std::max(1, len / 10), b = s.last - std::max(1, len / 10);
+    QVector<double> r;
+    for (int k = a + 1; k <= b; ++k)
+        if (c.t[k] > c.t[k - 1] && std::isfinite(c.v[k]) && std::isfinite(c.v[k - 1]))
+            r << std::abs((c.v[k] - c.v[k - 1]) / (c.t[k] - c.t[k - 1]));
+    if (r.size() < 3) return kNaN;
+    std::nth_element(r.begin(), r.begin() + r.size() / 2, r.end());
+    return r[r.size() / 2];
+}
+}  // namespace
+
 QVector<Curve> splitByRate(const Curve &c) {
     const int n = int(c.v.size());
-    if (n < 6 || c.t.size() != n) return {c};
+    if (n < 6 || c.t.size() != n || c.meta.experiment == QLatin1String("LSV")) return {c};
+    // our own files: the rates in turn (SCANRATES) and each rate's cycles numbered on (CYCLES per rate): exact
+    const QStringList listed = c.meta.settings.value(QStringLiteral("SCANRATES")).split(' ', Qt::SkipEmptyParts);
+    const int perRate = int(c.meta.setting(QStringLiteral("CYCLES")));
+    if (listed.size() > 1 && perRate > 0 && c.cycle.size() == n) {
+        QVector<Curve> out;
+        int a = 0;
+        for (int r = 0; r < listed.size() && a < n; ++r) {
+            const int lastCycle = (r + 1) * perRate;
+            int b = a;
+            while (b + 1 < n && c.cycle[b + 1] <= lastCycle) ++b;
+            const double rate = listed[r].toDouble() * 1e-3;
+            if (b > a && rate > 0) out << cvPart(c, a, b, rate);
+            a = b + 1;
+        }
+        if (out.size() > 1) return out;
+        if (out.size() == 1) return {c};
+    }
+    // other files: a new rate where the sweeps' rate changes by more than 3 % and stays changed (two sweeps or more)
     const QVector<CvSweep> sw = splitSweeps(c, 0, n - 1);
-    // each sweep's rate from its ends; a new group where it differs from the group's by more than 10 %
     struct G { int first; QVector<double> rates; };
     QVector<G> groups;
     for (const CvSweep &s : sw) {
-        const double dt = c.t[s.last] - c.t[s.first];
-        if (!(dt > 0) || s.last - s.first < 3) continue;
-        const double r = std::abs(c.v[s.last] - c.v[s.first]) / dt;
+        if (s.last - s.first < 8) continue;
+        const double r = sweepRate(c, s);
         if (!(r > 0)) continue;
-        if (groups.isEmpty() || std::abs(r / groups.last().rates.first() - 1) > 0.1) groups << G{s.first, {}};
+        if (groups.isEmpty() || std::abs(r / groups.last().rates.first() - 1) > 0.03) groups << G{s.first, {}};
         groups.last().rates << r;
     }
+    for (int g = groups.size() - 1; g >= 0 && groups.size() > 1; --g)   // a lone sweep is not a rate of its own
+        if (groups[g].rates.size() < 2) {
+            if (g > 0) groups[g - 1].rates += groups[g].rates;
+            else groups[1].first = groups[0].first, groups[1].rates = groups[0].rates + groups[1].rates;
+            groups.removeAt(g);
+        }
     if (groups.size() < 2) return {c};
     groups.first().first = 0;
     // with a cycle column, a rate starts with a new cycle: put the boundary there (the lowest point of a turn is
@@ -240,29 +316,11 @@ QVector<Curve> splitByRate(const Curve &c) {
     for (int g = 0; g < groups.size(); ++g) {
         // the turning point between two rates ends the earlier part (it was measured at the earlier rate)
         const int a = g == 0 ? 0 : groups[g].first + 1, b = g + 1 < groups.size() ? groups[g + 1].first : n - 1;
-        Curve p;
-        p.meta = c.meta;
-        p.maxCurrent = c.maxCurrent;
-        auto slice = [&](const auto &src, auto &dst) {
-            if (src.size() == n) dst = src.mid(a, b - a + 1);
-        };
-        slice(c.t, p.t);
-        slice(c.v, p.v);
-        slice(c.i, p.i);
-        slice(c.cycle, p.cycle);
-        slice(c.range, p.range);
-        slice(c.over, p.over);
-        if (!p.cycle.isEmpty()) {   // cycles from 1 in each part
-            const int c0 = *std::min_element(p.cycle.begin(), p.cycle.end());
-            for (int &x : p.cycle) x -= c0 - 1;
-        }
         QVector<double> rs = groups[g].rates;
         std::sort(rs.begin(), rs.end());
         const double r = rs[rs.size() / 2];
         const double mag = std::pow(10.0, std::floor(std::log10(r)) - 2);   // three significant digits
-        p.scanRate = std::round(r / mag) * mag;
-        p.part = QStringLiteral("%1 mV/s").arg(p.scanRate * 1e3, 0, 'g', 3);
-        out << p;
+        out << cvPart(c, a, b, std::round(r / mag) * mag);
     }
     return out;
 }
@@ -372,18 +430,25 @@ Result cyclicVoltammetry(const CvInput &in, CvDetail *detail) {
                                                                    "checked.")),
                                QStringLiteral("The first cycle often differs (surface films, wetting); run three or more."));
         }
+        // one of several rates overloaded at a peak: the whole rate is left out (both peaks, the capacitive share, the
+        // rate coverage); the others carry the result
+        const bool badA = cd.anodic.found && (cd.anodic.overloaded || cd.anodic.clipped);
+        const bool badC = cd.cathodic.found && (cd.cathodic.overloaded || cd.cathodic.clipped);
+        if (multi && (badA || badC)) {
+            r.findings << make(Finding::Warning,
+                               tag(c, QStringLiteral("The current is %1 at the %2 peak: this scan rate is left out of the results.")
+                                          .arg((badA ? cd.anodic.clipped : cd.cathodic.clipped) ? QStringLiteral("at the current limit")
+                                                                                                : QStringLiteral("overloaded"),
+                                               badA && badC ? QStringLiteral("anodic and cathodic") : badA ? QStringLiteral("anodic") : QStringLiteral("cathodic"))),
+                               QStringLiteral("For this rate, measure again with a higher current range (or a smaller electrode)."));
+            cd.excluded = true;
+            cd.anodic.found = cd.cathodic.found = false;
+            d.curves << cd;
+            continue;
+        }
         for (CvPeak *p : {&cd.anodic, &cd.cathodic}) {
             if (!p->found) continue;
             const QString which = p->anodic ? QStringLiteral("anodic") : QStringLiteral("cathodic");
-            if ((p->overloaded || p->clipped) && multi) {
-                // one of several scan rates: left out, the others carry the result
-                r.findings << make(Finding::Warning,
-                                   tag(c, QStringLiteral("The %1 peak is %2: this scan rate is left out of the results.")
-                                              .arg(which, p->clipped ? QStringLiteral("at the current limit") : QStringLiteral("overloaded"))),
-                                   QStringLiteral("For this rate, measure again with a higher current range (or a smaller electrode)."));
-                p->found = false;
-                continue;
-            }
             if (p->overloaded || p->clipped)
                 r.findings << make(Finding::Stop,
                                    tag(c, QStringLiteral("The %1 peak is %2: its current is not measured.")
@@ -401,24 +466,32 @@ Result cyclicVoltammetry(const CvInput &in, CvDetail *detail) {
     }
 
     // ---- scan rates
-    QVector<int> order;   // curves by scan rate
+    QVector<int> order;   // the curves used (not left out), by scan rate
     bool ratesKnown = true;
     for (int f = 0; f < nc; ++f) {
+        if (d.curves[f].excluded) continue;
         order << f;
         if (!(d.curves[f].rate > 0)) ratesKnown = false;
     }
+    if (order.isEmpty()) {
+        r.findings << make(Finding::Stop, QStringLiteral("Every scan rate is overloaded at a peak: nothing to report."),
+                           QStringLiteral("Measure again with a higher current range (or a smaller electrode)."));
+        if (detail) *detail = d;
+        return r;
+    }
+    const int nu = int(order.size());   // curves used
     if (multi && !ratesKnown)
         r.findings << make(Finding::Stop, QStringLiteral("The scan rate of a voltammogram is unknown."),
                            QStringLiteral("Enter it in the table."));
     std::sort(order.begin(), order.end(), [&](int a, int b) { return d.curves[a].rate < d.curves[b].rate; });
     int distinct = 0;
     double vmin = INFINITY, vmax = 0;
-    for (int f = 0; f < nc; ++f)
+    for (int f : order)
         if (d.curves[f].rate > 0) vmin = std::min(vmin, d.curves[f].rate), vmax = std::max(vmax, d.curves[f].rate);
     for (int j = 0; j < order.size(); ++j)
         if (d.curves[order[j]].rate > 0 && (j == 0 || std::abs(d.curves[order[j]].rate / d.curves[order[j - 1]].rate - 1) > 0.02))
             ++distinct;
-    if (multi && ratesKnown && distinct < nc)
+    if (multi && ratesKnown && distinct < nu)
         r.findings << make(Finding::Warning, QStringLiteral("Two voltammograms have the same scan rate."),
                            QStringLiteral("Each file should be a different scan rate."));
     const bool rateSeries = multi && ratesKnown && distinct >= 3 && vmax / vmin >= 4;
@@ -433,7 +506,19 @@ Result cyclicVoltammetry(const CvInput &in, CvDetail *detail) {
             const CvPeak &p = anodic ? cd.anodic : cd.cathodic;
             if (p.found && cd.rate > 0) x << std::log10(cd.rate), y << std::log10(p.ip);
         }
-        if (x.size() < 3) return;
+        // the rates that have this peak must themselves span the range (a rate without the peak does not count)
+        QVector<double> xs = x;
+        std::sort(xs.begin(), xs.end());
+        int dx = xs.isEmpty() ? 0 : 1;
+        for (int j = 1; j < xs.size(); ++j)
+            if (xs[j] - xs[j - 1] > std::log10(1.02)) ++dx;
+        if (dx < 3 || xs.last() - xs.first() < std::log10(4.0)) {
+            if (!x.isEmpty())
+                r.findings << make(Finding::Note, QStringLiteral("No b for the %1 peak: it is found at too few scan rates (three or "
+                                                                 "more spanning a factor of four are needed).")
+                                                      .arg(anodic ? QStringLiteral("anodic") : QStringLiteral("cathodic")));
+            return;
+        }
         const Fit1 l = line(x, y);
         *b = l.slope, *bErr = l.slopeErr, *loga = l.intercept;
         const QString which = anodic ? QStringLiteral("anodic") : QStringLiteral("cathodic");
@@ -490,41 +575,46 @@ Result cyclicVoltammetry(const CvInput &in, CvDetail *detail) {
     // ---- Dunn: i(E) = k1·v + k2·v^½ over the anodic sweeps
     d.capShare = QVector<double>(nc, kNaN);
     if (rateSeries) {
-        QVector<Interp> ip;
+        QVector<Interp> ip;   // per used curve (order)
         double lo = -INFINITY, hi = INFINITY, minSpan = INFINITY;
-        for (const CvCurveDetail &cd : d.curves) {
+        for (int f : order) {
+            const CvCurveDetail &cd = d.curves[f];
             const CvSweep *s = nullptr;
             for (const CvSweep &x : cd.sweeps)
                 if (x.anodic) s = &x;
             if (!s) break;
-            ip << Interp(in.curves[int(ip.size())], *s);
+            ip << Interp(in.curves[f], *s);
             if (ip.last().e.size() < 2) break;
             lo = std::max(lo, ip.last().e.first());
             hi = std::min(hi, ip.last().e.last());
             minSpan = std::min(minSpan, ip.last().e.last() - ip.last().e.first());
         }
-        if (ip.size() == nc && hi - lo >= 0.5 * minSpan) {
+        if (ip.size() == nu && hi - lo >= 0.5 * minSpan) {
             const int m = 101;
             int bad = 0;
-            QVector<double> sumCap(nc, 0), sumAll(nc, 0);
+            QVector<double> sumCap(nu, 0), sumAll(nu, 0);
             for (int g = 0; g < m; ++g) {
                 const double e = lo + (hi - lo) * g / (m - 1);
                 QVector<double> x, y, cur;
-                for (int f = 0; f < nc; ++f) {
-                    const double i = ip[f].at(e), v = d.curves[f].rate;
+                bool ok = true;
+                for (int u = 0; u < nu; ++u) {
+                    const double i = ip[u].at(e), v = d.curves[order[u]].rate;
+                    if (!std::isfinite(i)) ok = false;
                     x << std::sqrt(v), y << i / std::sqrt(v), cur << i;
                 }
+                if (!ok) continue;   // a potential not covered by every sweep
                 const Fit1 l = line(x, y);
                 d.dunnE << e, d.dunnK1 << l.slope, d.dunnK2 << l.intercept;
                 double mean = 0;
                 for (double i : cur) mean += i;
                 if (l.slope * mean < 0 || l.intercept * mean < 0) ++bad;
-                for (int f = 0; f < nc; ++f) {
-                    sumCap[f] += std::abs(l.slope * d.curves[f].rate);
-                    sumAll[f] += std::abs(cur[f]);
+                for (int u = 0; u < nu; ++u) {
+                    sumCap[u] += std::abs(l.slope * d.curves[order[u]].rate);
+                    sumAll[u] += std::abs(cur[u]);
                 }
             }
-            for (int f = 0; f < nc; ++f) d.capShare[f] = sumAll[f] > 0 ? std::min(1.0, sumCap[f] / sumAll[f]) : kNaN;
+            for (int u = 0; u < nu; ++u)
+                d.capShare[order[u]] = sumAll[u] > 0 && std::isfinite(sumCap[u]) ? std::min(1.0, sumCap[u] / sumAll[u]) : kNaN;
             if (bad > 0.2 * m)
                 r.findings << make(Finding::Warning,
                                    QStringLiteral("At %1 % of the potentials the current does not split into a positive k1·v and "
@@ -565,7 +655,11 @@ Result cyclicVoltammetry(const CvInput &in, CvDetail *detail) {
                     const CvPeak &p = anodic ? cd.anodic : cd.cathodic;
                     if (p.found) x << std::sqrt(cd.rate), y << p.ip;
                 }
-                if (x.size() < 2) return;
+                {   // two different rates or more that have this peak
+                    double xmin = INFINITY, xmax = 0;
+                    for (double q : x) xmin = std::min(xmin, q), xmax = std::max(xmax, q);
+                    if (x.size() < 2 || !(xmax > 1.01 * xmin)) return;
+                }
                 const Fit1 l = line(x, y);
                 if (!(l.slope > 0)) return;
                 *D = std::pow(l.slope / k, 2);

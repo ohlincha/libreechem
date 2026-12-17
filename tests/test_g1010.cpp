@@ -6,33 +6,44 @@
 
 using namespace echem::g1010;
 
+namespace {
+// a stand-in instrument: answers every request with code + 1, same tag and id; the identification record (0x0305)
+// is idLength bytes long
+struct Fake : echem::G1010Link::Transport {
+    QList<QByteArray> sent;
+    QByteArray pending;
+    int idLength = 0x3e;
+    bool write(const QByteArray &b, QString *) override {
+        sent << b;
+        QByteArray a = b.left(12);   // answer: code + 1, same tag and id
+        a[5] = char(uint8_t(a[5]) + 1);
+        if (b.mid(4, 2) == QByteArray::fromHex("0305")) {
+            a = b.left(12) + QByteArray(0x3e - 12, '\0');
+            a[5] = 0x06;
+            a[0x11] = 0x30;
+            a.replace(0x1c, 5, "12345");
+            a.replace(0x27, 4, "4.50");
+            a.replace(0x2e, 14, "Interface1010E");
+            a.truncate(idLength);
+        }
+        a[0] = char(a.size());
+        a[1] = char(checksum(a));
+        pending += a;
+        return true;
+    }
+    QByteArray read(int, QString *) override {
+        QByteArray b;
+        b.swap(pending);
+        return b;
+    }
+};
+}  // namespace
+
 class TestG1010 : public QObject {
     Q_OBJECT
 private slots:
     // the connect sequence, byte for byte as the vendor software sends it (logged against a stand-in instrument)
     void handshake() {
-        struct Fake : echem::G1010Link::Transport {
-            QList<QByteArray> sent;
-            QByteArray pending;
-            bool write(const QByteArray &b, QString *) override {
-                sent << b;
-                QByteArray a = b.left(12);          // answer: code + 1, same tag and id
-                a[5] = char(uint8_t(a[5]) + 1);
-                if (b.mid(4, 2) == QByteArray::fromHex("0305")) {
-                    a = b.left(12) + QByteArray(0x3e - 12, '\0');
-                    a[5] = 0x06;
-                    a[0x11] = 0x30;
-                    a.replace(0x1c, 5, "12345");
-                    a.replace(0x27, 4, "4.50");
-                    a.replace(0x2e, 14, "Interface1010E");
-                }
-                a[0] = char(a.size());
-                a[1] = char(checksum(a));
-                pending += a;
-                return true;
-            }
-            QByteArray read(int, QString *) override { QByteArray b; b.swap(pending); return b; }
-        };
         auto fake = std::make_unique<Fake>();
         Fake *f = fake.get();
         echem::G1010Instrument inst;
@@ -52,6 +63,55 @@ private slots:
         QCOMPARE(inst.name(), QStringLiteral("Interface 1010E #12345"));
         QVERIFY(!echem::G1010Link::allowed(0x0483));   // never: the calibration write
         QVERIFY(!echem::G1010Instrument::experimentsEnabled());
+    }
+
+    // while experiments are off, only the connect sequence goes out, message by message; anything else is refused
+    // before a byte is written
+    void sendGuard() {
+        auto fake = std::make_unique<Fake>();
+        Fake *f = fake.get();
+        echem::G1010Link link(std::move(fake));
+        Message a;
+        QString error;
+        auto refused = [&](uint8_t tag, uint16_t code, const QByteArray &params) {
+            error.clear();
+            return !link.request(tag, code, params, &a, 200, &error) && !error.isEmpty();
+        };
+        QVERIFY(refused(1, 0x0483, {}));                          // not on the list
+        QVERIFY(refused(2, 0x036d, {}));                          // allowed code, wrong tag
+        QVERIFY(refused(1, 0x036d, QByteArray(1, '\x01')));       // allowed code, extra bytes
+        QVERIFY(refused(1, 0x0305, QByteArray(4, '\0')));         // allowed, but out of order
+        QVERIFY(refused(1, 0x036d, QByteArray(300, '\0')));       // longer than the length byte can say
+        QVERIFY(f->sent.isEmpty());
+        // the refusals did not use up a request id or a step: the first message still goes out as the vendor's
+        error.clear();
+        QVERIFY2(link.request(1, 0x036d, {}, &a, 200, &error), qPrintable(error));
+        QCOMPARE(f->sent.size(), 1);
+        QCOMPARE(f->sent[0].toHex(), QByteArray("0c000101036d000000000000"));
+        QVERIFY(refused(1, 0x036d, {}));                          // repeated: no longer the next one
+        QCOMPARE(f->sent.size(), 1);
+        QVERIFY(encode(1, 0x036d, QByteArray(MaxPayload + 1, '\0')).isEmpty());
+        QCOMPARE(encode(1, 0x036d, QByteArray(MaxPayload, '\0')).size(), 255);
+    }
+
+    // a short identification record is refused without reading past its end, and no identity is published
+    void shortReplies() {
+        for (int n : {12, 0x11, 0x12, 0x30, 0x3d}) {
+            auto fake = std::make_unique<Fake>();
+            fake->idLength = n;
+            Fake *f = fake.get();
+            echem::G1010Instrument inst;
+            QString error;
+            QVERIFY(!inst.connectOver(std::move(fake), &error));
+            QVERIFY(!error.isEmpty());
+            QCOMPARE(f->sent.size(), 2);   // stopped at the first identification answer
+            QVERIFY(!inst.identity().valid());
+            QVERIFY(inst.identity().serial.isEmpty());
+        }
+        const QByteArray one(1, '\x7f');
+        QCOMPARE(getShort(one, 0), uint16_t(0));
+        QCOMPARE(getUInt(one, 0), 0u);
+        QCOMPARE(getShort(QByteArray::fromHex("0102"), 1), uint16_t(0));
     }
 
     void setters() {

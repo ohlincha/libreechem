@@ -31,6 +31,7 @@ struct CvCurveDetail {
     int cycles = 0;                 // complete cycles in the file
     CvPeak anodic, cathodic;        // the main peaks of the cycle used
     QVector<double> cycleIpa, cycleIpc;   // per complete cycle (NaN: no peak)
+    bool excluded = false;          // one of several rates, overloaded at a peak: left out of every result
 };
 
 struct CvInput {

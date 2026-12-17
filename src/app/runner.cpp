@@ -192,8 +192,7 @@ bool Runner::runRates(int k, Step s, const QString &file, QVector<Point> *pts) {
     const QString path = QDir(folder_).filePath(file);
     QElapsedTimer saved;
     saved.start();
-    QVector<Point> live;   // everything so far, saved every few seconds
-    auto write = [&](const QString &p, const QVector<Point> &v, QVector<double> rates, bool aborted) {
+    auto write = [&](const QString &p, const QVector<Point> &v, const QVector<double> &rates, bool aborted) {
         if (v.isEmpty()) return true;
         Step w = s;
         if (!rates.isEmpty()) w.rate = rates.first();
@@ -204,45 +203,63 @@ bool Runner::runRates(int k, Step s, const QString &file, QVector<Point> *pts) {
         if (error_.isEmpty()) error_ = e;
         return false;
     };
+    // the checkpoint: the rates finished so far plus the one running (an overloaded rate's points leave it at once)
+    QVector<Point> kept, current;
+    QVector<double> keptRates;
+    const QVector<double> all = sweepRates(s);
+    int ri = 0;
     RateRun rr;
     QString err;
     const bool ok = runSweepRates(
         *inst_, s, ocp_,
         [&](const Point &p) {
-            live << p;
+            current << p;
             emit point(k, p);
             if (saved.elapsed() > 3000) {
-                write(path, live, sweepRates(s), true);
+                QVector<double> rs = keptRates;
+                if (ri < all.size()) rs << all[ri];
+                write(path, kept + current, rs, true);
                 saved.restart();
             }
         },
-        halt_, &rr, &err);
+        halt_, &rr, &err,
+        [&](bool overloaded, int) {
+            if (!overloaded) {
+                kept += current;
+                if (ri < all.size()) keptRates << all[ri];
+            }
+            current.clear();
+            ++ri;
+            while (ri < all.size() && rr.skipped.contains(all[ri])) ++ri;
+        });
+    // a failed instrument run: the step and the run are marked failed before the files are finalised
+    if (!ok && !err.isEmpty()) {
+        log(QStringLiteral("%1: %2").arg(s.name, err));
+        if (error_.isEmpty()) error_ = QStringLiteral("%1: %2").arg(s.name, err);
+        stopAll_ = true;
+    }
     *pts = rr.pts;
-    QVector<double> rates = rr.done;
-    if (pts->size() > 0 && (rates.isEmpty() || halt_ || stopAll_)) rates = sweepRates(s);   // stopped part-way: as set
-    bool wrote = pts->isEmpty() ? (QFile::remove(path), true) : write(path, *pts, rates, stopAll_ || halt_);
+    const bool aborted = rr.cutShort || stopAll_ || halt_;
+    const bool wrote = pts->isEmpty() ? (QFile::remove(path), true) : write(path, *pts, rr.done, aborted);
     if (!pts->isEmpty() && wrote && !files_.contains(file)) files_ << file;
-    if (std::isfinite(rr.overRate)) {
-        const QString of = QStringLiteral("%1 %2 overload %3 mVs.DTA").arg(k + 1, 2, 10, QChar('0')).arg(s.name).arg(rr.overRate * 1e3, 0, 'g', 4);
-        write(QDir(folder_).filePath(of), rr.overPts, {rr.overRate}, true);
+    for (const RateRun::Overload &o : rr.overloads) {
+        const QString of = QStringLiteral("%1 %2 overload %3 mVs.DTA").arg(k + 1, 2, 10, QChar('0')).arg(s.name).arg(o.rate * 1e3, 0, 'g', 4);
+        if (write(QDir(folder_).filePath(of), o.pts, {o.rate}, true))
+            log(QStringLiteral("Current overload at %1 mV/s: that rate stopped; its data are in \"%2\".").arg(o.rate * 1e3, 0, 'g', 4).arg(of));
+        else
+            log(QStringLiteral("Current overload at %1 mV/s: that rate stopped; its data could not be saved.").arg(o.rate * 1e3, 0, 'g', 4));
+    }
+    if (!rr.skipped.isEmpty()) {
         QStringList sk;
         for (double r : rr.skipped) sk << QString::number(r * 1e3, 'g', 4);
-        log(QStringLiteral("Current overload at %1 mV/s: that rate stopped (kept in \"%2\")%3.")
-                .arg(rr.overRate * 1e3, 0, 'g', 4)
-                .arg(of, sk.isEmpty() ? QString() : QStringLiteral("; skipped %1 mV/s").arg(sk.join(QStringLiteral(", ")))));
+        log(QStringLiteral("Skipped (as fast as an overloaded rate or faster): %1 mV/s.").arg(sk.join(QStringLiteral(", "))));
     }
     emit stepDone(k, path);
     if (!wrote) {
         stopAll_ = true;
         return false;
     }
-    if (!ok && !err.isEmpty()) {
-        log(QStringLiteral("%1: %2").arg(s.name, err));
-        if (error_.isEmpty()) error_ = QStringLiteral("%1: %2").arg(s.name, err);
-        stopAll_ = true;
-        return false;
-    }
-    return true;
+    return ok;
 }
 
 void Runner::work() {
@@ -338,13 +355,17 @@ void Runner::work() {
                 during_ << QDir(folder_).filePath(sfile);
                 t0 += spts.last().t;   // the spectrum's own length
                 emit stepStarted(k, q.step.name);
-                // t₊ estimated now (Bruce–Vincent with the spectrum before and this one); the analysis does it properly
+                // t₊ estimated now (Bruce–Vincent with the spectrum before and this one); the analysis does it properly.
+                // The cell sees the set potential less its open circuit when the hold is set against the reference.
                 double rh = kNaN, rl = kNaN;
-                const double dv = std::abs(q.step.value);
-                if (q.untilSteady && dv > 0 && std::isfinite(before_.first) && ends(spts, &rh, &rl)) {
-                    const double ri0 = before_.second - before_.first, ri = rl - rh, i0 = dv / before_.second;
-                    const double iss = std::abs(lastMinuteCurrent(pts));
-                    const double tp = iss * (dv - i0 * ri0) / (i0 * (dv - iss * ri));
+                const double dv = q.step.vsOcp ? std::abs(q.step.value) : std::abs(q.step.value - ocp_);
+                if (q.untilSteady) {
+                    double tp = kNaN;
+                    if (std::isfinite(dv) && dv > 0 && std::isfinite(before_.first) && ends(spts, &rh, &rl)) {
+                        const double ri0 = before_.second - before_.first, ri = rl - rh, i0 = dv / before_.second;
+                        const double iss = std::abs(lastMinuteCurrent(pts));
+                        tp = iss * (dv - i0 * ri0) / (i0 * (dv - iss * ri));
+                    }
                     if (std::isfinite(tp) && tp > 0 && tp < 1) {
                         log(QStringLiteral("t₊ ≈ %1 after %2").arg(tp, 0, 'f', 3).arg(duration(e.t0)));
                         if (!estimates.isEmpty() && std::abs(tp - estimates.last()) < 0.01 && e.t0 >= 2 * 3600) {
@@ -353,8 +374,27 @@ void Runner::work() {
                             break;
                         }
                         estimates << tp;
+                    } else {
+                        estimates.clear();   // only consecutive estimates are compared: a failed one starts again
                     }
                 }
+            }
+            // stopped during a spectrum: the hold's file was last saved before it and does not say it is incomplete
+            if (stopAll_ && !pts.isEmpty()) {
+                Step w = part;
+                w.areaCm2 = cell_.areaCm2;
+                QString werr;
+                if (!writeDta(QDir(folder_).filePath(file), w, pts, cell_.name + QStringLiteral(" · ") + q.step.name, ocp_,
+                              cell_.notes(), inst_->name(), &werr, true))
+                    log(werr);
+            }
+            // the spectrum after the hold (the next step) at the hold's potential, even when the hold was edited
+            if (k + 1 < seq_.steps.size() && seq_.steps[k + 1].step.kind == Technique::Eis) {
+                const double v = q.step.value;
+                const bool vsOcp = q.step.vsOcp;
+                Step &after = seq_.steps[k + 1].step;   // the run's own copy (detached in the constructor)
+                after.vdc = v;
+                after.vsOcp = vsOcp;
             }
         } else if (q.step.kind == Technique::Sweep && !q.step.lsv && sweepRates(q.step).size() > 1) {
             runRates(k, q.step, file, &pts);

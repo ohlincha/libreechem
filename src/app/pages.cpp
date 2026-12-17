@@ -82,9 +82,15 @@ QString formatValue(const Quantity &q) {
         const double v = std::round(q.value / unit) * unit, e = std::round(q.error / unit) * unit;
         const int ex = q.value != 0 ? int(std::floor(std::log10(std::abs(q.value)))) : place;
         if (ex - place >= 5) {
-            // the uncertainty is tiny next to the value: the value to five significant digits, the uncertainty in
-            // scientific notation (0.50000 ± 7 × 10⁻⁸)
-            const QString val = big ? sci(q.value, 5) : QString::number(q.value, 'f', std::max(0, 4 - ex));
+            // the uncertainty is tiny next to the value: the uncertainty in scientific notation, the value to five
+            // significant digits (0.50000 ± 7 × 10⁻⁸), more when that would move it by more than half the uncertainty
+            int sig = 5;
+            while (sig < ex - place + 1) {
+                const double u = std::pow(10.0, ex - sig + 1);
+                if (std::abs(std::round(q.value / u) * u - q.value) <= q.error / 2) break;
+                ++sig;
+            }
+            const QString val = big ? sci(q.value, sig) : QString::number(q.value, 'f', std::max(0, sig - 1 - ex));
             return QStringLiteral("%1 ± %2").arg(val, sci(e, edig));
         }
         if (big) {
@@ -1034,11 +1040,40 @@ public:
         errB_.clear(), errA_.clear(), errC_.clear();
         d_ = BruceVincentDetail{};
         for (FileSlot *s : {before_, curve_, after_}) s->clear();
+        b_ = a_ = EisData{};
+        c_ = Curve{};
         during_.clear();
         cell_->setChecked(false);
         recompute();
     }
     QVector<FileSlot *> slots_() const override { return {before_, curve_, after_}; }
+    // by role, not by position: a run stopped during the polarisation has no spectrum after, and its spectra during
+    // the run (TPOL, found next to the polarisation's file) must not stand in for it. Every slot is replaced, so
+    // nothing of an earlier run stays.
+    void openFiles(const QStringList &files) override {
+        QString before, curve, after;
+        for (const QString &f : files) {
+            const Kind k = kindOf(f);
+            if (k == Kind::Curve && curve.isEmpty()) {
+                curve = f;
+            } else if (k == Kind::Impedance) {
+                EisData e;
+                QString err;
+                if (tryLoad(f, &e, &err) && std::isfinite(e.meta.setting(QStringLiteral("TPOL")))) continue;   // during
+                if (before.isEmpty() && curve.isEmpty()) before = f;
+                else if (after.isEmpty()) after = f;
+            }
+        }
+        okB_ = okA_ = okC_ = false;
+        errB_.clear(), errA_.clear(), errC_.clear();
+        during_.clear();
+        for (FileSlot *s : {before_, curve_, after_}) s->clear();
+        // each setPath loads its file (and the polarisation its spectra during the run)
+        if (!before.isEmpty()) before_->setPath(before);
+        if (!curve.isEmpty()) curve_->setPath(curve);
+        if (!after.isEmpty()) after_->setPath(after);
+        recompute();
+    }
     QStringList inputs() const override {
         return {QStringLiteral("Cell confirmed symmetric %1|electrolyte|%1: %2").arg(metal_->currentData().toString(), cell_->isChecked() ? "yes" : "no"),
                 QStringLiteral("Spectrum before: %1").arg(before_->path()), QStringLiteral("Polarisation: %1").arg(curve_->path()),
