@@ -50,7 +50,7 @@ bool parseTerm(const QString &t, CircuitPart *out) {
         }
         return out->kids.size() >= 2;
     }
-    static const QRegularExpression re(QStringLiteral("^(Ws|Wo|R|C|L|Q|W)(\\d+)$"));
+    static const QRegularExpression re(QStringLiteral("^(Ws|Wo|Tb|R|C|L|Q|W|G|T|H)(\\d+)$"));
     const auto m = re.match(t);
     if (!m.hasMatch()) return false;
     out->type = CircuitPart::Element;
@@ -200,7 +200,30 @@ void drawSymbol(QPainter &g, const QString &kind, double x0, double y) {
         QPainterPath path(QPointF(a, y));
         for (int i = 0; i < 3; ++i) path.arcTo(QRectF(a + i * 10, y - 6, 10, 12), 180, -180);
         g.drawPath(path);
-    } else {   // Warburg elements: a box with the letter
+    } else if (kind == QLatin1String("T") || kind == QLatin1String("Tb")) {
+        // transmission line: the electrolyte in the pores on top (a resistor), the solid below, the pore wall between
+        // (rungs: capacitors for blocking walls, boxes for walls with a reaction)
+        const double l = x0 + 8, r = x0 + kElemW - 8, top = y - 8, bot = y + 8;
+        line(x0, y, l, y);
+        line(l, y, l, top);
+        g.drawRect(QRectF(l, top - 3, r - l, 6));
+        line(r, bot, r, y);
+        line(r, y, x0 + kElemW, y);
+        line(l + 4, bot, r, bot);
+        for (int k = 0; k < 3; ++k) {
+            const double rx = l + (r - l) * (k + 0.5) / 3;
+            if (kind == QLatin1String("Tb")) {
+                line(rx, top + 3, rx, y - 2);
+                line(rx - 4, y - 2, rx + 4, y - 2);
+                line(rx - 4, y + 2, rx + 4, y + 2);
+                line(rx, y + 2, rx, bot);
+            } else {
+                line(rx, top + 3, rx, y - 3);
+                g.drawRect(QRectF(rx - 3, y - 3, 6, 6));
+                line(rx, y + 3, rx, bot);
+            }
+        }
+    } else {   // Warburg, Gerischer, Havriliak–Negami: a box with the letter
         line(x0, y, a, y);
         line(b, y, x0 + kElemW, y);
         g.drawRect(QRectF(a, y - 8, b - a, 16));
@@ -375,7 +398,9 @@ CircuitPart *at(CircuitPart *root, const QVector<int> &path) {
 
 const char *kKinds[][2] = {{"R", "Resistor R"},          {"C", "Capacitor C"},   {"Q", "Constant-phase element Q"},
                            {"L", "Inductor L"},          {"W", "Warburg W (semi-infinite)"},
-                           {"Ws", "Warburg Ws (short, transmissive)"}, {"Wo", "Warburg Wo (open, reflective)"}};
+                           {"Ws", "Warburg Ws (short, transmissive)"}, {"Wo", "Warburg Wo (open, reflective)"},
+                           {"G", "Gerischer G"}, {"T", "Transmission line T (porous electrode)"},
+                           {"Tb", "Transmission line Tb (porous, blocking)"}, {"H", "Havriliak–Negami H"}};
 
 }  // namespace
 

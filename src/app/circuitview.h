@@ -13,7 +13,7 @@ class QPushButton;
 // the circuit as a tree, for drawing and editing
 struct CircuitPart {
     enum Type { Series, Parallel, Element } type = Element;
-    QString kind;                 // the element: R, C, L, Q, W, Ws, Wo
+    QString kind;                 // the element: R, C, L, Q, W, Ws, Wo, G, T, Tb, H
     QString name;                 // as in the code, e.g. "R1"
     QVector<CircuitPart> kids;    // the members of a series or parallel group
 };
