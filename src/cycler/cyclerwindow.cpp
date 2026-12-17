@@ -39,8 +39,8 @@
 using namespace echem;
 
 namespace {
-enum View { VCapacity, VEfficiency, VFade, VResistance, VProfiles, VDqdv, VTime, VCycles };
-const char *kViewNames[] = {"Capacity", "Efficiency", "Fade fit", "Resistance", "Voltage profiles", "dQ/dV", "Voltage and current", "Cycles table"};
+enum View { VCapacity, VEfficiency, VFade, VResistance, VProfiles, VDqdv, VPeaks, VTime, VCycles };
+const char *kViewNames[] = {"Capacity", "Efficiency", "Fade fit", "Resistance", "Voltage profiles", "dQ/dV", "dQ/dV peaks", "Voltage and current", "Cycles table"};
 
 QLabel *section(const QString &t, QWidget *p) {
     auto *l = new QLabel(t.toUpper(), p);
@@ -218,6 +218,7 @@ QWidget *CyclerWindow::buildLeft() {
         connect(dqBin_, &QDoubleSpinBox::valueChanged, this, &CyclerWindow::redraw);
         page(p);
     }
+    page(nullptr);   // peaks
     page(nullptr);   // time
     page(nullptr);   // table
     l->addWidget(viewSettings_);
@@ -409,6 +410,22 @@ void CyclerWindow::analyse() {
         return;
     }
     result_ = cycling(in, &det_);
+    // dQ/dV peaks followed over the cycles (at most 60 cycles, evenly spread); after the run, as it takes a moment
+    tracks_.clear();
+    if (!in.running) {
+        QVector<int> cyc;
+        for (const CycleRow &r : det_.rows)
+            if (r.qCharge > 0 && r.qDischarge > 0) cyc << r.cycle;
+        if (cyc.size() > 60) {
+            QVector<int> sub;
+            for (int k = 0; k < 60; ++k) sub << cyc[int(std::lround(k * (cyc.size() - 1) / 59.0))];
+            cyc = sub;
+        }
+        if (cyc.size() >= 2) {
+            tracks_ = trackPeaks(data_, cyc);
+            for (const Finding &f : readTracks(tracks_)) result_.findings << f;
+        }
+    }
     const bool stop = blocks(result_.findings);
     bool warn = false;
     for (const Finding &f : result_.findings) warn |= f.level == Finding::Warning;
@@ -533,9 +550,29 @@ void CyclerWindow::redraw() {
             Plot::Series x{{}, d.charge ? t.series(1) : t.series(0), true, false, d.charge ? QStringLiteral("Charge") : QStringLiteral("Discharge")};
             for (int j = 0; j < d.v.size(); ++j) x.pts << QPointF(d.v[j], d.dqdv[j] * unit);
             s << x;
+            const PeakFit pf = fitDqdvPeaks(d);   // the fitted peaks, drawn faint over the data
+            if (pf.ok) {
+                Plot::Series f{{}, t.faint, true, false, d.charge ? QStringLiteral("Peak fit") : QString()};
+                for (int j = 0; j < pf.v.size(); ++j) f.pts << QPointF(pf.v[j], pf.fit[j] * unit);
+                s << f;
+            }
         }
         plot_->setLabels(QStringLiteral("Voltage (V)"), QStringLiteral("dQ/dV (%1/V)").arg(qUnit));
         if (s.isEmpty()) plot_->setPlaceholder(QStringLiteral("Cycle %1 has no constant-current part.").arg(dqCycle_->value()));
+    } else if (v == VPeaks) {
+        // peak position against cycle, one series per tracked peak (charge blue-amber as elsewhere)
+        int nc = 0, nd = 0;
+        for (const PeakTrack &tr : tracks_) {
+            const int idx = tr.charge ? nc++ : nd++;
+            Plot::Series x{{}, tr.charge ? t.series(1) : t.series(0), true, true,
+                           idx == 0 ? (tr.charge ? QStringLiteral("Charge peaks") : QStringLiteral("Discharge peaks")) : QString()};
+            for (int k = 0; k < tr.cycles.size(); ++k) x.pts << QPointF(tr.cycles[k], tr.v[k]);
+            s << x;
+        }
+        plot_->setLabels(QStringLiteral("Cycle"), QStringLiteral("Peak position (V)"));
+        if (s.isEmpty())
+            plot_->setPlaceholder(running_ && !finished_ ? QStringLiteral("Peaks are followed when the run ends.")
+                                                         : QStringLiteral("No dQ/dV peak followed over two or more cycles."));
     } else if (v == VTime) {
         Plot::Series vv{{}, t.series(0), true, false, QStringLiteral("Voltage (V)")};
         Plot::Series ii{{}, t.series(1), true, false, QStringLiteral("Current (mA ÷ 10)")};
