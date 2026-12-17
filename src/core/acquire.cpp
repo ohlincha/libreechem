@@ -144,12 +144,18 @@ bool writeDta(const QString &path, const Step &s, const QVector<Point> &pts, con
     const QDateTime now = s.started.isValid() || pts.isEmpty()
                               ? (s.started.isValid() ? s.started : QDateTime::currentDateTime())
                               : QDateTime::currentDateTime().addMSecs(-qint64(1000 * (pts.last().t - pts.first().t)));
-    const char *tag = s.kind == Technique::Eis       ? "EISPOT"
-                      : s.kind == Technique::Ocp     ? "CORPOT"
-                      : s.kind == Technique::Hold    ? "CHRONOA"
-                      : s.kind == Technique::Current ? "CHRONOP"
-                      : s.lsv                        ? "LSV"
-                                                     : "CV";
+    const bool pulsed = s.kind == Technique::Sweep && s.pulse != Step::NoPulse;
+    const bool coul = s.kind == Technique::Hold && s.coulometry && s.steps <= 0;
+    const char *tag = s.kind == Technique::Eis                         ? "EISPOT"
+                      : s.kind == Technique::Ocp                       ? "CORPOT"
+                      : coul                                           ? "CHRONOC"
+                      : s.kind == Technique::Hold && s.steps > 0       ? "PITT"
+                      : s.kind == Technique::Hold                      ? "CHRONOA"
+                      : s.kind == Technique::Current && s.pulses > 0   ? "GITT"
+                      : s.kind == Technique::Current                   ? "CHRONOP"
+                      : pulsed                                         ? (s.pulse == Step::Dpv ? "DPV" : "SWV")
+                      : s.lsv                                          ? "LSV"
+                                                                       : "CV";
     o << "EXPLAIN\r\nTAG\t" << tag << "\r\n";
     o << "TITLE\tLABEL\t" << title << "\tTest &Identifier\r\n";
     o << "DATE\tLABEL\t" << now.toString(QStringLiteral("yyyy-MM-dd")) << "\tDate\r\n";
@@ -158,6 +164,8 @@ bool writeDta(const QString &path, const Step &s, const QVector<Point> &pts, con
     o << "AREA\tQUANT\t" << num(s.areaCm2) << "\t&Area (cm^2)\r\n";
     if (aborted) o << "EXPERIMENTABORTED\tTOGGLE\tT\tExperiment Aborted\r\n";   // the run was stopped: incomplete
     if (std::isfinite(ocp)) o << "EOC\tQUANT\t" << g(ocp) << "\tOpen Circuit (V)\r\n";
+    if (std::isfinite(s.tempC)) o << "TEMP\tQUANT\t" << num(s.tempC) << "\tTemperature (°C)\r\n";
+    if (std::isfinite(s.conc)) o << "CONC\tQUANT\t" << num(s.conc) << "\tConcentration (" << s.concUnit << ")\r\n";
     switch (s.kind) {
     case Technique::Eis:
         o << "VDC\tPOTEN\t" << num(s.vdc) << "\t" << (s.vsOcp ? "T" : "F") << "\tDC &Voltage (V)\r\n";
@@ -168,12 +176,24 @@ bool writeDta(const QString &path, const Step &s, const QVector<Point> &pts, con
         if (s.t0 > 0) o << "TPOL\tQUANT\t" << num(s.t0) << "\tPolarisation time (s)\r\n";   // a spectrum during a hold
         break;
     case Technique::Hold:
+        if (s.steps > 0) {
+            o << "VSTEP\tQUANT\t" << num(s.stepV) << "\tPotential step (V)\r\n";
+            o << "STEPS\tIQUANT\t" << s.steps << "\tSteps (#)\r\n";
+        }
+        if (coul && s.step2S > 0) {
+            o << "VSTEP2\tPOTEN\t" << num(s.step2V) << "\t" << (s.vsOcp ? "T" : "F") << "\tStep 2 V (V)\r\n";
+            o << "TSTEP2\tQUANT\t" << num(s.step2S) << "\tStep 2 Time (s)\r\n";
+        }
         o << "VSTEP1\tPOTEN\t" << num(s.value) << "\t" << (s.vsOcp ? "T" : "F") << "\tStep 1 V (V)\r\n";
         o << "TSTEP1\tQUANT\t" << num(s.t0 + s.duration) << "\tStep 1 Time (s)\r\n";   // a hold in parts: its whole time so far
         o << "SAMPLETIME\tQUANT\t" << num(s.interval) << "\tSample &Period (s)\r\n";
         break;
     case Technique::Current:
         o << "ISTEP1\tQUANT\t" << num(s.value) << "\tStep 1 Current (A)\r\n";
+        if (s.pulses > 0) {
+            o << "TREST\tQUANT\t" << num(s.restS) << "\tRest after each pulse (s)\r\n";
+            o << "PULSES\tIQUANT\t" << s.pulses << "\tPulses (#)\r\n";
+        }
         if (s.reverseS > 0) {
             o << "TREV\tQUANT\t" << num(s.reverseS) << "\tReverse every (s)\r\n";
             o << "CYCLES\tIQUANT\t" << s.cycles << "\tC&ycles (#)\r\n";
@@ -186,6 +206,19 @@ bool writeDta(const QString &path, const Step &s, const QVector<Point> &pts, con
         o << "SAMPLETIME\tQUANT\t" << num(s.interval) << "\tSample &Period (s)\r\n";
         break;
     case Technique::Sweep:
+        if (pulsed) {
+            o << "VINIT\tPOTEN\t" << num(s.vInit) << "\t" << (s.vsOcp ? "T" : "F") << "\tInitial &E (V)\r\n";
+            o << "VFINAL\tPOTEN\t" << num(s.v1) << "\t" << (s.vsOcp ? "T" : "F") << "\t&Final E (V)\r\n";
+            o << "STEPSIZE\tQUANT\t" << num(s.vStep * 1e3) << "\tStep &Size (mV)\r\n";
+            o << "PULSESIZE\tQUANT\t" << num(s.pulseMv) << "\tPulse Size (mV)\r\n";
+            if (s.pulse == Step::Dpv) {
+                o << "PULSETIME\tQUANT\t" << num(s.pulseS) << "\tPulse Time (s)\r\n";
+                o << "SAMPLETIME\tQUANT\t" << num(s.periodS) << "\tSample &Period (s)\r\n";
+            } else {
+                o << "FREQUENCY\tQUANT\t" << num(1 / (2 * s.pulseS)) << "\tFrequency (Hz)\r\n";
+            }
+            break;
+        }
         o << "VINIT\tPOTEN\t" << num(s.vInit) << "\t" << (s.vsOcp ? "T" : "F") << "\tInitial &E (V)\r\n";
         o << "VLIMIT1\tPOTEN\t" << num(s.v1) << "\t" << (s.vsOcp ? "T" : "F") << "\tScan Limit &1 (V)\r\n";
         if (!s.lsv) {
@@ -219,6 +252,22 @@ bool writeDta(const QString &path, const Step &s, const QVector<Point> &pts, con
             o << "\t" << k++ << "\t" << g(p.t) << "\t" << g(p.f) << "\t" << g(p.z.real()) << "\t" << g(p.z.imag()) << "\t1\t" << g(mod)
               << "\t" << g(ph) << "\t" << g(p.i) << "\t" << g(p.v) << "\t" << p.range << "\r\n";
         }
+    } else if (pulsed) {
+        o << "CURVE\tTABLE\r\n";
+        o << "\tPt\tT\tVfwd\tVrev\tVstep\tIfwd\tIrev\tIdif\tSig\tAch\tIERange\tOver\r\n";
+        o << "\t#\ts\tV vs. Ref.\tV vs. Ref.\tV vs. Ref.\tA\tA\tA\tV\tV\t#\tbits\r\n";
+        int k = 0;
+        for (const Point &p : pts)
+            o << "\t" << k++ << "\t" << g(p.t) << "\t" << g(p.vf) << "\t" << g(p.vr) << "\t" << g(p.v) << "\t" << g(p.iF) << "\t"
+              << g(p.iR) << "\t" << g(p.i) << "\t0\t0\t" << p.range << "\t" << (p.overload ? "....I......" : "...........") << "\r\n";
+    } else if (coul) {
+        o << "CURVE\tTABLE\r\n";
+        o << "\tPt\tT\tQ\tVf\tIm\tVu\tSig\tAch\tIERange\tOver\r\n";
+        o << "\t#\ts\tC\tV vs. Ref.\tA\tV\tV\tV\t#\tbits\r\n";
+        int k = 0;
+        for (const Point &p : pts)
+            o << "\t" << k++ << "\t" << g(p.t) << "\t" << g(p.q) << "\t" << g(p.v) << "\t" << g(p.i) << "\t0\t" << g(p.v) << "\t0\t"
+              << p.range << "\t" << (p.overload ? "....I......" : "...........") << "\r\n";
     } else {
         // Gamry writes one CURVEn table per cycle for sweeps; one CURVE otherwise
         int cycle = -1, k = 0;

@@ -29,6 +29,8 @@ struct Sequence {
 // the built-in sequence for an analysis page (pages in the window's order), or for a single technique (page -1)
 Sequence defaultSequence(int page);
 Sequence singleTechnique(Technique t);
+// the analyses added in 0.7 (pages 9-15); false for other pages
+bool extraSequence(int page, Sequence *out);
 // one line describing a step's settings, e.g. "1 MHz → 0.1 Hz · 10 points/decade · 10 mV rms · at OCP"
 QString stepSummary(const SequenceStep &s);
 // a short label of the technique: OCP, EIS, CA, CP, CV, LSV

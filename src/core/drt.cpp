@@ -1,0 +1,360 @@
+#include "core/drt.h"
+
+#include "core/checks.h"
+#include "core/regress.h"
+
+#include <algorithm>
+#include <cmath>
+
+namespace echem {
+
+namespace {
+Finding make(Finding::Level l, const QString &t, const QString &a = {}) { return Finding{l, t, a}; }
+QString hz(double f) {
+    if (f >= 1e3) return QStringLiteral("%1 kHz").arg(f / 1e3, 0, 'g', 3);
+    if (f >= 1) return QStringLiteral("%1 Hz").arg(f, 0, 'g', 3);
+    return QStringLiteral("%1 mHz").arg(f * 1e3, 0, 'g', 3);
+}
+
+// the hat function m's response: ∫ φ_m(u) / (1 + jω e^u) du over its two halves (Gauss–Legendre, 8 points each)
+cplx hatKernel(double w, const QVector<double> &u, int m) {
+    static const double gx[8] = {-0.9602898564975363, -0.7966664774136267, -0.5255324099163290, -0.1834346424956498,
+                                 0.1834346424956498,  0.5255324099163290,  0.7966664774136267,  0.9602898564975363};
+    static const double gw[8] = {0.1012285362903763, 0.2223810344533745, 0.3137066458778873, 0.3626837833783620,
+                                 0.3626837833783620, 0.3137066458778873, 0.2223810344533745, 0.1012285362903763};
+    cplx s = 0;
+    const int M = int(u.size());
+    for (int side = 0; side < 2; ++side) {
+        const int a = side == 0 ? m - 1 : m, b = side == 0 ? m : m + 1;
+        // the first and last hats are halves (no grid point beyond): only their inner side
+        if (a < 0 || b >= M) continue;
+        const double ua = u[a], ub = u[b], half = 0.5 * (ub - ua), mid = 0.5 * (ua + ub);
+        for (int k = 0; k < 8; ++k) {
+            const double x = mid + half * gx[k];
+            const double phi = side == 0 ? (x - ua) / (ub - ua) : (ub - x) / (ub - ua);
+            s += gw[k] * half * phi / cplx(1, w * std::exp(x));
+        }
+    }
+    return s;
+}
+
+struct Problem {
+    int rows = 0, cols = 0;   // rows: 2 per frequency; cols: R∞, L, then the grid
+    QVector<double> A, b;
+    QVector<double> R;        // regularisation (cols×cols): first differences of γ
+};
+
+QVector<double> ridge(const Problem &p, double lambda, double *trace, double *res) {
+    const int P = p.cols;
+    QVector<double> N(P * P, 0.0), rhs(P * (P + 1), 0.0);
+    for (int a = 0; a < P; ++a)
+        for (int c = a; c < P; ++c) {
+            double s = 0;
+            for (int i = 0; i < p.rows; ++i) s += p.A[i * P + a] * p.A[i * P + c];
+            N[a * P + c] = N[c * P + a] = s;
+        }
+    QVector<double> K(P * P);
+    for (int k = 0; k < P * P; ++k) K[k] = N[k] + lambda * p.R[k];
+    for (int a = 0; a < P; ++a) K[a * P + a] += 1e-12 * (1 + N[a * P + a]);
+    // right-hand sides: the columns of N (for the trace) and Aᵀb
+    for (int a = 0; a < P; ++a) {
+        for (int c = 0; c < P; ++c) rhs[a * (P + 1) + c] = N[a * P + c];
+        double s = 0;
+        for (int i = 0; i < p.rows; ++i) s += p.A[i * P + a] * p.b[i];
+        rhs[a * (P + 1) + P] = s;
+    }
+    if (!rg::choleskySolve(K, P, rhs, P + 1)) {
+        *trace = kNaN;
+        return {};
+    }
+    double tr = 0;
+    for (int a = 0; a < P; ++a) tr += rhs[a * (P + 1) + a];
+    QVector<double> x(P);
+    for (int a = 0; a < P; ++a) x[a] = rhs[a * (P + 1) + P];
+    double ss = 0;
+    for (int i = 0; i < p.rows; ++i) {
+        double m = 0;
+        for (int a = 0; a < P; ++a) m += p.A[i * P + a] * x[a];
+        ss += std::pow(p.b[i] - m, 2);
+    }
+    *trace = tr;
+    *res = ss;
+    return x;
+}
+
+QVector<double> solveNonNegative(const Problem &p, double lambda) {
+    const int P = p.cols;
+    // augmented rows: the data, then √λ times the differences of γ
+    const int G = P - 2;
+    const int rows = p.rows + std::max(0, G - 1);
+    QVector<double> A(rows * P, 0.0), b(rows, 0.0);
+    for (int i = 0; i < p.rows; ++i) {
+        for (int a = 0; a < P; ++a) A[i * P + a] = p.A[i * P + a];
+        b[i] = p.b[i];
+    }
+    const double s = std::sqrt(lambda);
+    for (int k = 0; k + 1 < G; ++k) {
+        A[(p.rows + k) * P + 2 + k] = -s;
+        A[(p.rows + k) * P + 2 + k + 1] = s;
+    }
+    return rg::nnls(A, rows, P, b);
+}
+}  // namespace
+
+Result distributionOfRelaxationTimes(const DrtInput &in, DrtDetail *detail) {
+    Result r;
+    DrtDetail d;
+    auto done = [&]() {
+        if (detail) *detail = d;
+        return r;
+    };
+    const Spectrum &s0 = in.data.s;
+    if (s0.freq.size() < 8) {
+        r.findings << make(Finding::Stop, QStringLiteral("The spectrum has %1 points: a distribution of relaxation times needs at least 8.")
+                                              .arg(s0.freq.size()),
+                           QStringLiteral("Measure from 1 MHz (or the highest frequency the cell allows) to 0.1 Hz or lower, "
+                                          "10 points per decade."));
+        return done();
+    }
+    d.kk = linKK(s0);
+    r.findings << checkSpectrum(in.data, d.kk);
+    double fmin = 0, fmax = 0;
+    if (in.trimEnds) d.leftOut = autoFitRange(s0, d.kk, &fmin, &fmax);
+    else {
+        fmin = *std::min_element(s0.freq.begin(), s0.freq.end());
+        fmax = *std::max_element(s0.freq.begin(), s0.freq.end());
+    }
+    QVector<double> fq;
+    QVector<cplx> zq;
+    QVector<int> kkIdx;
+    for (int i = 0; i < s0.freq.size(); ++i)
+        if (s0.freq[i] >= fmin * 0.999 && s0.freq[i] <= fmax * 1.001 && s0.freq[i] > 0 && std::abs(s0.z[i]) > 0) {
+            fq << s0.freq[i];
+            zq << s0.z[i];
+            kkIdx << i;
+        }
+    d.fmin = fmin, d.fmax = fmax;
+    const int n = int(fq.size());
+    const double decades = std::log10(fmax / fmin);
+    d.perDecade = decades > 0 ? (n - 1) / decades : 0;
+    if (d.leftOut > 0)
+        r.findings << make(Finding::Note, QStringLiteral("%1 points at the ends of the spectrum fail the Kramers–Kronig check or "
+                                                         "show the cables; the DRT uses %2 to %3.").arg(d.leftOut).arg(hz(fmin), hz(fmax)));
+    // the DRT holds only for a spectrum of a linear, stable, causal system
+    int bad = 0;
+    for (int i : kkIdx)
+        if (d.kk.ok && i < d.kk.resReal.size() && std::max(std::abs(d.kk.resReal[i]), std::abs(d.kk.resImag[i])) > KkResult::badLimit) ++bad;
+    if (!d.kk.ok)
+        r.findings << make(Finding::Warning, QStringLiteral("The Kramers–Kronig check could not be made: the DRT cannot be validated."));
+    else if (bad > std::max(1, n / 10))
+        r.findings << make(Finding::Stop,
+                           QStringLiteral("%1 of the %2 points used fail the Kramers–Kronig check: the cell changed during the "
+                                          "measurement or responded non-linearly, and a DRT of such data shows peaks that are not "
+                                          "processes.").arg(bad).arg(n),
+                           QStringLiteral("Let the cell settle (open circuit stable to < 1 mV/min) and measure again with a "
+                                          "smaller amplitude (5–10 mV rms)."));
+    else if (bad > 0)
+        r.findings << make(Finding::Warning, QStringLiteral("%1 points used fail the Kramers–Kronig check; small peaks near their "
+                                                            "frequencies may be noise.").arg(bad));
+    if (decades < 2) {
+        r.findings << make(Finding::Stop, QStringLiteral("The spectrum used spans %1 decades: too little for a DRT.").arg(decades, 0, 'f', 1),
+                           QStringLiteral("Measure over at least four decades of frequency."));
+        return done();
+    }
+    if (d.perDecade < 5) {
+        r.findings << make(Finding::Stop,
+                           QStringLiteral("%1 points per decade: too few for a DRT (peaks closer than a decade cannot be "
+                                          "told apart).").arg(d.perDecade, 0, 'f', 1),
+                           QStringLiteral("Measure with 10 points per decade."));
+        return done();
+    }
+    if (d.perDecade < 7)
+        r.findings << make(Finding::Warning, QStringLiteral("%1 points per decade: neighbouring processes may merge into one "
+                                                            "peak.").arg(d.perDecade, 0, 'f', 1),
+                           QStringLiteral("Measure with 10 points per decade."));
+
+    // ---- the grid: half a decade beyond the measured range at each end, at least 10 points per decade
+    const double tauLo = 1 / (2 * rg::kPi * fmax), tauHi = 1 / (2 * rg::kPi * fmin);
+    const double ppd = std::clamp(std::round(d.perDecade), 10.0, 20.0);
+    int M = int(std::round((decades + 1) * ppd)) + 1;
+    if (M > 140) M = 140;
+    QVector<double> u(M);
+    const double u0 = std::log(tauLo) - 0.5 * std::log(10.0), u1 = std::log(tauHi) + 0.5 * std::log(10.0);
+    for (int m = 0; m < M; ++m) u[m] = u0 + (u1 - u0) * m / (M - 1);
+    const double h = (u1 - u0) / (M - 1);
+    double zref = 0;
+    for (const cplx &z : zq) zref = std::max(zref, std::abs(z));
+    const double wmax = 2 * rg::kPi * fmax;
+
+    Problem p;
+    p.rows = 2 * n;
+    p.cols = M + 2;
+    p.A.fill(0.0, p.rows * p.cols);
+    p.b.resize(p.rows);
+    for (int i = 0; i < n; ++i) {
+        const double w = 2 * rg::kPi * fq[i], wt = 1 / std::abs(zq[i]);
+        // scaled unknowns: R∞/zref, L·ωmax/zref, γ_m/zref
+        p.A[(2 * i) * p.cols + 0] = zref * wt;
+        p.A[(2 * i + 1) * p.cols + 1] = zref / wmax * w * wt;
+        for (int m = 0; m < M; ++m) {
+            const cplx k = hatKernel(w, u, m) * zref * wt;
+            p.A[(2 * i) * p.cols + 2 + m] = k.real();
+            p.A[(2 * i + 1) * p.cols + 2 + m] = k.imag();
+        }
+        p.b[2 * i] = zq[i].real() * wt;
+        p.b[2 * i + 1] = zq[i].imag() * wt;
+    }
+    p.R.fill(0.0, p.cols * p.cols);
+    for (int k = 0; k + 1 < M; ++k) {   // (γ_{k+1} − γ_k)²
+        const int a = 2 + k, b = 3 + k;
+        p.R[a * p.cols + a] += 1, p.R[b * p.cols + b] += 1;
+        p.R[a * p.cols + b] -= 1, p.R[b * p.cols + a] -= 1;
+    }
+
+    // ---- λ by generalised cross-validation
+    double lambda = in.lambda;
+    if (!(lambda > 0)) {
+        double best = INFINITY;
+        for (int k = 0; k <= 40; ++k) {
+            const double lam = std::pow(10.0, -7 + 7.0 * k / 40);
+            double tr = 0, res = 0;
+            if (ridge(p, lam, &tr, &res).isEmpty() || !std::isfinite(tr)) continue;
+            const double g = p.rows * res / std::pow(std::max(1e-9, p.rows - tr), 2);
+            d.lambdas << lam;
+            d.gcv << g;
+            if (g < best) best = g, lambda = lam;
+        }
+        if (!(lambda > 0)) {
+            r.findings << make(Finding::Stop, QStringLiteral("The inversion failed (the equations could not be solved)."));
+            return done();
+        }
+        if (lambda <= 1.01e-7 || lambda >= 0.99)
+            r.findings << make(Finding::Warning,
+                               QStringLiteral("The cross-validation chose λ = %1, at the end of the range searched: the "
+                                              "regularisation may be too weak or too strong.").arg(lambda, 0, 'g', 2),
+                               QStringLiteral("Compare with a fixed λ (1e-3 is a common start) before trusting small peaks."));
+    }
+    d.lambda = lambda;
+    auto gammaOf = [&](double lam, double *rinf, double *ind) {
+        const QVector<double> x = solveNonNegative(p, lam);
+        QVector<double> g(M);
+        for (int m = 0; m < M; ++m) g[m] = x[2 + m] * zref;
+        if (rinf) *rinf = x[0] * zref;
+        if (ind) *ind = x[1] * zref / wmax;
+        return g;
+    };
+    d.gamma = gammaOf(lambda, &d.rInf, &d.inductance);
+    d.gammaLo = gammaOf(lambda / 3, nullptr, nullptr);
+    d.gammaHi = gammaOf(lambda * 3, nullptr, nullptr);
+    d.tau.resize(M);
+    for (int m = 0; m < M; ++m) d.tau[m] = std::exp(u[m]);
+    // the model at the measured frequencies
+    double err = 0;
+    for (int i = 0; i < n; ++i) {
+        const double w = 2 * rg::kPi * fq[i];
+        cplx z = cplx(d.rInf, w * d.inductance);
+        for (int m = 0; m < M; ++m) z += d.gamma[m] * hatKernel(w, u, m);
+        d.fitFreq << fq[i];
+        d.zFit << z;
+        err += std::abs(z - zq[i]) / std::abs(zq[i]);
+    }
+    d.meanError = err / n;
+    auto area = [&](const QVector<double> &g, int a, int b) {
+        double s = 0;
+        for (int m = a; m <= b; ++m) s += g[m] * ((m == 0 || m == M - 1) ? 0.5 : 1.0);
+        return s * h;
+    };
+    d.rPol = area(d.gamma, 0, M - 1);
+    d.rPolErr = 0.5 * std::abs(area(d.gammaHi, 0, M - 1) - area(d.gammaLo, 0, M - 1));
+
+    // ---- peaks: local maxima above 3 % of the largest, split at the minima between them
+    double gmax = 0;
+    for (double g : d.gamma) gmax = std::max(gmax, g);
+    QVector<int> tops;
+    for (int m = 0; m < M; ++m) {
+        const double l = m > 0 ? d.gamma[m - 1] : -1, rr = m + 1 < M ? d.gamma[m + 1] : -1;
+        if (d.gamma[m] > 0.03 * gmax && d.gamma[m] >= l && d.gamma[m] > rr) tops << m;
+    }
+    for (int k = 0; k < tops.size(); ++k) {
+        DrtPeak pk;
+        const int t = tops[k];
+        int a = t, b = t;
+        const int lo = k > 0 ? tops[k - 1] : 0, hi = k + 1 < tops.size() ? tops[k + 1] : M - 1;
+        for (int m = t; m > lo; --m)
+            if (d.gamma[m - 1] <= d.gamma[a]) a = m - 1;
+            else break;
+        for (int m = t; m < hi; ++m)
+            if (d.gamma[m + 1] <= d.gamma[b]) b = m + 1;
+            else break;
+        pk.first = a, pk.last = b;
+        // the top by a parabola through the three grid points
+        double ut = u[t];
+        if (t > 0 && t + 1 < M) {
+            const double y0 = d.gamma[t - 1], y1 = d.gamma[t], y2 = d.gamma[t + 1], den = y0 - 2 * y1 + y2;
+            if (den < 0) ut += 0.5 * h * (y0 - y2) / den;
+        }
+        pk.tau = std::exp(ut);
+        pk.f = 1 / (2 * rg::kPi * pk.tau);
+        pk.gammaMax = d.gamma[t];
+        // shared edges between neighbouring peaks count half to each
+        auto share = [&](const QVector<double> &g) {
+            double s = area(g, a, b);
+            if (k > 0 && a == pk.first && a > 0) s -= 0.5 * g[a] * h;
+            if (k + 1 < tops.size() && b < M - 1) s -= 0.5 * g[b] * h;
+            return s;
+        };
+        pk.r = share(d.gamma);
+        pk.rErr = 0.5 * std::abs(share(d.gammaHi) - share(d.gammaLo));
+        pk.nearEdge = pk.tau < tauLo * std::sqrt(10.0) || pk.tau > tauHi / std::sqrt(10.0);
+        d.peaks << pk;
+    }
+
+    // ---- findings on the result
+    if (d.meanError > 0.03)
+        r.findings << make(Finding::Warning,
+                           QStringLiteral("The DRT describes the spectrum to %1 % on average: part of it is not a sum of "
+                                          "relaxations (a series capacitance of blocking electrodes, or diffusion that does not "
+                                          "end within the range).").arg(d.meanError * 100, 0, 'f', 1),
+                           QStringLiteral("Read only the peaks well inside the range; fit a circuit for the rest."));
+    {   // capacitive low-frequency end: blocking electrodes or open diffusion
+        int lo = 0;
+        for (int i = 1; i < n; ++i)
+            if (fq[i] < fq[lo]) lo = i;
+        const double ph = -std::arg(zq[lo]) * 180 / rg::kPi;
+        if (ph > 60)
+            r.findings << make(Finding::Warning,
+                               QStringLiteral("At the lowest frequency the phase is %1°: the cell is capacitive there (blocking "
+                                              "electrodes or diffusion), which a DRT cannot hold; the rise of γ at the long-τ end "
+                                              "is not a process.").arg(ph, 0, 'f', 0),
+                               QStringLiteral("Read the peaks at shorter τ; for blocking cells use Conductivity instead."));
+    }
+    int edge = 0;
+    for (const DrtPeak &pk : d.peaks) edge += pk.nearEdge;
+    if (edge > 0)
+        r.findings << make(Finding::Warning,
+                           QStringLiteral("%1 peak(s) lie within half a decade of the measured range's ends: such peaks are often "
+                                          "artefacts of the inversion (a process only partly inside the range).").arg(edge),
+                           QStringLiteral("Extend the frequency range by a decade on that side before reporting them."));
+    if (d.peaks.isEmpty())
+        r.findings << make(Finding::Warning, QStringLiteral("No peak was found: the spectrum shows no relaxation in its range."));
+    if (d.inductance > 0 && fmax * d.inductance * 2 * rg::kPi > 0.05 * d.rInf)
+        r.findings << make(Finding::Note, QStringLiteral("An inductance of %1 H (cables) is part of the model.").arg(d.inductance, 0, 'g', 2));
+    r.findings << make(Finding::Note,
+                       QStringLiteral("λ = %1 (%2); peaks and areas are given with their spread from λ/3 to 3λ.")
+                           .arg(lambda, 0, 'g', 2)
+                           .arg(in.lambda > 0 ? QStringLiteral("set by hand") : QStringLiteral("generalised cross-validation")));
+
+    r.values << Quantity{QStringLiteral("Polarisation resistance (area under γ)"), QStringLiteral("Ω"), d.rPol, d.rPolErr};
+    r.values << Quantity{QStringLiteral("High-frequency resistance R∞"), QStringLiteral("Ω"), d.rInf, 0};
+    r.values << Quantity{QStringLiteral("Peaks"), QString(), double(d.peaks.size()), 0};
+    for (int k = 0; k < d.peaks.size(); ++k) {
+        const DrtPeak &pk = d.peaks[k];
+        const QString pre = QStringLiteral("Peak %1%2: ").arg(k + 1).arg(pk.nearEdge ? QStringLiteral(" (edge)") : QString());
+        r.values << Quantity{pre + QStringLiteral("τ"), QStringLiteral("s"), pk.tau, 0};
+        r.values << Quantity{pre + QStringLiteral("frequency"), QStringLiteral("Hz"), pk.f, 0};
+        r.values << Quantity{pre + QStringLiteral("R"), QStringLiteral("Ω"), pk.r, pk.rErr};
+    }
+    return done();
+}
+
+}  // namespace echem
