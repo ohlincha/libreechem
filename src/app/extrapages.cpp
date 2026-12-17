@@ -85,6 +85,7 @@ public:
         table_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
         table_->setSelectionBehavior(QAbstractItemView::SelectRows);
         table_->setMinimumHeight(120);
+        table_->setMaximumHeight(150);   // a longer list scrolls inside the table, so the steps below stay in view
         v->addWidget(table_);
         auto *b = new QHBoxLayout;
         auto *add = new QPushButton(addText, this);
@@ -117,11 +118,12 @@ public:
             if (it->column() == 1 && !filling_ && onChange) onChange();
         });
     }
-    void addRow(const QString &path, const QString &placeholder) {
+    // part: which piece of the file the row is (e.g. "20 mV/s" of a file with several rates)
+    void addRow(const QString &path, const QString &placeholder, const QString &part = QString()) {
         filling_ = true;
         const int r = table_->rowCount();
         table_->insertRow(r);
-        auto *name = new QTableWidgetItem(QFileInfo(path).fileName());
+        auto *name = new QTableWidgetItem(QFileInfo(path).fileName() + (part.isEmpty() ? QString() : QStringLiteral(" (%1)").arg(part)));
         name->setFlags(name->flags() & ~Qt::ItemIsEditable);
         name->setToolTip(path);
         table_->setItem(r, 0, name);
@@ -181,8 +183,7 @@ public:
             try {
                 for (const Curve &c : splitByRate(loadCurve(f))) {
                     data_ << c;
-                    table_->addRow(f + (c.part.isEmpty() ? QString() : QStringLiteral(" (%1)").arg(c.part)),
-                                   QString::number(scanRateOf(c) * 1e3, 'g', 4));
+                    table_->addRow(f, QString::number(scanRateOf(c) * 1e3, 'g', 4), c.part);
                 }
             } catch (const LoadError &e) {
                 errors_ << e.message();

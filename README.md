@@ -27,7 +27,13 @@ it can be copied or reported, and the findings say what to do when it doesn't.
   icorr with a Butler–Volmer fit and Tafel lines, polarisation resistance, corrosion rate by ASTM G102, cyclic
   polarisation: breakdown and repassivation potentials, corrosion potential and its drift), rotating disc (Levich D or
   n, Koutecký–Levich kinetic current), Mott–Schottky (flat-band potential, carrier density, frequency dispersion),
-  exchange current from the charge-transfer resistance, cell constant and instrument check.
+  exchange current from the charge-transfer resistance, distribution of relaxation times (DRT, regularisation by
+  L-curve or GCV), conductivity against temperature (Arrhenius and VTF), double-layer capacitance and active area,
+  electron transfer rate (Nicholson for dissolved couples, Laviron for adsorbed ones), pulse voltammetry (DPV/SWV
+  calibration, detection and quantification limits), chronocoulometry (Anson: D and adsorbed amount), GITT/PITT
+  (diffusion coefficient per pulse), cell constant and instrument check. The methods are listed in groups
+  (impedance and transport, voltammetry and steps, batteries, corrosion and kinetics, calibration); each formula is
+  checked against its paper or standard by a test.
 - Reads its own files, Gamry .DTA files and CSV. *File ▸ Open* puts a run of its own back into its method as if just
   measured, and any other file into the method for its kind; a file of the wrong kind in an input says where it
   belongs. A CV run steps through several scan rates in one file; Gamry's one file per rate works too. An overloaded
@@ -35,7 +41,7 @@ it can be copied or reported, and the findings say what to do when it doesn't.
 - *Set up* has a ready sequence for every analysis (rest, conditioning, spectra, polarisation, sweeps, steps, cycling)
   and the single techniques (open circuit, impedance, constant potential, constant current, sweep); every one runs in
   the simulator (a dummy cell, a resistor, blocking and sodium cells, a redox couple, a capacitor, corroding steel, a
-  stainless steel that pits, a rotating disc, a semiconductor) for practice.
+  stainless steel that pits, a rotating disc, a semiconductor, an intercalation electrode) for practice.
 - Uncertainties (k = 1) on every result, a comparison across samples, PDF and text reports with all plots, inputs,
   findings and the method's references.
 
@@ -43,7 +49,8 @@ it can be copied or reported, and the findings say what to do when it doesn't.
 
 Command line checker (`echemcheck`, every method): `--summary FILE…` (the checks, one line per file), `--impedance`,
 `--conductivity`, `--macmullin`, `--bv`, `--window`, `--cv`, `--ca`, `--cp`, `--gcd`, `--cell-constant`, `--instrument`,
-`--corrosion`, `--rde`, `--mott-schottky`, `--kinetics`; `--simulate KEY DIR` writes a simulator run's files;
+`--corrosion`, `--rde`, `--mott-schottky`, `--kinetics`, `--drt`, `--arrhenius`, `--cdl`, `--electron-transfer`,
+`--pulse`, `--anson`, `--gitt`; `--simulate KEY DIR` writes the files of any Set up sequence run in the simulator;
 `echemcheck` alone lists the options.
 
 ## LibreCycler
