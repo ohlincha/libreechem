@@ -2,9 +2,11 @@
 // Battery cycler data: one channel's record of a cycling test, whatever instrument or file it came from (Neware
 // .nda/.ndax, our own files). Units are SI throughout: s, V, A, Ah, Wh, °C. Shared by LibreCycler and LibreEchem.
 #include <QDateTime>
+#include <QMap>
 #include <QString>
 #include <QStringList>
 #include <QVector>
+#include <limits>
 
 namespace echem {
 
@@ -29,6 +31,12 @@ bool isCharge(CycStep s);
 bool isDischarge(CycStep s);
 QString stepName(CycStep s);   // "CC charge", "Rest", ...
 
+struct VoltageRange {
+    double lower = std::numeric_limits<double>::quiet_NaN();
+    double upper = std::numeric_limits<double>::quiet_NaN();
+};
+using StepVoltageLimits = QMap<int, VoltageRange>;  // by schedule step number, in V
+
 struct CyclerData {
     // where it came from
     QString path;
@@ -41,6 +49,7 @@ struct CyclerData {
     double nominalAh = 0;    // nominal capacity (0: unknown)
     QStringList assumptions; // how the file was read where it was not certain (shown as notes)
     qint64 testId = 0;       // the test's number in the vendor software (0: unknown)
+    StepVoltageLimits voltageLimits;
 
     // one entry per record, all the same length
     QVector<int> cycle;        // from 1

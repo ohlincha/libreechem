@@ -15,6 +15,7 @@
 #include <QString>
 #include <QVector>
 #include <map>
+#include <optional>
 #include <tuple>
 
 namespace echem {
@@ -139,6 +140,8 @@ struct BtsChannelInfo {
     quint32 lastRecordSeq = 0;
     double lastRecordTime = 0;   // capture time of the last record
     double lastHeardTime = 0;    // includes retransmissions
+    VoltageRange observedVoltage;
+    StepVoltageLimits voltageLimits;
 };
 
 // what an overview tile shows for a channel: its state, grouped for colour
@@ -146,8 +149,11 @@ enum class BtsTile { Charge, Discharge, Cv, Rest, Stopped, Finished, Protected, 
 const BtsStatus *btsReading(const BtsChannelInfo &c);
 BtsTile btsTile(const BtsChannelInfo &c);
 QString btsTileName(BtsTile t);
+// Fraction of the voltage span above its lower limit, or empty before a span is known.
+std::optional<double> btsVoltageLevel(const BtsChannelInfo &c);
 // no status or record heard for longer than `after` seconds, by the capture clock `now` (s since 1970)
 bool btsStale(const BtsChannelInfo &c, double now, double after = 180);
+double btsLastHeard(const BtsChannelInfo &c);
 constexpr int kNewareEndStep = 6;   // step type "End": the schedule has finished
 
 // records missing from a test: seq from..to (inclusive)
@@ -189,6 +195,7 @@ public:
     // a file of one of the tests heard (a Neware .ndax with the same test ID and channel): its records fill the gaps,
     // matched by sequence number. Returns false if the file belongs to no test heard.
     bool merge(const CyclerData &file, BtsTestKey *matched = nullptr);
+    void setVoltageLimits(const BtsTestKey &key, const StepVoltageLimits &limits);
     QStringList mergedFiles(const BtsTestKey &k) const;
     BtsStats stats() const;
     bool unknownChanged() { const bool c = unknownChanged_; unknownChanged_ = false; return c; }
@@ -212,6 +219,7 @@ private:
         double activeMassG = 0;
         QString barcode;
         QDateTime fileStarted;
+        StepVoltageLimits voltageLimits;
     };
     struct Conn {
         TcpStream tcp;
@@ -246,7 +254,10 @@ struct BtsSimOptions {
     double start = 0;             // capture time of the first packet (0: now minus the simulated span)
     double activeMassG = 0.008;   // mass assigned to each simulated cell for specific-capacity views
     int stopChannel = 1;          // this channel is stopped (0: none)
+    int protectionChannel = 0;    // stops on protection after its first hour
+    int silentChannel = 0;        // stops sending after its first hour
+    BtsTestKey testKey(int channel) const;
 };
-QByteArray simulatedBtsCapture(const BtsSimOptions &o);   // pcapng bytes
+QByteArray simulatedBtsCapture(const BtsSimOptions &o, StepVoltageLimits *limits = nullptr);   // pcapng bytes
 
 }  // namespace echem

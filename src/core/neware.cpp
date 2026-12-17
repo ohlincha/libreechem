@@ -638,6 +638,57 @@ void scanXml(const QByteArray &raw, XmlInfo *info) {
     }
 }
 
+StepVoltageLimits readStepVoltageLimits(const QByteArray &raw) {
+    QXmlStreamReader x(decodeXml(raw));
+    StepVoltageLimits limits;
+    QStringList path;
+    int step = 0, depth = 0;
+    CycStep kind = CycStep::Other;
+    VoltageRange protection;
+    double cutoff = kNaN;
+    while (!x.atEnd()) {
+        x.readNext();
+        if (x.isStartElement()) {
+            const auto name = x.name();
+            const auto attrs = x.attributes();
+            if (!path.isEmpty() && path.last() == QLatin1String("Step_Info")) {
+                step = attrs.value(QLatin1String("Step_ID")).toInt();
+                kind = stepOf(attrs.value(QLatin1String("Step_Type")).toInt());
+                depth = path.size() + 1;
+                protection = {};
+                cutoff = kNaN;
+            } else if (step > 0) {
+                bool ok = false;
+                const double volts = attrs.value(QLatin1String("Value")).toDouble(&ok) / 1e4;
+                if (ok && std::isfinite(volts)) {
+                    if (path.size() == depth + 2 && path[depth] == QLatin1String("Limit") &&
+                        path.last() == QLatin1String("Main")) {
+                        if (name == QLatin1String("Stop_Volt") ||
+                            (name == QLatin1String("Volt") && !std::isfinite(cutoff))) cutoff = volts;
+                    }
+                    if (path.size() == depth + 3 && path[depth] == QLatin1String("Protect") &&
+                        path[depth + 1] == QLatin1String("Main") && path.last() == QLatin1String("Volt")) {
+                        if (name == QLatin1String("Lower")) protection.lower = volts;
+                        if (name == QLatin1String("Upper")) protection.upper = volts;
+                    }
+                }
+            }
+            path << name.toString();
+        } else if (x.isEndElement() && !path.isEmpty()) {
+            if (step > 0 && path.size() == depth) {
+                if (std::isfinite(cutoff)) {
+                    if (isCharge(kind)) protection.upper = cutoff;
+                    if (isDischarge(kind)) protection.lower = cutoff;
+                }
+                if (protection.lower < protection.upper) limits.insert(step, protection);
+                step = 0;
+            }
+            path.removeLast();
+        }
+    }
+    return x.hasError() ? StepVoltageLimits{} : limits;
+}
+
 bool ndcHeader(const QByteArray &d, Ndc *h) {
     if (d.size() < 3) return false;
     h->filetype = uchar(d[0]);
@@ -659,7 +710,10 @@ bool readNdax(const QString &path, CyclerData *out, QVector<Rec> *recsOut, QStri
     for (const QString &n : {QStringLiteral("VersionInfo.xml"), QStringLiteral("TestInfo.xml"),
                             QStringLiteral("Step.xml"), QStringLiteral("NdaxConfig.xml")}) {
         QByteArray b;
-        if (zip.contains(n) && zip.read(n, &b, &why)) scanXml(b, &info);
+        if (zip.contains(n) && zip.read(n, &b, &why)) {
+            scanXml(b, &info);
+            if (n == QLatin1String("Step.xml")) out->voltageLimits = readStepVoltageLimits(b);
+        }
     }
     const QXmlStreamAttributes ti = info.first.value(QStringLiteral("TestInfo"));
     const QXmlStreamAttributes zv = info.first.value(QStringLiteral("ZwjVersion"));

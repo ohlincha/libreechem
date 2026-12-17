@@ -53,8 +53,10 @@ verdict, the values and the findings.
   voltage over time, dQ/dV, an expandable cycle and step table, and Excel export. The open cycle is excluded from
   efficiency.
 - **Listen** passively captures the Neware cycler's traffic through Npcap/libpcap. Nothing is sent. The Overview
-  groups channels by unit and sub-unit and marks channels stale after three minutes without data. Double-click a
-  tile to open its live run. Open a matching .ndax to fill missing records by record number. File ▸ Replay a capture
+  groups channels by unit and sub-unit. Blue marks charge, lighter blue marks CV charge, red marks discharge, and
+  grey marks rest. Fill height shows voltage within the step limits or the observed range. Protection has an amber
+  border, and stale tiles show the time since data last arrived. Double-click a tile to open its live run.
+  Open a matching .ndax to add step limits and fill missing records by record number. File ▸ Replay a capture
   plays recorded pcapng files. [Neware BTS message format](protocols/neware-bts.md)
 - Practise with a simulated cell or an eight- or 24-channel simulated cycler.
 

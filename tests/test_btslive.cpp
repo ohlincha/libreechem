@@ -281,6 +281,7 @@ private slots:
         unit += makeBtsFrame(0x25, 0xfe, BtsRecordsA, recordsPayload(id, {encodeRecordA(rec(8, 220, 6, 1180))}));   // resent
         BtsStatus st;
         st.channel = 8, st.testId = 220, st.state = BtsRunning, st.cycle = 3, st.v = 3.71;
+        st.step = 2, st.stepCode = 7;
         QByteArray stp(6, '\0');
         stp[1] = 1, stp[5] = 1;
         stp += encodeStatusA(st);
@@ -338,6 +339,11 @@ private slots:
         QCOMPARE(l.data(k).size(), 20);
         QVERIFY(l.gaps(k).isEmpty());
         QCOMPARE(l.mergedFiles(k), QStringList{f.path});
+        f.voltageLimits.insert(2, {3.0, 4.4});
+        QVERIFY(l.merge(f));
+        const auto level = btsVoltageLevel(*l.channel(k.ch));
+        QVERIFY(level.has_value());
+        QCOMPARE(*level, (st.v - 3.0) / (4.4 - 3.0));
         f.testId = 221;
         QVERIFY(!l.merge(f));
     }
@@ -356,7 +362,7 @@ private slots:
         QTest::newRow("combined charge") << true << int(BtsRunning) << 7 << BtsTile::Charge;
         QTest::newRow("discharge") << true << int(BtsRunning) << 2 << BtsTile::Discharge;
         QTest::newRow("CV charge") << true << int(BtsRunning) << 3 << BtsTile::Cv;
-        QTest::newRow("CV discharge") << true << int(BtsRunning) << 19 << BtsTile::Cv;
+        QTest::newRow("CV discharge") << true << int(BtsRunning) << 19 << BtsTile::Discharge;
         QTest::newRow("rest") << true << int(BtsRunning) << 4 << BtsTile::Rest;
         QTest::newRow("pause") << true << int(BtsRunning) << 13 << BtsTile::Rest;
         QTest::newRow("open circuit") << true << int(BtsRunning) << 22 << BtsTile::Rest;
@@ -408,6 +414,41 @@ private slots:
         QVERIFY(!btsStale(channel, 810));
     }
 
+    void tileVoltageLevel() {
+        BtsChannelInfo channel;
+        QVERIFY(!btsVoltageLevel(channel));
+        channel.hasStatus = true;
+        channel.status.state = BtsRunning;
+        channel.status.step = 2;
+        channel.status.stepCode = 1;
+        channel.status.v = 3.5;
+        channel.observedVoltage = {3.5, 3.5};
+        QVERIFY(!btsVoltageLevel(channel));
+        channel.observedVoltage = {3.0, 4.0};
+        QCOMPARE(btsVoltageLevel(channel), std::optional<double>(0.5));
+
+        channel.voltageLimits.insert(1, {3.0, 5.0});
+        channel.voltageLimits.insert(2, {3.0, 4.25});
+        QCOMPARE(btsVoltageLevel(channel), std::optional<double>(0.4));
+        channel.status.v = 4.5;
+        QCOMPARE(btsVoltageLevel(channel), std::optional<double>(1.0));
+        channel.status.stepCode = 2;
+        channel.status.v = 4.0;
+        QCOMPARE(btsVoltageLevel(channel), std::optional<double>(0.8));
+        channel.status.v = 3.5;
+        QCOMPARE(btsVoltageLevel(channel), std::optional<double>(0.4));
+        channel.status.v = 2.9;
+        QCOMPARE(btsVoltageLevel(channel), std::optional<double>(0.0));
+
+        channel.status.v = 3.5;
+        channel.voltageLimits[2] = {4.0, 3.0};
+        QCOMPARE(btsVoltageLevel(channel), std::optional<double>(0.5));
+        channel.voltageLimits[2] = {3.25};
+        QCOMPARE(btsVoltageLevel(channel), std::optional<double>(0.5));
+        channel.status.v = std::numeric_limits<double>::quiet_NaN();
+        QVERIFY(!btsVoltageLevel(channel));
+    }
+
     void channelFollowsCurrentTest() {
         BtsListener listener;
         quint32 tcpSeq = 1000, frameId = 2000;
@@ -433,6 +474,8 @@ private slots:
         record(220, 5);
         record(220, 3);
         QCOMPARE(channel().lastRecordSeq, 5u);
+        QCOMPARE(channel().observedVoltage.lower, 3.7003);
+        QCOMPARE(channel().observedVoltage.upper, 3.7005);
         status(220, BtsRunning, 2);
         QCOMPARE(btsTile(channel()), BtsTile::Discharge);
         record(220, 6);
@@ -444,10 +487,12 @@ private slots:
 
         status(221, BtsUserStop, 7);
         QCOMPARE(channel().testId, 221u);
+        QVERIFY(!btsVoltageLevel(channel()));
         QVERIFY(!channel().lastRecord.isValid());
         record(220, 8);
         status(220, BtsRunning, 7);
         QCOMPARE(channel().testId, 221u);
+        QVERIFY(!btsVoltageLevel(channel()));
         QVERIFY(listener.tests().contains({channel().key, 221}));
         CyclerData file = listener.data({channel().key, 220});
         file.testId = 221;

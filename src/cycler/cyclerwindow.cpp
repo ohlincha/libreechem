@@ -347,6 +347,7 @@ void CyclerWindow::openFiles(const QStringList &paths, bool join) {
         }
         BtsTestKey key;
         if (!join && session_ && session_->merge(d, &key)) {
+            if (!liveTimer_->isActive()) pollLive();
             openLiveRun(key);
         } else if (join) {
             parts << d;
@@ -531,6 +532,10 @@ void CyclerWindow::startReplay(const QString &path, double speed) {
         o.source = LiveSession::Simulated;
         o.sim.cycles = 30;
         o.sim.channels = path == QLatin1String("sim24") ? 24 : 8;
+        if (o.sim.channels == 24) {
+            o.sim.protectionChannel = 5;
+            o.sim.silentChannel = 12;
+        }
     } else {
         o.source = LiveSession::Replay;
         o.path = path;
