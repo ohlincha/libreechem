@@ -9,7 +9,17 @@ if(LIBREECHEM_GUI)
     MACOSX_BUNDLE_BUNDLE_VERSION ${PROJECT_VERSION}
     MACOSX_BUNDLE_ICON_FILE DTAConverter.icns
     MACOSX_BUNDLE_INFO_PLIST ${CMAKE_CURRENT_SOURCE_DIR}/packaging/macos/Info.plist.in)
+  set_target_properties(libreechem PROPERTIES
+    MACOSX_BUNDLE_GUI_IDENTIFIER io.github.ohlincha.libreechem
+    MACOSX_BUNDLE_BUNDLE_NAME "LibreEchem"
+    MACOSX_BUNDLE_SHORT_VERSION_STRING ${PROJECT_VERSION}
+    MACOSX_BUNDLE_BUNDLE_VERSION ${PROJECT_VERSION}
+    MACOSX_BUNDLE_ICON_FILE LibreEchem.icns
+    MACOSX_BUNDLE_INFO_PLIST ${CMAKE_CURRENT_SOURCE_DIR}/packaging/macos/Info.plist.in)
   if(APPLE)
+    configure_file(resources/icon.icns ${CMAKE_CURRENT_BINARY_DIR}/LibreEchem.icns COPYONLY)
+    target_sources(libreechem PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/LibreEchem.icns)
+    set_source_files_properties(${CMAKE_CURRENT_BINARY_DIR}/LibreEchem.icns PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
     configure_file(resources/icon.icns ${CMAKE_CURRENT_BINARY_DIR}/DTAConverter.icns COPYONLY)
     target_sources(dta-converter PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/DTAConverter.icns)
     set_source_files_properties(${CMAKE_CURRENT_BINARY_DIR}/DTAConverter.icns PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
@@ -33,29 +43,47 @@ elseif(APPLE)
   if(LIBREECHEM_GUI)
     install(TARGETS dta-converter BUNDLE DESTINATION .)
     install(TARGETS dtaconvert RUNTIME DESTINATION DTAConverter.app/Contents/MacOS)
+    install(TARGETS libreechem BUNDLE DESTINATION .)
+    install(TARGETS echemcheck RUNTIME DESTINATION LibreEchem.app/Contents/MacOS)
   else()
     install(TARGETS dtaconvert RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
   endif()
 else()
-  install(TARGETS dtaconvert RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+  # two packages: dta-converter (the converter) and libreechem (the program, its checker and the USB rule)
+  install(TARGETS dtaconvert RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR} COMPONENT converter)
+  install(TARGETS echemcheck RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR} COMPONENT libreechem)
+  install(FILES packaging/linux/60-libreechem.rules DESTINATION lib/udev/rules.d COMPONENT libreechem)
   if(LIBREECHEM_GUI)
-    install(TARGETS dta-converter RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
-    install(FILES packaging/linux/io.github.ohlincha.dtaconverter.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
-    install(FILES resources/icon.png DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/256x256/apps
-            RENAME io.github.ohlincha.dtaconverter.png)
-    install(FILES resources/icon.svg DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps
-            RENAME io.github.ohlincha.dtaconverter.svg)
+    install(TARGETS dta-converter RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR} COMPONENT converter)
+    install(FILES packaging/linux/io.github.ohlincha.dtaconverter.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications COMPONENT converter)
+    install(TARGETS libreechem RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR} COMPONENT libreechem)
+    install(FILES packaging/linux/io.github.ohlincha.libreechem.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications COMPONENT libreechem)
+    foreach(id dtaconverter libreechem)
+      set(comp converter)
+      if(id STREQUAL "libreechem")
+        set(comp libreechem)
+      endif()
+      install(FILES resources/icon.png DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/256x256/apps
+              RENAME io.github.ohlincha.${id}.png COMPONENT ${comp})
+      install(FILES resources/icon.svg DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps
+              RENAME io.github.ohlincha.${id}.svg COMPONENT ${comp})
+    endforeach()
   endif()
-  install(FILES LICENSE DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/dta-converter RENAME copyright)
+  install(FILES LICENSE DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/dta-converter RENAME copyright COMPONENT converter)
+  install(FILES LICENSE DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/libreechem RENAME copyright COMPONENT libreechem)
 
   set(CPACK_GENERATOR DEB)
-  set(CPACK_PACKAGE_NAME dta-converter)
+  set(CPACK_PACKAGE_NAME libreechem)
+  set(CPACK_DEB_COMPONENT_INSTALL ON)
+  set(CPACK_COMPONENTS_ALL converter libreechem)
+  set(CPACK_DEBIAN_CONVERTER_PACKAGE_NAME dta-converter)
+  set(CPACK_DEBIAN_LIBREECHEM_PACKAGE_NAME libreechem)
+  set(CPACK_DEBIAN_CONVERTER_DESCRIPTION "Gamry potentiostat data files (.DTA) to Excel and CSV\nConverts Gamry .DTA files (impedance, CV, chronoamperometry, ...) to Excel workbooks and CSV files:\nevery setting in words, one sheet per data table, units in the column titles.")
+  set(CPACK_DEBIAN_LIBREECHEM_DESCRIPTION "Electrochemistry: measurement and analysis with checks\nImpedance fits, conductivity, MacMullin number, transference number (Bruce-Vincent), stability window\nand cyclic voltammetry from Gamry .DTA or CSV files, each result checked before it can be reported.\nMeasures with the built-in simulator; Gamry Interface 1010E control is being added.")
   set(CPACK_PACKAGE_VENDOR "LibreEchem contributors")
   set(CPACK_PACKAGE_CONTACT "LibreEchem contributors <https://github.com/ohlincha/libreechem/issues>")
-  set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "Gamry potentiostat data files (.DTA) to Excel and CSV")
-  set(CPACK_PACKAGE_DESCRIPTION "Converts Gamry .DTA files (impedance, CV, chronoamperometry, ...) to Excel\n"
-      " workbooks and CSV files: every setting in words, one sheet per data table, units in the column titles.")
-  string(REPLACE ";" "" CPACK_PACKAGE_DESCRIPTION "${CPACK_PACKAGE_DESCRIPTION}")
+  # each package's summary is the first line of its CPACK_DEBIAN_<COMPONENT>_DESCRIPTION (no shared summary: CPack
+  # would put it in front of both)
   set(CPACK_PACKAGE_HOMEPAGE_URL "https://github.com/ohlincha/libreechem")
   set(CPACK_PACKAGING_INSTALL_PREFIX /usr)
   set(CPACK_STRIP_FILES ON)

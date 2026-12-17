@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=LibreEchem
+GenericName=Electrochemistry
+Comment=Measure and analyse impedance, transference numbers, conductivity and cyclic voltammetry
+Exec=LibreEchem %F
+Icon=io.github.ohlincha.libreechem
+Terminal=false
+Categories=Science;Chemistry;
+Keywords=Gamry;potentiostat;electrochemistry;impedance;EIS;voltammetry;battery;separator;
+StartupWMClass=LibreEchem

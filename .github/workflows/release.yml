@@ -1,5 +1,6 @@
 name: Build installers
-# Installers for Linux (.deb: Debian 13, Ubuntu 24.04), Windows (Setup.exe) and macOS (universal .dmg), each installed
+# Installers of LibreEchem and DTA Converter for Linux (.deb: Debian 13, Ubuntu 24.04), Windows (Setup.exe; LibreEchem
+# also for Windows 7, from libreechem-windows.yml) and macOS (universal .dmg), each installed
 # and tested on a clean system. A tag v* publishes a GitHub release with whatever built; manual runs
 # (workflow_dispatch) only keep the files as run artifacts.
 on:
@@ -39,15 +40,17 @@ jobs:
         run: |
           (cd build && cpack)
           mkdir -p dist
-          for f in build/dta-converter_*.deb; do mv "$f" "dist/$(basename "${f%.deb}")_${{ matrix.tag }}.deb"; done
-          dpkg-deb -I dist/*.deb
-          dpkg-deb -c dist/*.deb
+          for f in build/*.deb; do mv "$f" "dist/$(basename "${f%.deb}")_${{ matrix.tag }}.deb"; done
+          for f in dist/*.deb; do dpkg-deb -I "$f"; dpkg-deb -c "$f"; done
       - name: Install with apt and test
         run: |
           DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends ./dist/*.deb
-          dpkg -s dta-converter | grep -E '^(Version|Depends|Recommends):'
+          dpkg -s dta-converter libreechem | grep -E '^(Package|Version|Depends|Recommends):'
           for f in /usr/bin/DTAConverter /usr/bin/dtaconvert /usr/share/applications/io.github.ohlincha.dtaconverter.desktop \
-                   /usr/share/icons/hicolor/256x256/apps/io.github.ohlincha.dtaconverter.png /usr/share/doc/dta-converter/copyright; do
+                   /usr/share/icons/hicolor/256x256/apps/io.github.ohlincha.dtaconverter.png /usr/share/doc/dta-converter/copyright \
+                   /usr/bin/LibreEchem /usr/bin/echemcheck /usr/share/applications/io.github.ohlincha.libreechem.desktop \
+                   /usr/share/icons/hicolor/256x256/apps/io.github.ohlincha.libreechem.png /usr/lib/udev/rules.d/60-libreechem.rules \
+                   /usr/share/doc/libreechem/copyright; do
             test -e "$f" || { echo "missing: $f"; exit 1; }
           done
           dtaconvert convert --xlsx --csv --out out tests/data || true
@@ -55,6 +58,12 @@ jobs:
           python3 -c "import zipfile,glob; assert all(zipfile.ZipFile(p).testzip() is None for p in glob.glob('out/*.xlsx'))"
           QT_QPA_PLATFORM=offscreen DTACONVERTER_SHOT=shot.png,2 DTAConverter tests/data
           test -s shot.png
+          echemcheck --summary tests/data/eispot_data.dta
+          echemcheck --cv tests/data/cv_data.dta || test $? -eq 3   # 3: analysed, not reportable
+          QT_QPA_PLATFORM=offscreen LIBREECHEM_DATA="$PWD/le-data" LIBREECHEM_VIEW=measure LIBREECHEM_RUN=1 \
+            LIBREECHEM_SIM_SPEED=20000 LIBREECHEM_SHOT=shot2.png,15 LibreEchem
+          test -s shot2.png
+          find le-data -name '*.DTA' | head
       - uses: actions/upload-artifact@v4
         with: { name: "deb-${{ matrix.tag }}", path: dist/*.deb, if-no-files-found: error }
 
@@ -142,21 +151,40 @@ jobs:
           python3 -c "import zipfile,glob; assert all(zipfile.ZipFile(p).testzip() is None for p in glob.glob('out/*.xlsx'))"
           env -u QT_PLUGIN_PATH QT_QPA_PLATFORM=offscreen DTACONVERTER_SHOT=shot.png,2 "$APP/Contents/MacOS/DTAConverter" tests/data
           test -s shot.png
+          APP=dist-mac/LibreEchem.app
+          macdeployqt "$APP" -executable="$APP/Contents/MacOS/echemcheck" -libpath="$QT_ROOT_DIR/lib"
+          cp "$QT_ROOT_DIR/plugins/platforms/libqoffscreen.dylib" "$APP/Contents/PlugIns/platforms/"
+          install_name_tool -add_rpath @loader_path/../../Frameworks "$APP/Contents/PlugIns/platforms/libqoffscreen.dylib"
+          codesign --force --deep --sign - "$APP"
+          codesign --verify --deep --strict "$APP"
+          lipo -archs "$APP/Contents/MacOS/LibreEchem"
+          env -u QT_PLUGIN_PATH "$APP/Contents/MacOS/echemcheck" --summary tests/data/eispot_data.dta
+          env -u QT_PLUGIN_PATH QT_QPA_PLATFORM=offscreen LIBREECHEM_DATA="$PWD/le-data" LIBREECHEM_VIEW=measure LIBREECHEM_RUN=1 \
+            LIBREECHEM_SIM_SPEED=20000 LIBREECHEM_SHOT=shot2.png,15 "$APP/Contents/MacOS/LibreEchem"
+          test -s shot2.png
       - name: dmg
         run: |
-          mkdir -p dmg dist
-          ditto dist-mac/DTAConverter.app "dmg/DTA Converter.app"
-          ln -s /Applications dmg/Applications
-          out="dist/DTA-Converter-$LE_VERSION-macOS-universal.dmg"
-          for i in 1 2 3; do hdiutil create -volname "DTA Converter" -srcfolder dmg -ov -format UDZO "$out" && break; sleep 10; done
-          test -f "$out" && ls -l "$out"
+          mkdir -p dist
+          mk() {   # app bundle, name in the Finder, file stem
+            rm -rf dmg && mkdir dmg
+            ditto "$1" "dmg/$2.app"
+            ln -s /Applications dmg/Applications
+            out="dist/$3-$LE_VERSION-macOS-universal.dmg"
+            for i in 1 2 3; do hdiutil create -volname "$2" -srcfolder dmg -ov -format UDZO "$out" && break; sleep 10; done
+            test -f "$out" && ls -l "$out"
+          }
+          mk dist-mac/DTAConverter.app "DTA Converter" DTA-Converter
+          mk dist-mac/LibreEchem.app "LibreEchem" LibreEchem
       - uses: actions/upload-artifact@v4
-        with: { name: macos-dmg, path: "dist/DTA-Converter-*-macOS-universal.dmg", if-no-files-found: error }
+        with: { name: macos-dmg, path: "dist/*-macOS-universal.dmg", if-no-files-found: error }
+
+  libreechem-windows:
+    uses: ./.github/workflows/libreechem-windows.yml
 
   release:
     name: GitHub release
     if: startsWith(github.ref, 'refs/tags/v') && !cancelled()
-    needs: [deb, windows, macos]
+    needs: [deb, windows, macos, libreechem-windows]
     runs-on: ubuntu-24.04
     permissions: { contents: write }
     steps:
@@ -168,9 +196,9 @@ jobs:
           ls -l files
           tag="${GITHUB_REF#refs/tags/}"
           gh release view "$tag" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 ||
-            gh release create "$tag" -R "$GITHUB_REPOSITORY" --title "DTA Converter ${tag#v}" \
-              --notes "DTA Converter ${tag#v}: Gamry .DTA files to Excel and CSV. Installers for Windows, macOS and Linux."
-          gh release upload "$tag" files/* -R "$GITHUB_REPOSITORY" --clobber
+            gh release create "$tag" -R "$GITHUB_REPOSITORY" --title "LibreEchem ${tag#v}" \
+              --notes "LibreEchem ${tag#v} (analysis and measurement, with checks) and DTA Converter (Gamry .DTA files to Excel and CSV). Installers for Windows (LibreEchem also Windows 7), macOS and Linux."
+          gh release upload "$tag" files/*.deb files/*.exe files/*.dmg -R "$GITHUB_REPOSITORY" --clobber
 
   apt:
     # rebuild the APT repository (ohlincha/apt) now, rather than at its next timer run
