@@ -1,4 +1,5 @@
 #pragma once
+#include <cmath>
 // Interface 1010E experiment messages: our own encoder for the potentiostat's signals (what it applies) and data
 // acquisitions (what it measures), and the plan of messages for each technique LibreEchem runs.
 //
@@ -29,7 +30,8 @@ struct Calibration {
     float fine[3] = {0, 0, 0};     // V per step of the scan converter in its ranges 0 (finest), 1, 2
     float duty = 0.2f;             // the timer's duty cycle (the vendor's default)
     uint16_t model = 0;            // the identification's model number (0x0305 answer, byte 0x10)
-    bool valid() const { return coarse > 0 && fine[0] > 0 && fine[1] > 0 && fine[2] > 0; }
+    bool valid() const { return coarse > 0 && coarse <= 1 && fine[0] > 0 && fine[0] <= fine[1] &&
+        fine[1] <= fine[2] && fine[2] <= 1 && duty > 0 && duty <= 1; }
 };
 // from the whole 0x0492 answer message; false if it is too short
 bool calibrationFromAnswer(const QByteArray &answer, Calibration *c);
@@ -72,10 +74,10 @@ QByteArray pstatFloat(uint16_t code, float v);
 QVector<QByteArray> setVoltage(float volts);   // the four orders that set the potential while no signal runs
 
 // object kinds: the create request (on tag 1) and its destroy (create + 2). All seen from the vendor software
-// (VM runs 2026-12-17) except MakeRupdn (repeated cyclic sweep: layout from the decompiled library, never seen sent).
+// (VM runs 2026-12-17).
 enum Create : uint16_t {
     MakeOcv = 0x0325, MakeChrono = 0x032d, MakeCpiv = 0x0311, MakeEis = 0x0335,
-    MakeConst = 0x0349, MakeRamp = 0x0345, MakeUpdn = 0x034d, MakeDstep = 0x0359, MakeRupdn = 0x0351
+    MakeConst = 0x0349, MakeRamp = 0x0345, MakeUpdn = 0x034d, MakeDstep = 0x0359
 };
 enum ChronoType : int32_t { ChronoAmp = 1, ChronoCoul = 2, ChronoPot = 3 };
 QByteArray create(Create kind, uint8_t tag, int32_t chronoType = 0);   // EIS: use eisCreate
@@ -84,7 +86,7 @@ QByteArray destroy(Create kind, uint8_t tag);
 // signals (potentiostatic; false with *error when the vendor software would refuse the values)
 // constant potential (0x1801)
 bool constSignal(const Calibration &c, uint8_t tag, float volts, float seconds, float period, QByteArray *out,
-                 QString *error, bool tweak = false);
+                 QString *error);
 // three levels in turn, v[k] for t[k] s (0x1901): the vendor's chronoamperometry (pre-step, step 1, step 2)
 bool dstepSignal(const Calibration &c, uint8_t tag, const float v[3], const float t[3], float period, QByteArray *out,
                  QString *error);
@@ -94,11 +96,6 @@ bool rampSignal(const Calibration &c, uint8_t tag, float vInit, float vFinal, fl
 // one cycle vInit -> vApex -> vFinal (0x1d01); rates V/s
 bool updnSignal(const Calibration &c, uint8_t tag, float vInit, float vApex, float vFinal, float rateUp, float rateDown,
                 float period, QByteArray *out, QString *error);
-// a repeated cyclic sweep v[0] -> v[1] -> v[2] -> v[3], rates per segment (V/s), holds at v[1..3] (s), cycles (0x1e01;
-// not seen from the vendor software yet: plans do not use it)
-bool cycleSignal(const Calibration &c, uint8_t tag, const float v[4], const float rate[3], const float hold[3],
-                 float period, int32_t cycles, QByteArray *out, QString *error);
-
 // acquisitions' settings (stop tests and thresholds all off: the state right after making the object)
 QByteArray chronoSettings(uint8_t tag);   // 0x0902
 QByteArray ocvSettings(uint8_t tag);      // 0x1202

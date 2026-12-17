@@ -46,8 +46,9 @@ public:
     struct TestState {
         quint64 version;
         bool unfinished;
-        int holes;
+        qint64 holes;
         qint64 lostBytes;
+        quint64 fileRevision;
     };
     struct TestSnapshot {
         TestState state;
@@ -72,7 +73,7 @@ private:
     void runFiles();
     void writeUnknown();
     Options o_;
-    mutable std::mutex mx_;
+    mutable std::mutex mx_, statusMx_;
     echem::BtsListener listener_;
     std::unique_ptr<std::thread> worker_;
     std::atomic_bool stop_{false}, running_{false};

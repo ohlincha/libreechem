@@ -103,7 +103,12 @@ CyclerWindow::CyclerWindow() {
     rl->addLayout(body, 1);
     connect(overview_, &ChannelOverview::runRequested, this, &CyclerWindow::openLiveRun);
     connect(tabs_, &QTabWidget::tabCloseRequested, this, &CyclerWindow::closeRun);
-    connect(tabs_, &QTabWidget::currentChanged, this, &CyclerWindow::updateBanner);
+    connect(tabs_, &QTabWidget::currentChanged, this, [this] {
+        updateBanner();
+        if (!session_) return;
+        for (auto &[key, tab] : liveTabs_)
+            if (tab.view == tabs_->currentWidget()) refreshLiveRun(key, tab);
+    });
     setCentralWidget(root);
 
     statusLeft_ = new QLabel(this);
@@ -625,10 +630,14 @@ QVector<Finding> CyclerWindow::liveFindings(const LiveSession::TestSnapshot &sna
                                                      "for every 30 s); or open the test's .ndax (File ▸ Open).")
                                     : QStringLiteral("Open the test's .ndax file (File ▸ Open) to fill them in.");
     bool before = false;
-    int missed = 0;
+    quint64 missed = 0;
     QString missedText;
     for (const BtsGap &g : snapshot.gaps) {
-        if (g.beforeListening) {
+        if (g.outsideWindow) {
+            findings << Finding{Finding::Note,
+                                QStringLiteral("The live window starts at record %1. Earlier records are outside this view.").arg(g.to + 1),
+                                {}};
+        } else if (g.beforeListening) {
             before = true;
             findings << Finding{Finding::Warning,
                                         QStringLiteral("Records 1–%1 (test time 0–%2) were made before listening began: "
@@ -636,7 +645,7 @@ QVector<Finding> CyclerWindow::liveFindings(const LiveSession::TestSnapshot &sna
                                             .arg(g.to).arg(hm(g.tAfter)),
                                         advice};
         } else {
-            missed += int(g.to - g.from + 1);
+            missed += quint64(g.to) - g.from + 1;
             if (missedText.size() < 120)
                 missedText += QStringLiteral("%1%2–%3 (%4)").arg(missedText.isEmpty() ? QString() : QStringLiteral(", "))
                                   .arg(g.from).arg(g.to).arg(hm(g.tBefore));
@@ -661,7 +670,8 @@ void CyclerWindow::pollLive() {
     const auto [ch, now, run, st] = session_->overviewSnapshot();
     overview_->setChannels(ch, now, sessionEmpty_);
     if (!pendingChannel_.isEmpty() && overview_->openChannel(pendingChannel_)) pendingChannel_.clear();
-    for (auto &[key, tab] : liveTabs_) refreshLiveRun(key, tab);
+    for (auto &[key, tab] : liveTabs_)
+        if (tab.view == tabs_->currentWidget()) refreshLiveRun(key, tab);
     const LiveSession::Options &o = session_->options();
     showFormRow(liveDetails_, liveUnknown_, !st.unknown.isEmpty());
     liveUnknown_->setText(o.source == LiveSession::Network && !st.unknown.isEmpty()
@@ -682,7 +692,7 @@ void CyclerWindow::pollLive() {
         if (o.source == LiveSession::Network) {
             state = st.frames == 0 ? QStringLiteral("Listening: waiting for the cycler")
                                    : QStringLiteral("Listening · %1 channels · last message %2").arg(ch.size()).arg(last);
-            const double quiet = double(QDateTime::currentMSecsSinceEpoch()) / 1000 - st.lastTime;
+            const double quiet = now - st.lastTime;
             if (st.frames > 0 && quiet > 30) state += QStringLiteral(" · nothing heard for %1 s").arg(qint64(quiet));
         }
         else

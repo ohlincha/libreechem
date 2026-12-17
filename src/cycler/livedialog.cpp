@@ -22,7 +22,13 @@ using namespace echem;
 
 namespace {
 QString defaultDir() {
-    return QDir(QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation)).filePath(QStringLiteral("LibreCycler/capture"));
+    for (const QString &base : {QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation),
+                                QDir::tempPath()}) {
+        if (base.isEmpty()) continue;
+        const QString path = QDir(base).filePath(QStringLiteral("LibreCycler/capture"));
+        if (localBtsPath(path)) return path;
+    }
+    return {};
 }
 constexpr int kSim = -8;   // the source entry of the simulated cycler
 }  // namespace
@@ -116,6 +122,11 @@ LiveDialog::LiveDialog(QWidget *parent) : QDialog(parent) {
     l->addSpacing(6);
     l->addWidget(bb);
     connect(bb, &QDialogButtonBox::accepted, this, [this] {
+        if ((!simulated() && !localBtsPath(recordDir())) ||
+            (!bts_->text().trimmed().isEmpty() && !localBtsPath(bts_->text().trimmed()))) {
+            btsNote_->setText(QStringLiteral("Choose local folders."));
+            return;
+        }
         QSettings().setValue(QStringLiteral("live/port"), port_->value());
         QSettings().setValue(QStringLiteral("live/recordDir"), dir_->text().trimmed());
         QSettings().setValue(QStringLiteral("live/btsDir"), bts_->text().trimmed());
@@ -128,7 +139,8 @@ LiveDialog::LiveDialog(QWidget *parent) : QDialog(parent) {
         if (!d.isEmpty()) dir_->setText(d);
     });
     connect(btsBrowse_, &QPushButton::clicked, this, [this] {
-        const QString start = bts_->text().isEmpty() ? bts_->placeholderText() : bts_->text();
+        const QString candidate = bts_->text().isEmpty() ? bts_->placeholderText() : bts_->text();
+        const QString start = QDir::isAbsolutePath(candidate) && localBtsPath(candidate) ? candidate : QString();
         const QString d = QFileDialog::getExistingDirectory(this, QStringLiteral("BTS folder"), start);
         if (d.isEmpty()) return;
         const QString root = btsRootOf(d);
@@ -138,6 +150,7 @@ LiveDialog::LiveDialog(QWidget *parent) : QDialog(parent) {
                                          : QStringLiteral("Set by hand."));
     });
     connect(source_, &QComboBox::currentIndexChanged, this, &LiveDialog::sourceChanged);
+    connect(source_, &QComboBox::activated, this, [this] { sourceChosen_ = true; });
     connect(port_, &QSpinBox::editingFinished, this, &LiveDialog::probe);
 
     // the last interface used, else the first with an address; then look for the cycler's traffic
@@ -146,7 +159,7 @@ LiveDialog::LiveDialog(QWidget *parent) : QDialog(parent) {
         if (ifs_[k].name == last) source_->setCurrentIndex(k);
     if (qEnvironmentVariableIsSet("LIBRECYCLER_SIM_SOURCE")) source_->setCurrentIndex(source_->count() - 2);
     sourceChanged();
-    probe();
+    if (!simulated()) probe();
 }
 
 LiveDialog::~LiveDialog() {
@@ -169,7 +182,7 @@ void LiveDialog::sourceChanged() {
 }
 
 void LiveDialog::probe() {
-    if (ifs_.isEmpty()) return;
+    if (ifs_.isEmpty() || simulated()) return;
     stopProbe_ = true;
     if (prober_ && prober_->joinable()) prober_->join();
     stopProbe_ = false;
@@ -178,14 +191,15 @@ void LiveDialog::probe() {
     QPointer<LiveDialog> self(this);
     const QVector<CaptureInterface> ifs = ifs_;
     const quint16 port = quint16(port_->value());
-    prober_ = std::make_unique<std::thread>([self, ifs, port, this] {
+    const auto generation = ++probeGeneration_;
+    prober_ = std::make_unique<std::thread>([self, ifs, port, generation, this] {
         int opened = 0;
         const QString name = LiveCapture::probe(ifs, port, 8000, stopProbe_, &opened);
         if (stopProbe_) return;
         QMetaObject::invokeMethod(
             this,
-            [self, name, ifs, port, opened] {
-                if (!self) return;
+            [self, name, ifs, port, generation, opened] {
+                if (!self || self->probeGeneration_ != generation || self->simulated()) return;
                 if (opened == 0) {
                     self->found_->setText(QStringLiteral("No permission to capture: see Help ▸ Listening to the cycler."));
                     self->adjustSize();
@@ -198,8 +212,8 @@ void LiveDialog::probe() {
                 }
                 for (int k = 0; k < ifs.size(); ++k)
                     if (ifs[k].name == name) {
-                        self->source_->setCurrentIndex(k);
-                        self->found_->setText(QStringLiteral("Traffic on port %1 seen on this interface.").arg(port));
+                        if (!self->sourceChosen_) self->source_->setCurrentIndex(k);
+                        self->found_->setText(QStringLiteral("Traffic on port %1 seen on %2.").arg(port).arg(ifs[k].label));
                     }
             },
             Qt::QueuedConnection);
@@ -216,11 +230,12 @@ quint16 LiveDialog::port() const { return quint16(port_->value()); }
 QString LiveDialog::recordDir() const { return dir_->text().trimmed().isEmpty() ? defaultDir() : dir_->text().trimmed(); }
 QString LiveDialog::savedCaptureDir() {
     const QString dir = QSettings().value(QStringLiteral("live/recordDir")).toString().trimmed();
-    return dir.isEmpty() ? defaultDir() : dir;
+    return localBtsPath(dir) ? dir : defaultDir();
 }
 QString LiveDialog::btsFolder(QString *how) {
     const QString set = QSettings().value(QStringLiteral("live/btsDir")).toString().trimmed();
     if (!set.isEmpty() && !qEnvironmentVariableIsSet("LIBRECYCLER_BTSDIR")) {
+        if (!localBtsPath(set)) return {};
         if (how) *how = QStringLiteral("set by hand");
         const QString root = btsRootOf(set);
         return QDir::fromNativeSeparators(root.isEmpty() ? set : root);

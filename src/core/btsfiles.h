@@ -2,8 +2,7 @@
 // BTS's own data files on the PC where BTS runs: the history of each test heard on the network from before listening
 // began. BTSServer keeps every test in .ndc files and the last minutes in temporary .raw files; LibreCycler finds the
 // BTS folder, looks at what changed every 30 s, works out by content which test heard a file belongs to and merges
-// its records by record number. BTS is never disturbed: files are opened read-only with full sharing (BTS can still
-// write, rename and delete them), read into memory and closed at once; nothing is written, locked or kept open.
+// compatible records by record number. Only stable local files are opened, with full sharing, for a bounded snapshot.
 #include "core/btslive.h"
 #include "core/neware.h"
 
@@ -13,15 +12,16 @@
 #include <QString>
 #include <QStringList>
 #include <map>
+#include <atomic>
 #include <mutex>
 #include <optional>
 
 namespace echem {
 
-// Reads a whole file (or its first maxBytes) with full sharing: on Windows CreateFile(GENERIC_READ,
-// FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE), elsewhere a plain read-only open. The handle is closed
-// before returning. A file growing while it is read gives the bytes up to where the read ended.
-bool readFileShared(const QString &path, QByteArray *out, QString *error, qint64 maxBytes = qint64(1) << 31);
+// A local path without symlinks or reparse points. The final component may be absent.
+bool localBtsPath(const QString &path);
+// Read a stable snapshot or a bounded prefix. Close the handle before parsing.
+bool readFileShared(const QString &path, QByteArray *out, QString *error, qint64 prefixBytes = -1);
 
 // The folder of BTSServer (the one holding NdcFile, Data or TmpFile): LIBRECYCLER_BTSDIR, else on Windows the
 // uninstall entries and NEWARE keys of the registry, the BTS services' program paths (read only) and the usual
@@ -48,13 +48,14 @@ public:
     BtsFileHistory(const QString &root, const Options &o);
     // one look: lists the folders, reads the files that are new or changed (or not matched yet), merges what belongs
     // to a test heard. `mx` guards the listener (taken only to match and merge, not while reading files).
-    void poll(BtsListener &listener, std::mutex &mx, qint64 nowMs = 0);
+    void poll(BtsListener &listener, std::mutex &mx, qint64 nowMs = 0, const std::atomic_bool *stop = nullptr);
     QString root() const { return root_; }
     // per test: "History from BTS's file …: records 1–N"
     QStringList notes(const BtsTestKey &k) const;
     // files that could not be used (format not known): plain messages
     QStringList problems() const;
     int polls() const { return polls_; }
+    quint64 revision() const { return revision_; }
 
 private:
     struct Seen {
@@ -65,6 +66,7 @@ private:
         bool ignore = false;     // not a data file (log, step or runInfo part), or a format not read
         bool pending = false;    // read, but no test heard fits yet
         std::optional<BtsTestKey> key;
+        QMap<QString, QPair<qint64, qint64>> parts;
     };
     void handleNdc(const QString &path, Seen &s, BtsListener &l, std::mutex &mx);
     void handleNdax(const QString &path, Seen &s, BtsListener &l, std::mutex &mx);
@@ -78,6 +80,7 @@ private:
     Options o_;
     std::map<QString, Seen> seen_;
     int polls_ = 0;
+    std::atomic<quint64> revision_{0};
     mutable std::mutex notesMx_;
     std::map<BtsTestKey, QMap<QString, QString>> notes_;
     struct RawRange { quint32 from = 0, to = 0; };

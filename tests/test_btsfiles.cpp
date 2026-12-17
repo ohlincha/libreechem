@@ -35,7 +35,7 @@ BtsRecord rec(int ch, quint32 test, quint32 seq) {
     r.stepCode = 7;
     r.testTime = 60.0 * seq;
     r.stepTime = r.testTime;
-    r.v = 3.0 + 0.1 * ch + seq * 1e-4;
+    r.v = 3.0 + 0.1 * ch + seq * 5e-4;
     r.i = 0.0013 + 1e-5 * ch;
     r.qCharge = 1e-4 * seq;
     r.eCharge = 3.7e-4 * seq;
@@ -96,6 +96,8 @@ void write(const QString &path, const QByteArray &b, bool append = false) {
     QFile f(path);
     QVERIFY(f.open(append ? QIODevice::Append : QIODevice::WriteOnly));
     f.write(b);
+    QVERIFY(f.flush());
+    QVERIFY(f.setFileTime(QDateTime::currentDateTime().addSecs(-120), QFileDevice::FileModificationTime));
 }
 void touch(const QString &path, const QDateTime &t) {
     QFile f(path);
@@ -114,40 +116,28 @@ int openFds() {
 class TestBtsFiles : public QObject {
     Q_OBJECT
 private slots:
-    void readSharedWhileAppended() {
+    void stableSharedSnapshot() {
         QTemporaryDir tmp;
-        const QString path = tmp.filePath(QStringLiteral("growing.raw"));
+        const QString path = tmp.filePath(QStringLiteral("test.raw"));
         write(path, QByteArray(4096, 'a'));
+        QByteArray data;
+        QString error;
+        touch(path, QDateTime::currentDateTime());
+        QVERIFY(!readFileShared(path, &data, &error));
+        QVERIFY(data.isEmpty());
+        touch(path, QDateTime::currentDateTime().addSecs(-120));
         const int fds = openFds();
-        std::atomic_bool stop{false};
-        std::thread writer([&] {
-            QFile f(path);
-            if (!f.open(QIODevice::Append)) return;
-            while (!stop) {
-                f.write(QByteArray(1000, 'b'));
-                f.flush();
-            }
-        });
-        for (int k = 0; k < 50; ++k) {
-            QByteArray b;
-            QString err;
-            QVERIFY2(readFileShared(path, &b, &err), qPrintable(err));
-            QVERIFY(b.size() >= 4096);
-            QVERIFY(b.startsWith(QByteArray(4096, 'a')));
-            for (qint64 j = 4096; j < b.size(); ++j)
-                if (b[j] != 'b') QFAIL("bytes after the start are not what was written");
-        }
-        stop = true;
-        writer.join();
-        QCOMPARE(openFds(), fds);   // nothing left open
-        QByteArray head;
-        QVERIFY(readFileShared(path, &head, nullptr, 4));
-        QCOMPARE(head, QByteArray("aaaa"));
-        // the file can be deleted and replaced at any time; a missing file is a plain failure
+        QVERIFY2(readFileShared(path, &data, &error), qPrintable(error));
+        QCOMPARE(data, QByteArray(4096, 'a'));
+        QVERIFY(readFileShared(path, &data, nullptr, 4));
+        QCOMPARE(data, QByteArray("aaaa"));
+#ifndef Q_OS_WIN
+        const QString link = tmp.filePath(QStringLiteral("link.raw"));
+        QVERIFY(QFile::link(path, link));
+        QVERIFY(!readFileShared(link, &data, &error));
+#endif
         QVERIFY(QFile::remove(path));
-        QString err;
-        QVERIFY(!readFileShared(path, &head, &err));
-        QVERIFY(!err.isEmpty());
+        QVERIFY(!readFileShared(path, &data, &error));
         QCOMPARE(openFds(), fds);
     }
 
@@ -297,7 +287,7 @@ private slots:
 
         // BTS adds its next records to the file: now they overlap, and the history comes in
         write(b, ndc5(range(4, 302, 1, 45)));
-        touch(b, QDateTime::currentDateTime().addSecs(5));
+        touch(b, QDateTime::currentDateTime().addSecs(-110));
         h.poll(l, mx);
         QCOMPARE(l.data(k4).size(), 60);
         QVERIFY(l.gaps(k4).isEmpty());
@@ -312,7 +302,7 @@ private slots:
     }
 
     void historyByIdentityAndAllFiles() {
-        // ndc 2 holds the test's identity: matched without records in common; an old file is used when asked
+        // Identity alone does not establish time alignment. Old files are read when requested.
         QTemporaryDir tmp;
         const QString root = tmp.filePath(QStringLiteral("BTSServer80"));
         write(root + QStringLiteral("/NdcFile/20250321/a.ndc"), ndc2(range(2, 101, 1, 20)));
@@ -328,6 +318,10 @@ private slots:
         o.recentHours = 0;
         BtsFileHistory all(root, o);
         all.poll(l, mx);
+        QCOMPARE(l.data(k).size(), 3);
+        QVERIFY(all.notes(k).isEmpty());
+        hear(l, range(2, 101, 18, 19));
+        all.poll(l, mx, QDateTime::currentMSecsSinceEpoch() + 121000);
         QCOMPARE(l.data(k).size(), 23);
         QCOMPARE(all.notes(k), QStringList{QStringLiteral("History from BTS's file a.ndc: records 1–20.")});
     }

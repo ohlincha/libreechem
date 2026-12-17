@@ -36,6 +36,7 @@
 #include <QCoreApplication>
 #include <QFile>
 #include <QFileInfo>
+#include <QDir>
 #include <QTextStream>
 
 using namespace echem;
@@ -110,10 +111,13 @@ int main(int argc, char **argv) {
         print(r.findings);
         return r.reportable() ? 0 : 3;
     }
-    auto option = [&args](const QString &name) {   // --name VALUE, removed from args; NaN if absent
+    bool invalidOption = false;
+    auto option = [&args, &invalidOption](const QString &name) {   // --name VALUE, removed from args; NaN if absent
         const int k = int(args.indexOf(name));
         if (k < 0 || k + 1 >= args.size()) return kNaN;
-        const double v = args[k + 1].toDouble();
+        bool ok = false;
+        const double v = args[k + 1].toDouble(&ok);
+        invalidOption |= !ok || !std::isfinite(v);
         args.remove(k, 2);
         return v;
     };
@@ -129,13 +133,19 @@ int main(int argc, char **argv) {
     if (!args.isEmpty() && args[0] == QLatin1String("--simulate") && args.size() == 3) {   // a kinetics sequence on the simulator
         // a corrosion / kinetics key, or the help topic of an analysis page (drt, cdl, electrontransfer, pulse, ...)
         Sequence seq = kineticsSequence(args[1]);
-        if (seq.steps.isEmpty() && pageOfTopic(args[1]) >= 0) seq = defaultSequence(pageOfTopic(args[1]));
+        const int page = pageOfTopic(args[1]);
+        if (seq.steps.isEmpty() && page >= 0 && (page < PageCorrosion || page > PageChargeTransfer))
+            seq = defaultSequence(page);
         if (seq.steps.isEmpty()) {
             QStringList topics;
             for (int p = 0; p < PageCount; ++p)
                 if (p < PageCorrosion || p > PageChargeTransfer) topics << pageTopic(p);
             out << "unknown sequence " << args[1] << " (" << kineticsKeys().join(", ") << ", " << topics.join(", ") << ")\n";
             return 2;
+        }
+        if (!QDir().mkpath(args[2])) {
+            out << "Cannot create simulation directory.\n";
+            return 1;
         }
         SimInstrument sim(seq.simCell, 1e12);
         std::atomic_bool stop{false};
@@ -176,6 +186,9 @@ int main(int argc, char **argv) {
                      b = option(QStringLiteral("--b")), electrons = option(QStringLiteral("--electrons")), conc = option(QStringLiteral("--conc")),
                      diff = option(QStringLiteral("--d")), eps = option(QStringLiteral("--eps")), area = option(QStringLiteral("--area"));
         const bool corroding = args.removeAll(QStringLiteral("--corroding")) > 0;
+        if (args.isEmpty() || invalidOption || (std::isfinite(electrons) &&
+            (electrons < 0 || electrons > 100 || electrons != std::trunc(electrons)))) return 2;
+        for (const auto &arg : args) if (arg.startsWith(QStringLiteral("--"))) return 2;
         try {
             if (mode == QLatin1String("--rde")) {
                 RdeInput in;

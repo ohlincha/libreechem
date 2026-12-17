@@ -176,6 +176,13 @@ public:
         errors_.clear();
         recompute();
     }
+    QStringList takes() const override { return {QStringLiteral("cv")}; }
+    QVector<FileCheck> filesToCheck() const override {
+        QVector<FileCheck> files;
+        for (const auto &d : data_)
+            files << FileCheck{d.meta.path, takes(), QStringLiteral("a cyclic voltammogram")};
+        return files;
+    }
     QVector<FileSlot *> slots_() const override { return {}; }
     void openFiles(const QStringList &files) override {
         errors_.clear();
@@ -183,7 +190,7 @@ public:
             try {
                 for (const Curve &c : splitByRate(loadCurve(f))) {
                     data_ << c;
-                    table_->addRow(f, QString::number(scanRateOf(c) * 1e3, 'g', 4), c.part);
+                    table_->addRow(f, fmt(scanRateOf(c) * 1e3, 4), c.part);
                 }
             } catch (const LoadError &e) {
                 errors_ << e.message();
@@ -196,7 +203,7 @@ protected:
     void addTable() {
         table_ = new FileTable(QStringLiteral("Voltammogram"), QStringLiteral("mV/s"), QStringLiteral("Add voltammograms…"), this);
         table_->onAdd = [this](const QStringList &ps) { openFiles(ps); };
-        table_->onRemove = [this](int r) { data_.removeAt(r); };
+        table_->onRemove = [this](int r) { data_.removeAt(r); errors_.clear(); };
         table_->onChange = [this] { recompute(); };
         step(QStringLiteral("Voltammograms"), table_);
     }
@@ -219,7 +226,7 @@ protected:
     }
     bool ready() {
         for (const QString &e : errors_) result_.findings << stop(e);
-        return !data_.isEmpty();
+        return !data_.isEmpty() && errors_.isEmpty();
     }
     View curvesView(const QString &empty, double eMark = kNaN) const {
         View v = view(QStringLiteral("Voltammograms"), QStringLiteral("Potential (V)"), QStringLiteral("Current"), empty);
@@ -295,7 +302,7 @@ public:
     QVector<FileSlot *> slots_() const override { return {slot_}; }
     QStringList inputs() const override {
         return {QStringLiteral("Spectrum: %1").arg(slot_->path()),
-                QStringLiteral("λ = %1 (%2)").arg(d_.lambda, 0, 'g', 2).arg(lambda_->value() < -8 ? QStringLiteral("L-curve") : QStringLiteral("set"))};
+                std::isfinite(d_.lambda) ? QStringLiteral("λ = %1 (%2)").arg(d_.lambda, 0, 'g', 2).arg(d_.lambdaSelector) : QStringLiteral("λ —")};
     }
     QVector<View> views() const override {
         const QString empty = QStringLiteral("Open an impedance spectrum");
@@ -370,6 +377,7 @@ private:
 
 class CdlPage : public VoltammogramPage {
 public:
+    bool comparable() const override { return false; }
     QString helpTopic() const override { return QStringLiteral("cdl"); }
     explicit CdlPage(QWidget *p) : VoltammogramPage(p) {
         sampleStep();
@@ -388,7 +396,8 @@ public:
         QStringList l = fileInputs();
         l << QStringLiteral("Read at: %1; specific capacitance %2 µF/cm²; area %3 cm²")
                  .arg(emid_->value() < -10 ? QStringLiteral("middle of the window") : QStringLiteral("%1 V").arg(emid_->value()))
-                 .arg(cs_->value()).arg(area_->value());
+                 .arg(cs_->value()).arg(fmt(area_->value() > 0 ? area_->value() :
+                                            data_.isEmpty() ? kNaN : data_.first().meta.areaCm2));
         return l;
     }
     QVector<View> views() const override {
@@ -443,6 +452,7 @@ private:
 
 class EtPage : public VoltammogramPage {
 public:
+    bool comparable() const override { return false; }
     QString helpTopic() const override { return QStringLiteral("electrontransfer"); }
     explicit EtPage(QWidget *p) : VoltammogramPage(p) {
         sampleStep();
@@ -483,6 +493,8 @@ public:
     QStringList inputs() const override {
         QStringList l = fileInputs();
         l << QStringLiteral("%1; n = %2; %3 °C; Ru %4 Ω").arg(regime_->currentText()).arg(n_->value()).arg(temp_->value()).arg(ru_->value());
+        const double area = area_->value() > 0 ? area_->value() : data_.isEmpty() ? kNaN : data_.first().meta.areaCm2;
+        l << QStringLiteral("Concentration %1 mM · area %2 cm²").arg(fmt(conc_->value())).arg(fmt(area));
         if (dlog_->value() > -10.4) l << QStringLiteral("D = %1 cm²/s").arg(std::pow(10.0, dlog_->value()), 0, 'g', 3);
         return l;
     }
@@ -544,12 +556,15 @@ private:
 
 class AnsonPage : public Page {
 public:
+    bool comparable() const override { return false; }
     QString helpTopic() const override { return QStringLiteral("chronocoulometry"); }
     explicit AnsonPage(QWidget *p) : Page(p) {
         sampleStep();
         slot_ = new FileSlot(FileSlot::Curve, this);
+        slot_->setFamilies({QStringLiteral("cc"), QStringLiteral("ca")}, QStringLiteral("a charge–time record"));
         step(QStringLiteral("Chronocoulometry file"), slot_);
         blank_ = new FileSlot(FileSlot::Curve, this);
+        blank_->setFamilies(slot_->families(), QStringLiteral("a charge–time record"));
         blank_->setToolTip(QStringLiteral("The same step in supporting electrolyte alone (for Qdl when there is no reverse step)"));
         step(QStringLiteral("Blank (optional)"), blank_);
         for (FileSlot *s : {slot_, blank_})
@@ -586,7 +601,7 @@ public:
     QStringList inputs() const override {
         QStringList l{QStringLiteral("Charge–time: %1").arg(slot_->path())};
         if (!blank_->path().isEmpty()) l << QStringLiteral("Blank: %1").arg(blank_->path());
-        l << QStringLiteral("n = %1; %2 mM; area %3 cm²; Qdl %4 µC").arg(n_->value()).arg(conc_->value()).arg(area_->value()).arg(qdl_->value());
+        l << QStringLiteral("n = %1; %2 mM; area %3 cm²; Qdl %4 µC").arg(n_->value()).arg(conc_->value()).arg(fmt(area_->value() > 0 ? area_->value() : data_.curve.meta.areaCm2)).arg(qdl_->value());
         return l;
     }
     QVector<View> views() const override {
@@ -668,12 +683,13 @@ private:
 
 class PulsePage : public Page {
 public:
+    bool comparable() const override { return false; }
     QString helpTopic() const override { return QStringLiteral("pulse"); }
     explicit PulsePage(QWidget *p) : Page(p) {
         sampleStep();
         table_ = new FileTable(QStringLiteral("Voltammogram"), QStringLiteral("Concentration"), QStringLiteral("Add voltammograms…"), this);
         table_->onAdd = [this](const QStringList &ps) { openFiles(ps); };
-        table_->onRemove = [this](int r) { data_.removeAt(r); };
+        table_->onRemove = [this](int r) { data_.removeAt(r); errors_.clear(); };
         table_->onChange = [this] { recompute(); };
         step(QStringLiteral("DPV or SWV files"), table_);
         unit_ = new QComboBox(this);
@@ -697,6 +713,13 @@ public:
         errors_.clear();
         recompute();
     }
+    QStringList takes() const override { return {QStringLiteral("pulse")}; }
+    QVector<FileCheck> filesToCheck() const override {
+        QVector<FileCheck> files;
+        for (const auto &d : data_)
+            files << FileCheck{d.meta.path, takes(), QStringLiteral("a pulse voltammogram")};
+        return files;
+    }
     QVector<FileSlot *> slots_() const override { return {}; }
     void openFiles(const QStringList &files) override {
         errors_.clear();
@@ -704,8 +727,8 @@ public:
             try {
                 const PulseData p = loadPulse(f);
                 data_ << p;
-                table_->addRow(f, std::isfinite(p.concFromFile) ? QString::number(p.concFromFile, 'g', 6) : QString());
-                if (!p.concUnit.isEmpty() && unit_->findText(p.concUnit) >= 0) unit_->setCurrentText(p.concUnit);
+                const double c = pulseConcentration(p, unit_->currentText());
+                table_->addRow(f, std::isfinite(c) ? QString::number(c, 'g', 6) : QString());
             } catch (const LoadError &e) {
                 errors_ << e.message();
             }
@@ -769,7 +792,7 @@ protected:
     QString firstFile() const override { return data_.isEmpty() ? QString() : data_.first().meta.path; }
     double concOf(int k) const {
         const double v = table_->value(k);
-        return std::isfinite(v) ? v : (k < data_.size() ? data_[k].concFromFile : kNaN);
+        return std::isfinite(v) ? v : (k < data_.size() ? pulseConcentration(data_[k], unit_->currentText()) : kNaN);
     }
     void compute() override {
         d_ = PulseDetail{};
@@ -777,7 +800,14 @@ protected:
         if (data_.isEmpty()) return;
         PulseInput in;
         in.files = data_;
-        for (int k = 0; k < data_.size(); ++k) in.conc << concOf(k);
+        for (int k = 0; k < data_.size(); ++k) {
+            const double c = concOf(k);
+            table_->setShown(k, std::isfinite(c) ? fmt(c, 6) : QString());
+            if (!std::isfinite(c) && std::isfinite(data_[k].concFromFile))
+                result_.findings << stop(QStringLiteral("Enter the concentration in the selected unit."));
+            in.conc << c;
+        }
+        if (blocks(result_.findings)) return;
         in.concUnit = unit_->currentText();
         in.ePeak = ep_->value() < -10 ? kNaN : ep_->value();
         const Findings before = result_.findings;
@@ -802,6 +832,7 @@ public:
     explicit GittPage(QWidget *p) : Page(p) {
         sampleStep();
         slot_ = new FileSlot(FileSlot::Curve, this);
+        slot_->setFamilies({QStringLiteral("gitt"), QStringLiteral("ca"), QStringLiteral("cp")}, QStringLiteral("a titration record"));
         step(QStringLiteral("GITT or PITT file"), slot_);
         connect(slot_, &FileSlot::changed, this, [this](const QString &path) {
             error_.clear();
@@ -824,6 +855,10 @@ public:
         len_ = number("gitt/len", 0, 0, 1e4, 3, QStringLiteral(" µm"), QStringLiteral("— (from mass and area)"));
         len_->setToolTip(QStringLiteral("The diffusion length directly, e.g. the particle radius, instead of m·V_M/(M·S)"));
         step(QStringLiteral("Diffusion length"), len_);
+        geometry_ = new QComboBox(this);
+        geometry_->addItems({QStringLiteral("Choose geometry"), QStringLiteral("Slab"), QStringLiteral("Sphere")});
+        connect(geometry_, &QComboBox::currentIndexChanged, this, [this] { recompute(); });
+        step(QStringLiteral("PITT geometry"), geometry_);
         note(QStringLiteral("GITT: short current pulses, each followed by a rest until the potential is steady. PITT: small "
                             "potential steps held until the current has decayed."));
     }
@@ -840,7 +875,7 @@ public:
     QStringList inputs() const override {
         return {QStringLiteral("Titration: %1").arg(slot_->path()),
                 QStringLiteral("Mass %1 mg; M %2 g/mol; V_M %3 cm³/mol; area %4 cm²; L %5 µm")
-                    .arg(mass_->value()).arg(mm_->value()).arg(vm_->value()).arg(area_->value()).arg(len_->value())};
+                    .arg(mass_->value()).arg(mm_->value()).arg(vm_->value()).arg(area_->value() > 0 ? area_->value() : c_.meta.areaCm2).arg(fmt(d_.length * 1e4))};
     }
     QVector<View> views() const override {
         const QString empty = QStringLiteral("Open a GITT or PITT file");
@@ -861,14 +896,15 @@ public:
             tab.tableHeaders = {QStringLiteral("#"), QStringLiteral("Δx"), QStringLiteral("E (V)"), QStringLiteral("Charge (C)"),
                                 QStringLiteral("D (cm²/s)"), QStringLiteral("State")};
             pot.yLabel = QStringLiteral("Potential (V)");
+            if (std::none_of(d_.steps.cbegin(), d_.steps.cend(), [](const PittStep &step) { return std::isfinite(step.x); }))
+                dd.xLabel = QStringLiteral("Step");
             Plot::Series ds = series(cData, true, true, QStringLiteral("PITT"));
             for (int k = 0; k < d_.steps.size(); ++k) {
                 const PittStep &st = d_.steps[k];
-                if (std::isfinite(st.d)) {
+                if (std::isfinite(st.d) && !st.early) {
                     ds.pts << QPointF(std::isfinite(st.x) ? st.x : k + 1, st.d);
-                    ds.flagged << st.early;
-                }
-                tab.tableRows << QStringList{QString::number(k + 1), fmt(st.x, 3), fmt(st.v, 4), fmt(st.charge), fmt(st.d),
+                        }
+                tab.tableRows << QStringList{QString::number(k + 1), fmt(st.x, 3), fmt(st.v, 4), fmt(st.charge), fmt(st.early ? kNaN : st.d),
                                              st.early ? QStringLiteral("too early") : !std::isfinite(st.slope) ? QStringLiteral("no straight part") : QString()};
             }
             dd.series << ds;
@@ -890,11 +926,10 @@ public:
         for (int k = 0; k < d_.pulses.size(); ++k) {
             const GittPulse &p = d_.pulses[k];
             const double x = std::isfinite(p.x) ? p.x : k + 1;
-            if (std::isfinite(p.d)) {
+            if (std::isfinite(p.d) && p.linear && !p.longPulse) {
                 ds.pts << QPointF(x, p.d);
-                ds.flagged << (!p.linear || p.longPulse);
             }
-            if (std::isfinite(p.dSqrt)) dq.pts << QPointF(x, p.dSqrt);
+            if (std::isfinite(p.dSqrt) && p.linear && !p.longPulse) dq.pts << QPointF(x, p.dSqrt);
             QString state;
             if (!p.relaxed) state = QStringLiteral("not relaxed");
             else if (p.plateau) state = QStringLiteral("plateau");
@@ -940,11 +975,13 @@ protected:
         in.molarMassGmol = mm_->value() > 0 ? mm_->value() : kNaN;
         in.molarVolumeCm3 = vm_->value() > 0 ? vm_->value() : kNaN;
         in.areaCm2 = area_->value() > 0 ? area_->value() : kNaN;
+        in.geometry = PittGeometry(geometry_->currentIndex());
         in.lengthCm = len_->value() > 0 ? len_->value() * 1e-4 : kNaN;
         result_ = titration(in, &d_);
     }
 
 private:
+    QComboBox *geometry_;
     FileSlot *slot_;
     QDoubleSpinBox *mass_, *mm_, *vm_, *area_, *len_;
     Curve c_;
@@ -961,7 +998,7 @@ public:
         sampleStep();
         table_ = new FileTable(QStringLiteral("Spectrum"), QStringLiteral("°C"), QStringLiteral("Add spectra…"), this);
         table_->onAdd = [this](const QStringList &ps) { openFiles(ps); };
-        table_->onRemove = [this](int r) { data_.removeAt(r); };
+        table_->onRemove = [this](int r) { data_.removeAt(r); errors_.clear(); };
         table_->onChange = [this] { recompute(); };
         step(QStringLiteral("Spectra and temperatures"), table_);
         thick_ = number("arr/thick", 0, 0, 100000, 1, QStringLiteral(" µm"), QStringLiteral("—"));
@@ -986,6 +1023,13 @@ public:
         data_.clear();
         errors_.clear();
         recompute();
+    }
+    QStringList takes() const override { return {QStringLiteral("eis")}; }
+    QVector<FileCheck> filesToCheck() const override {
+        QVector<FileCheck> files;
+        for (const auto &d : data_)
+            files << FileCheck{d.meta.path, takes(), QStringLiteral("an impedance spectrum")};
+        return files;
     }
     QVector<FileSlot *> slots_() const override { return {}; }
     void openFiles(const QStringList &files) override {

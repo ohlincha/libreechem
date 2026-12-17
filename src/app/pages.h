@@ -86,7 +86,8 @@ public:
     virtual QVector<FileCheck> filesToCheck() const;
     // the kinds of measurement the first input takes (File > Open puts such a file here when this page is shown)
     virtual QStringList takes() const;
-    echem::Result result() const { return result_; }
+    echem::Result result() const;
+    void setRunIncomplete(bool incomplete);
     QString sample() const;              // the sample's name (typed, else the first file's name)
     void setSample(const QString &name);
     // the cell's electrodes as Set up records them ("Na | Na", "Li | Li", ...): a run of ours sets the page's cell type
@@ -103,6 +104,7 @@ signals:
     void helpRequested(const QString &topic);
 
 protected:
+    bool runIncomplete_ = false;
     virtual void compute() = 0;   // sets result_
     // the form: numbered steps, each a row with a label and a field
     QFormLayout *form_;

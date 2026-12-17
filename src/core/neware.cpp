@@ -5,8 +5,8 @@
 
 #include "inflate.h"
 
-#include <QFile>
-#include <QFileInfo>
+#include "btsfiles.h"
+
 #include <QHash>
 #include <QMap>
 #include <QRegularExpression>
@@ -308,10 +308,7 @@ QString asciiField(const QByteArray &d, qint64 from, qint64 to) {
     return QString::fromLatin1(o).trimmed();
 }
 
-bool readNda(const QString &path, CyclerData *out, NdaResult *res, QString *error) {
-    QFile f(path);
-    if (!f.open(QIODevice::ReadOnly)) return fail(error, QStringLiteral("cannot open %1").arg(path));
-    const QByteArray d = f.readAll();
+bool readNda(const QByteArray &d, CyclerData *out, NdaResult *res, QString *error) {
     if (!d.startsWith("NEWARE")) return fail(error, QStringLiteral("not a Neware .nda file"));
     if (d.size() < 15) return fail(error, QStringLiteral("the file is cut short"));
     const int version = uchar(d[14]);
@@ -468,7 +465,7 @@ bool readNdcFull(const QByteArray &d, int version, QVector<Rec> *out, QString *e
             const char *page = d.constData() + p;
             for (int o = 125; o + 87 <= 4096 - 56; o += 87) {
                 const char *b = page + o;
-                if (uchar(b[7]) == 0x55) {
+                if (uchar(b[7]) == 0x55 && le<quint32>(b + 8) != 0) {
                     Rec r;
                     if (!parseNdcFull(b, &r, error)) {
                         if (!lenient) return false;
@@ -819,11 +816,10 @@ bool readNdcRecords(const QByteArray &data, const QByteArray *runInfo, const QBy
     return true;
 }
 
-bool readNdax(const QString &path, CyclerData *out, QVector<Rec> *recsOut, QString *error,
-              const QByteArray *bytes = nullptr) {
+bool readNdax(const QByteArray &bytes, CyclerData *out, QVector<Rec> *recsOut, QString *error) {
     ZipReader zip;
     QString why;
-    if (!(bytes ? zip.setData(*bytes, &why) : zip.open(path, &why)))
+    if (!zip.setData(bytes, &why))
         return fail(error, QStringLiteral("cannot read the .ndax archive: %1").arg(why));
     auto get = [&](const QString &name, QByteArray *b) -> bool {
         if (!zip.read(name, b, &why)) return fail(error, why);
@@ -865,7 +861,7 @@ bool readNdax(const QString &path, CyclerData *out, QVector<Rec> *recsOut, QStri
                 if (x.isStartElement() && x.attributes().hasAttribute(QLatin1String("BatteryMass"))) {
                     bool ok = false;
                     const double kg = x.attributes().value(QLatin1String("BatteryMass")).toDouble(&ok);
-                    if (ok && kg > 0) {
+                    if (ok && kg > 0 && std::isfinite(kg * 1e6)) {
                         out->activeMassG = kg * 1000;
                         out->assumptions << QStringLiteral("Active mass %1 mg, as entered for the test.").arg(kg * 1e6, 0, 'g', 4);
                     }
@@ -1070,7 +1066,7 @@ bool readNdaxData(const QString &path, const QByteArray &bytes, CyclerData *out,
     *out = CyclerData();
     out->path = path;
     QVector<Rec> recs;
-    if (!readNdax(path, out, &recs, error, &bytes)) return false;
+    if (!readNdax(bytes, out, &recs, error)) return false;
     if (recs.isEmpty()) return fail(error, QStringLiteral("the file holds no records"));
     fill(recs, true, out);
     return true;
@@ -1079,28 +1075,15 @@ bool readNdaxData(const QString &path, const QByteArray &bytes, CyclerData *out,
 bool readNeware(const QString &path, CyclerData *out, QString *error) {
     *out = CyclerData();
     out->path = path;
-    QFile f(path);
-    if (!f.open(QIODevice::ReadOnly)) return fail(error, QStringLiteral("cannot open %1").arg(path));
-    const QByteArray magic = f.read(6);
-    f.close();
-    const QString ext = QFileInfo(path).suffix().toLower();
-    bool isZip = magic.startsWith("PK\x03\x04");
-    bool isNda = magic == "NEWARE";
-    if (!isZip && !isNda) {
-        if (ext == QLatin1String("nda") || ext == QLatin1String("ndax"))
-            return fail(error, QStringLiteral("not a Neware file (unknown header)"));
-        return fail(error, QStringLiteral("not a Neware .nda or .ndax file"));
-    }
-    QVector<Rec> recs;
-    bool timeIsStep = true;
-    if (isNda) {
-        NdaResult res;
-        if (!readNda(path, out, &res, error)) return false;
-        recs.swap(res.recs);
-        timeIsStep = res.timeIsStep;
-    } else {
-        if (!readNdax(path, out, &recs, error)) return false;
-    }
+    QByteArray bytes;
+    if (!readFileShared(path, &bytes, error)) return false;
+    if (bytes.startsWith("PK\x03\x04")) return readNdaxData(path, bytes, out, error);
+    if (!bytes.startsWith("NEWARE"))
+        return fail(error, QStringLiteral("not a Neware file (unknown header)"));
+    NdaResult res;
+    if (!readNda(bytes, out, &res, error)) return false;
+    auto &recs = res.recs;
+    const bool timeIsStep = res.timeIsStep;
     if (recs.isEmpty()) return fail(error, QStringLiteral("the file holds no records"));
     fill(recs, timeIsStep, out);
     return true;

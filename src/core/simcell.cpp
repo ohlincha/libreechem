@@ -111,7 +111,7 @@ cd SimInstrument::impedance(double f) const {
     case BlockingCell: {
         if (std::isnan(m_tempC)) return jw * kLeads + kRbBlock + 1.0 / (kQb * std::pow(jw, kNb));
         // with a stated temperature: a polymer electrolyte film, 2 kΩ at 25 °C, following VTF (σ ∝ T^-½ exp(−B/(T − T0)))
-        const double T = m_tempC + 273.15, T25 = 298.15, B = 1000, T0 = 200;
+        const double T = std::max(205.0, m_tempC + 273.15), T25 = 298.15, B = 1000, T0 = 200;
         const double ratio = std::sqrt(T25 / T) * std::exp(-B / (T - T0) + B / (T25 - T0));   // σ(T)/σ(25 °C)
         return jw * kLeads + 2000 / ratio + 1.0 / (2e-6 * std::pow(jw, kNb));
     }
@@ -122,7 +122,7 @@ cd SimInstrument::impedance(double f) const {
         const double rd = dEdx * kInsL * kInsVm / (kF * insD(x) * kInsArea);   // ohm
         const double td = kInsL * kInsL / insD(x);
         const cd sq = std::sqrt(jw * td);
-        const cd zd = rd * (std::cosh(sq) / std::sinh(sq)) / sq;
+        const cd zd = rd * (sq.real() > 25 ? cd(1) : 1.0 / std::tanh(sq)) / sq;
         return kInsR + 1.0 / (1.0 / (rct + zd) + jw * cdl);
     }
     case SodiumCell: {
@@ -159,9 +159,51 @@ void SimInstrument::wait(double simSeconds, const std::atomic_bool &stop) {
     }
 }
 
+bool SimInstrument::validSampleCount(const Step &s) {
+    constexpr double maxSamples = 2000000;
+    double count = 0;
+    if (s.kind == Technique::Eis) {
+        const double potentials = std::isfinite(s.msTo) ? std::abs(s.msTo - s.vdc) / s.msStep + 1 : 1;
+        count = (std::abs(std::log10(s.fStart) - std::log10(s.fEnd)) * s.perDecade + 2) * potentials;
+        if (!(s.fStart > 0 && s.fEnd > 0 && s.perDecade > 0) || (std::isfinite(s.msTo) && !(s.msStep > 0)))
+            count = INFINITY;
+    } else if (s.kind == Technique::Sweep) {
+        const double span = std::abs(s.v1 - s.vInit);
+        count = s.pulse != Step::NoPulse || s.lsv ? (span / s.vStep + 2) :
+            (span + std::abs(s.v2 - s.v1) + std::abs(s.vFinal - s.v2) +
+              2.0 * s.cycles * std::abs(s.v2 - s.v1)) / s.vStep + 2.0 * s.cycles + 2;
+        if (!(s.vStep > 0 && s.rate > 0 && s.cycles >= 1 && s.cycles <= 10000)) count = INFINITY;
+        if (s.pulse != Step::NoPulse && count > 10000) count = INFINITY;
+    } else {
+        const double total = s.kind == Technique::Current && s.pulses > 0 ? s.pulses * (s.duration + s.restS) :
+                             s.kind == Technique::Current && s.reverseS > 0 ? 2 * s.reverseS * s.cycles :
+                             s.kind == Technique::Hold && s.steps > 0 ? s.steps * s.duration :
+                             s.duration + (s.coulometry ? std::max(0.0, s.step2S) : 0);
+        count = total / s.interval + 1;
+        if (!(s.interval > 0 && 60 / s.interval < INT32_MAX && s.duration > 0) ||
+            s.cycles < 1 || s.cycles > 10000 || s.restS < 0) count = INFINITY;
+    }
+    return count > 0 && count <= maxSamples;
+}
+
 bool SimInstrument::run(const Step &s, double ocp, const std::function<void(const Point &)> &onPoint, const std::atomic_bool &stop,
                         QString *error) {
     if (error) error->clear();
+    if (!validSampleCount(s)) {
+        if (error) *error = QStringLiteral("Invalid settings or too many simulated samples.");
+        return false;
+    }
+    if (s.kind == Technique::Sweep && s.pulse != Step::NoPulse) {
+        Step pulse = s;
+        if (s.vsOcp) pulse.vInit += ocp, pulse.v1 += ocp;
+        return runPulse(pulse, onPoint, stop, error);
+    }
+    if (s.kind == Technique::Hold && s.coulometry && s.steps <= 0) {
+        Step chrono = s;
+        if (s.vsOcp) chrono.value += ocp, chrono.step2V += ocp;
+        chrono.vsOcp = false;
+        return runCoulometry(chrono, onPoint, stop);
+    }
     if (m_cell >= CorrodingCell && m_cell <= SemiconductorCell) return runKinetics(s, ocp, onPoint, stop, error);
     auto abs = [&](double v) { return s.vsOcp ? v + ocp : v; };
     switch (s.kind) {
@@ -212,7 +254,7 @@ bool SimInstrument::run(const Step &s, double ocp, const std::function<void(cons
     }
     case Technique::Hold: {
         if (m_cell == IntercalationCell) return runInsertion(s, onPoint, stop);
-        if (s.coulometry && m_cell == RedoxCell) return runCoulometry(s, onPoint, stop);
+
         m_lastV = abs(s.value);
         // against the open circuit measured at the start of the sequence (the cell's emf is taken as constant within it)
         const double dv = s.vsOcp ? s.value : s.value - ocpNow();
@@ -303,7 +345,7 @@ bool SimInstrument::run(const Step &s, double ocp, const std::function<void(cons
         return !stop;
     }
     case Technique::Sweep: {
-        if (s.pulse != Step::NoPulse) return runPulse(s, onPoint, stop, error);
+
         const QVector<double> rates = sweepRates(s);
         for (double r : rates)
             if (!(r > 0)) {
@@ -710,7 +752,7 @@ bool SimInstrument::runPulse(const Step &s, const std::function<void(const Point
 // oxidised with the forward step (its product leaves the surface)
 bool SimInstrument::runCoulometry(const Step &s, const std::function<void(const Point &)> &onPoint, const std::atomic_bool &stop) {
     const double area = s.areaCm2 > 0 ? s.areaCm2 : 1;
-    const double c = std::isfinite(s.conc) ? molPerCm3(s.conc, s.concUnit) : kConc;
+    const double c = m_cell == RedoxCell ? (std::isfinite(s.conc) ? molPerCm3(s.conc, s.concUnit) : kConc) : 0;
     const double k = 2 * kF * area * c * std::sqrt(kDiff / kPi2);
     auto theta = [](double e) { return 1 / (1 + std::exp(-kF * (e - kE0) / kRT)); };
     const double e0 = std::isfinite(m_lastV) ? m_lastV : kOcpRedox;
@@ -722,12 +764,12 @@ bool SimInstrument::runCoulometry(const Step &s, const std::function<void(const 
     const double qads = kF * area * kGammaAds * (th1 - th0);
     auto charge = [&](double t) {
         double q = k * (th1 - th0) * std::sqrt(std::max(0.0, t)) + (qdl1 + qads) * (1 - std::exp(-t / rc));
-        if (s.step2S > 0 && t > tau) q += k * (th2 - th1) * std::sqrt(t - tau) + qdl2 * (1 - std::exp(-(t - tau) / rc));
+        if (s.step2S > 0 && t > tau + 1e-12) q += k * (th2 - th1) * std::sqrt(t - tau) + qdl2 * (1 - std::exp(-(t - tau) / rc));
         return q;
     };
     auto currentAt = [&](double t) {
         double i = k * (th1 - th0) * 0.5 / std::sqrt(t) + (qdl1 + qads) / rc * std::exp(-t / rc);
-        if (s.step2S > 0 && t > tau) i += k * (th2 - th1) * 0.5 / std::sqrt(t - tau) + qdl2 / rc * std::exp(-(t - tau) / rc);
+        if (s.step2S > 0 && t > tau + 1e-12) i += k * (th2 - th1) * 0.5 / std::sqrt(t - tau) + qdl2 / rc * std::exp(-(t - tau) / rc);
         return i;
     };
     double qnoise = 0;
@@ -830,7 +872,7 @@ bool SimInstrument::runInsertion(const Step &s, const std::function<void(const P
     for (int j = 0; j <= count && !stop; ++j) {
         const double t = j * s.interval;
         const int k = t > 0 ? std::min(steps - 1, int((t - 1e-9) / s.duration)) : 0;
-        const double e = e0 + (s.steps > 0 ? k * s.stepV : 0);
+        const double e = t == 0 ? ocpNow() : e0 + (s.steps > 0 ? (k + 1) * s.stepV : 0);
         if (t > 0)
             for (int q = 0; q < sub; ++q) i = insertionStep(s.interval / sub, 0, e);
         Point p;

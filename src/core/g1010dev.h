@@ -31,7 +31,7 @@ public:
     // the link a session talks through; a test passes a loopback instead of USB
     struct Transport {
         virtual ~Transport() = default;
-        virtual bool write(const QByteArray &b, QString *error) = 0;
+        virtual bool write(const QByteArray &b, int timeoutMs, QString *error) = 0;
         virtual QByteArray read(int timeoutMs, QString *error) = 0;
     };
     explicit G1010Link(std::unique_ptr<Transport> t);
@@ -93,6 +93,7 @@ private:
     g1010::Calibration cal_;
     std::unique_ptr<G1010Link> link_;
     G1010Identity id_;
+    bool cellOffUnconfirmed_ = false;
 };
 
 }  // namespace echem

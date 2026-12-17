@@ -230,24 +230,27 @@ Result distributionOfRelaxationTimes(const DrtInput &in, DrtDetail *detail) {
             le << 0.5 * std::log(std::max(eta, 1e-300));
             if (in.choice == DrtInput::Gcv && g < best) best = g, lambda = lam;
         }
-        if (in.choice == DrtInput::LCurve && lr.size() >= 7) {
-            // curvature of (log ρ, log η) against log λ, from smoothed differences; the largest positive one
+        if (in.choice == DrtInput::LCurve) {
+            // Increasing λ traces a clockwise corner in (log residual, log roughness).
             int bestK = -1;
             double bestKappa = 0;
             for (int k = 2; k + 2 < lr.size(); ++k) {
                 const double r1 = (lr[k + 1] - lr[k - 1]) / 2, e1 = (le[k + 1] - le[k - 1]) / 2;
                 const double r2 = (lr[k + 2] - 2 * lr[k] + lr[k - 2]) / 4, e2 = (le[k + 2] - 2 * le[k] + le[k - 2]) / 4;
                 const double den = std::pow(r1 * r1 + e1 * e1, 1.5);
-                if (!(den > 0)) continue;
-                const double kappa = (r1 * e2 - r2 * e1) / den;
+                if (!(den > 0) || !(r1 > 0) || !(e1 < 0)) continue;
+                const double kappa = (r2 * e1 - r1 * e2) / den;
                 if (kappa > bestKappa) bestKappa = kappa, bestK = k;
             }
-            if (bestK >= 0) lambda = d.lambdas[bestK];
-            else {   // no corner: fall back on cross-validation
+            if (bestK >= 0) {
+                lambda = d.lambdas[bestK];
+                d.lambdaSelector = QStringLiteral("L-curve");
+            } else {
                 for (int k = 0; k < d.gcv.size(); ++k)
                     if (d.gcv[k] < best) best = d.gcv[k], lambda = d.lambdas[k];
             }
         }
+        if (d.lambdaSelector.isEmpty()) d.lambdaSelector = QStringLiteral("GCV");
         if (!(lambda > 0)) {
             r.findings << make(Finding::Stop, QStringLiteral("The inversion failed (the equations could not be solved)."));
             return done();
@@ -259,6 +262,7 @@ Result distributionOfRelaxationTimes(const DrtInput &in, DrtDetail *detail) {
                                QStringLiteral("Compare with a fixed λ (1e-3 is a common start) before trusting small peaks."));
     }
     d.lambda = lambda;
+    if (d.lambdaSelector.isEmpty()) d.lambdaSelector = QStringLiteral("Fixed");
     auto gammaOf = [&](double lam, double *rinf, double *ind) {
         const QVector<double> x = solveNonNegative(p, lam);
         QVector<double> g(M);
@@ -284,8 +288,9 @@ Result distributionOfRelaxationTimes(const DrtInput &in, DrtDetail *detail) {
     }
     d.meanError = err / n;
     auto area = [&](const QVector<double> &g, int a, int b) {
+        if (a == b) return 0.0;
         double s = 0;
-        for (int m = a; m <= b; ++m) s += g[m] * ((m == 0 || m == M - 1) ? 0.5 : 1.0);
+        for (int m = a; m <= b; ++m) s += g[m] * ((m == a || m == b) ? 0.5 : 1.0);
         return s * h;
     };
     d.rPol = area(d.gamma, 0, M - 1);
@@ -299,17 +304,20 @@ Result distributionOfRelaxationTimes(const DrtInput &in, DrtDetail *detail) {
         const double l = m > 0 ? d.gamma[m - 1] : -1, rr = m + 1 < M ? d.gamma[m + 1] : -1;
         if (d.gamma[m] > 0.03 * gmax && d.gamma[m] >= l && d.gamma[m] > rr) tops << m;
     }
+    QVector<int> boundaries{0};
+    for (int k = 1; k < tops.size(); ++k) {
+        const auto first = d.gamma.cbegin() + tops[k - 1];
+        const auto last = d.gamma.cbegin() + tops[k] + 1;
+        const auto low = std::min_element(first, last);
+        auto end = low;
+        while (end + 1 < last && *(end + 1) == *low) ++end;
+        boundaries << int(low - d.gamma.cbegin() + (end - low) / 2);
+    }
+    boundaries << M - 1;
     for (int k = 0; k < tops.size(); ++k) {
         DrtPeak pk;
         const int t = tops[k];
-        int a = t, b = t;
-        const int lo = k > 0 ? tops[k - 1] : 0, hi = k + 1 < tops.size() ? tops[k + 1] : M - 1;
-        for (int m = t; m > lo; --m)
-            if (d.gamma[m - 1] <= d.gamma[a]) a = m - 1;
-            else break;
-        for (int m = t; m < hi; ++m)
-            if (d.gamma[m + 1] <= d.gamma[b]) b = m + 1;
-            else break;
+        const int a = boundaries[k], b = boundaries[k + 1];
         pk.first = a, pk.last = b;
         // the top by a parabola through the three grid points
         double ut = u[t];
@@ -320,15 +328,8 @@ Result distributionOfRelaxationTimes(const DrtInput &in, DrtDetail *detail) {
         pk.tau = std::exp(ut);
         pk.f = 1 / (2 * rg::kPi * pk.tau);
         pk.gammaMax = d.gamma[t];
-        // shared edges between neighbouring peaks count half to each
-        auto share = [&](const QVector<double> &g) {
-            double s = area(g, a, b);
-            if (k > 0 && a == pk.first && a > 0) s -= 0.5 * g[a] * h;
-            if (k + 1 < tops.size() && b < M - 1) s -= 0.5 * g[b] * h;
-            return s;
-        };
-        pk.r = share(d.gamma);
-        pk.rErr = 0.5 * std::abs(share(d.gammaHi) - share(d.gammaLo));
+        pk.r = area(d.gamma, a, b);
+        pk.rErr = 0.5 * std::abs(area(d.gammaHi, a, b) - area(d.gammaLo, a, b));
         pk.nearEdge = pk.tau < tauLo * std::sqrt(10.0) || pk.tau > tauHi / std::sqrt(10.0);
         d.peaks << pk;
     }

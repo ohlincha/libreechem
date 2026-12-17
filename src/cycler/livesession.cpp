@@ -3,11 +3,22 @@
 #include <QDateTime>
 #include <QDir>
 #include <QElapsedTimer>
-#include <QFile>
+#include <QSaveFile>
 #include <QTextStream>
 #include <chrono>
+#include <deque>
 
 using namespace echem;
+
+namespace {
+double arrivalTime() {
+    using namespace std::chrono;
+    static const auto start = steady_clock::now();
+    static const double epoch = QDateTime::currentMSecsSinceEpoch() / 1000.0;
+    return epoch + duration<double>(steady_clock::now() - start).count();
+}
+}
+
 
 LiveSession::LiveSession(const Options &o) : o_(o), listener_(o.port) {}
 
@@ -21,7 +32,14 @@ bool LiveSession::start(QString *error) {
         if (!reader_.open(o_.path, error)) return false;
     }
     running_ = true;
-    worker_ = std::make_unique<std::thread>([this] { run(); });
+    worker_ = std::make_unique<std::thread>([this] {
+        run();
+        {
+            std::lock_guard<std::mutex> g(filesMx_);
+            stop_ = true;
+        }
+        filesWake_.notify_all();
+    });
     if (!o_.btsDir.isEmpty()) {
         BtsFileHistory::Options fo;
         if (o_.btsAllFiles) fo.recentHours = 0;
@@ -42,7 +60,7 @@ void LiveSession::runFiles() {
             filesWake_.wait_for(g, std::chrono::seconds(wait), [this] { return bool(stop_); });
         }
         if (stop_) break;
-        files_->poll(listener_, mx_);
+        files_->poll(listener_, mx_, 0, &stop_);
         wait = files_->polls() == 0 ? std::min(every, 3) : every;
     }
 }
@@ -61,18 +79,45 @@ void LiveSession::stop() {
 }
 
 QString LiveSession::error() const {
-    std::lock_guard<std::mutex> g(mx_);
+    std::lock_guard<std::mutex> g(statusMx_);
     return error_;
 }
 
 void LiveSession::run() {
     auto fail = [this](const QString &e) {
-        std::lock_guard<std::mutex> g(mx_);
+        std::lock_guard<std::mutex> g(statusMx_);
         error_ = e;
     };
     if (o_.source == Network) {
         CaptureRing ring(o_.recordDir);
         bool ringOk = true;
+        std::mutex queueMutex;
+        std::condition_variable queueReady;
+        std::deque<CapturedPacket> queue;
+        qint64 queuedBytes = 0, queueDrops = 0;
+        bool drain = false;
+        // Keep capture and recording moving even while a UI snapshot or a
+        // history merge holds the decoder mutex.
+        std::thread decoder([&] {
+            for (;;) {
+                CapturedPacket packet;
+                bool have = false;
+                {
+                    std::unique_lock<std::mutex> lock(queueMutex);
+                    queueReady.wait_for(lock, std::chrono::milliseconds(200), [&] { return drain || !queue.empty(); });
+                    if (queue.empty() && drain) break;
+                    if (!queue.empty()) {
+                        packet = std::move(queue.front());
+                        queue.pop_front();
+                        queuedBytes -= packet.data.size();
+                        have = true;
+                    }
+                }
+                std::lock_guard<std::mutex> lock(mx_);
+                if (have) listener_.add(packet);
+                else listener_.tick(arrivalTime());
+            }
+        });
         QElapsedTimer sinceUnknown;
         sinceUnknown.start();
         while (!stop_) {
@@ -89,19 +134,35 @@ void LiveSession::run() {
                         ringOk = false;
                         fail(QStringLiteral("Recording stopped: %1").arg(err));
                     } else {
-                        std::lock_guard<std::mutex> g(mx_);
+                        std::lock_guard<std::mutex> g(statusMx_);
                         recording_ = ring.currentFile();
                     }
                 }
-                std::lock_guard<std::mutex> g(mx_);
-                listener_.add(p);
+                p.time = arrivalTime();
+                {
+                    std::lock_guard<std::mutex> lock(queueMutex);
+                    if (queue.size() < 2048 && queuedBytes + p.data.size() <= 16 * 1024 * 1024) {
+                        queuedBytes += p.data.size();
+                        queue.push_back(std::move(p));
+                    } else {
+                        ++queueDrops;
+                    }
+                }
+                queueReady.notify_one();
             }
             if (sinceUnknown.elapsed() > 5000) {
                 sinceUnknown.restart();
-                dropped_ = cap_.dropped();
+                dropped_ = cap_.dropped() + queueDrops;
                 writeUnknown();
             }
         }
+        {
+            std::lock_guard<std::mutex> lock(queueMutex);
+            drain = true;
+        }
+        queueReady.notify_all();
+        decoder.join();
+        dropped_ = cap_.dropped() + queueDrops;
         ring.close();
         writeUnknown();
         cap_.close();
@@ -159,12 +220,12 @@ void LiveSession::run() {
 void LiveSession::writeUnknown() {
     BtsStats s;
     {
-        std::lock_guard<std::mutex> g(mx_);
-        if (!listener_.unknownChanged()) return;
+        std::unique_lock<std::mutex> g(mx_, std::try_to_lock);
+        if (!g || !listener_.unknownChanged()) return;
         s = listener_.stats();
     }
-    QDir().mkpath(o_.recordDir);
-    QFile f(unknownFile());
+    if (!localBtsPath(o_.recordDir) || !QDir().mkpath(o_.recordDir) || !localBtsPath(unknownFile())) return;
+    QSaveFile f(unknownFile());
     if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text)) return;
     QTextStream t(&f);
     t << "first seen,frame version,type,length (bytes),direction,count\n";
@@ -173,18 +234,20 @@ void LiveSession::writeUnknown() {
           << QStringLiteral("0x") + QString::number(u.version, 16).toUpper().rightJustified(2, QLatin1Char('0')) << ','
           << QStringLiteral("0x") + QString::number(u.type, 16).toUpper().rightJustified(4, QLatin1Char('0')) << ','
           << u.length << ',' << (u.fromPc ? "PC to cycler" : "cycler to PC") << ',' << u.count << '\n';
+    t.flush();
+    f.commit();
 }
 
 QString LiveSession::unknownFile() const { return QDir(o_.recordDir).filePath(QStringLiteral("unknown-messages.csv")); }
 
 QString LiveSession::recordingFile() const {
-    std::lock_guard<std::mutex> g(mx_);
+    std::lock_guard<std::mutex> g(statusMx_);
     return recording_;
 }
 
 LiveSession::OverviewSnapshot LiveSession::overviewSnapshot() const {
     std::lock_guard<std::mutex> g(mx_);
-    const double now = o_.source == Network ? QDateTime::currentMSecsSinceEpoch() / 1000.0 : replayTime_;
+    const double now = o_.source == Network ? arrivalTime() : replayTime_;
     return {listener_.channels(), now, running_, listener_.stats()};
 }
 BtsStats LiveSession::stats() const {
@@ -194,13 +257,12 @@ BtsStats LiveSession::stats() const {
 std::optional<LiveSession::TestSnapshot> LiveSession::testSnapshot(
     const BtsTestKey &k, const std::optional<TestState> &previous) const {
     std::lock_guard<std::mutex> g(mx_);
-    const auto *channel = listener_.channel(k.ch);
-    const auto *reading = channel && channel->testId == k.testId ? btsReading(*channel) : nullptr;
     const BtsStats stats = listener_.stats();
-    const TestState state{listener_.version(k), running_ && reading && reading->state == BtsRunning,
-                          stats.holes, stats.lostBytes};
+    const TestState state{listener_.version(k), listener_.unfinished(k),
+                          stats.holes, stats.lostBytes, files_ ? files_->revision() : 0};
     if (previous && state.version == previous->version && state.unfinished == previous->unfinished &&
-        state.holes == previous->holes && state.lostBytes == previous->lostBytes) return std::nullopt;
+        state.holes == previous->holes && state.lostBytes == previous->lostBytes &&
+        state.fileRevision == previous->fileRevision) return std::nullopt;
     TestSnapshot snap{state, listener_.data(k), listener_.mergedFiles(k), listener_.gaps(k), {}, {}};
     if (files_) {
         snap.history = files_->notes(k);

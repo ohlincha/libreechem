@@ -116,6 +116,8 @@ void TestNeware::stepVoltageLimits() {
         QVERIFY(zip.add(QStringLiteral("data.ndc"), data));
         QVERIFY(zip.finish());
     }
+    QVERIFY(file.flush());
+    QVERIFY(file.setFileTime(QDateTime::currentDateTime().addSecs(-120), QFileDevice::FileModificationTime));
     file.close();
     CyclerData run;
     QString error;
@@ -150,6 +152,7 @@ void TestNeware::inflateRoundTrip() {
 void TestNeware::inflateRejectsGarbage() {
     QByteArray out;
     QString err;
+    QVERIFY(!inflateRaw(rawDeflate(QByteArray(8192, 'x'), 6), &out, &err, 32));
     QVERIFY(!inflateRaw(QByteArray("\x07", 1), &out, &err));   // block type 3
     QVERIFY(!err.isEmpty());
     const QByteArray d = rawDeflate(sampleText(), 9);
@@ -197,6 +200,8 @@ void TestNeware::zipReader() {
     QTemporaryFile tf(QDir::tempPath() + QStringLiteral("/XXXXXX.ndax"));
     QVERIFY(tf.open());
     tf.write(zip);
+    QVERIFY(tf.flush());
+    QVERIFY(tf.setFileTime(QDateTime::currentDateTime().addSecs(-120), QFileDevice::FileModificationTime));
     tf.close();
     CyclerData cd;
     QVERIFY(!readNeware(tf.fileName(), &cd, &err));

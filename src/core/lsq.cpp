@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <limits>
 
 namespace echem {
 
@@ -117,7 +118,7 @@ LsqResult lsqFit(const std::function<double(const QVector<double> &, double)> &m
     r.ssr = cur;
     r.ok = std::isfinite(cur);
     // uncertainties: (JᵀWJ)⁻¹ · ssr/(n − k)
-    r.err = QVector<double>(k, 0);
+    r.err = QVector<double>(k, std::numeric_limits<double>::quiet_NaN());
     if (m > k) {
         for (int j = 0; j < k; ++j) {
             QVector<double> q = p;
@@ -131,6 +132,8 @@ LsqResult lsqFit(const std::function<double(const QVector<double> &, double)> &m
                 for (int b = 0; b < k; ++b) A[a * k + b] += w(i) * J[i * k + a] * J[i * k + b];
         if (invert(A, k, &inv)) {
             const double s2 = cur / (m - k);
+            r.covariance = inv;
+            for (double &v : r.covariance) v *= s2;
             for (int j = 0; j < k; ++j) r.err[j] = std::sqrt(std::max(0.0, inv[j * k + j] * s2));
         }
     }

@@ -237,7 +237,8 @@ double corrosionRate(double icorrAcm2, double ew, double density) {
 }
 
 double sternGeary(double ba, double bc) {
-    const bool ia = !(ba > 0) || std::isinf(ba), ic = !(bc > 0) || std::isinf(bc);
+    if (!(ba > 0) || !(bc > 0)) return kNaN;
+    const bool ia = std::isinf(ba), ic = std::isinf(bc);
     if (ia && ic) return kNaN;
     if (ic) return ba / kLn10;
     if (ia) return bc / kLn10;
@@ -473,7 +474,9 @@ Result tafel(const TafelInput &in, TafelDetail *detail) {
     // passivation on the anodic branch: the current falls as the potential rises
     {
         double peak = 0, after = INFINITY;
-        for (int k = 0; k < m; ++k) {
+        const bool ascending = d.e.first() <= d.e.last();
+        for (int j = 0; j < m; ++j) {
+            const int k = ascending ? j : m - 1 - j;
             const double eta = d.e[k] - d.ecorr0;
             if (eta < 0.03 || d.j[k] <= 0) continue;
             if (d.j[k] > peak) peak = d.j[k], after = INFINITY;
@@ -526,6 +529,7 @@ Result tafel(const TafelInput &in, TafelDetail *detail) {
         d.ecorrT = d.ecorr0;
         d.icorrT = std::pow(10, d.anodic.a + d.anodic.b * d.ecorr0);
     }
+    QVector<double> covariance;
     // Butler–Volmer (Stern–Geary) fit near Ecorr, in asinh(j/2s): linear near Ecorr, logarithmic further out
     {
         d.window = std::min(0.25, std::max(anodicExt, cathodicExt));
@@ -533,7 +537,8 @@ Result tafel(const TafelInput &in, TafelDetail *detail) {
         QVector<double> near;
         for (int k = 0; k < m; ++k)
             if (std::abs(d.e[k] - d.ecorr0) < 0.02) near << std::abs(d.j[k]);
-        const double sc = std::max(median(near), 1e-15);
+        const double med = median(near);
+        const double sc = med > 1e-15 ? med : 1e-15;
         for (int k = 0; k < m; ++k)
             if (std::abs(d.e[k] - d.ecorr0) <= d.window) x << d.e[k], y << std::asinh(d.j[k] / (2 * sc));
         const bool lim = d.cathodicLimited;
@@ -547,7 +552,8 @@ Result tafel(const TafelInput &in, TafelDetail *detail) {
         QVector<double> lo{d.ecorr0 - 0.05, -16, 0.01, 0.01}, hi{d.ecorr0 + 0.05, 1, 2.0, 2.0};
         if (lim) p0.resize(3), lo.resize(3), hi.resize(3);
         const LsqResult f = x.size() >= 10 ? lsqFit(model, x, y, p0, lo, hi) : LsqResult{};
-        if (f.ok) {
+        if (f.ok && !f.covariance.isEmpty()) {
+            covariance = f.covariance;
             d.bvOk = true;
             d.ecorr = f.p[0];
             d.ecorrErr = f.err[0];
@@ -611,8 +617,26 @@ Result tafel(const TafelInput &in, TafelDetail *detail) {
         r.findings << make(Finding::Note, QStringLiteral("No corrosion rate: the metal (equivalent weight and density) is not set."),
                            QStringLiteral("Choose the metal to convert icorr into mm/year (ASTM G102)."));
     if (std::isfinite(b)) {
-        r.values << Quantity{QStringLiteral("Stern–Geary B"), QStringLiteral("mV"), b * 1e3, 0};
-        r.values << Quantity{QStringLiteral("Rp = B/icorr"), QStringLiteral("Ω·cm²"), b / icorr, b / icorr * icorrErr / icorr};
+        const bool limited = std::isinf(bc);
+        const double da = limited ? 1 / kLn10 : std::pow(bc / (ba + bc), 2) / kLn10;
+        const double dc = limited ? 0 : std::pow(ba / (ba + bc), 2) / kLn10;
+        double bErr = std::hypot(da * d.anodic.slopeErr, dc * d.cathodic.slopeErr);
+        double rpErr = bErr / icorr;
+        if (useBv) {
+            const int n = limited ? 3 : 4;
+            auto uncertainty = [&](const QVector<double> &gradient) {
+                double variance = 0;
+                for (int i = 1; i < n; ++i)
+                    for (int j = 1; j < n; ++j)
+                        variance += gradient[i] * covariance[n * i + j] * gradient[j];
+                return std::sqrt(std::max(0.0, variance));
+            };
+            bErr = uncertainty({0, 0, da, dc});
+            rpErr = std::hypot(uncertainty({0, -kLn10 * b / icorr, da / icorr, dc / icorr}),
+                               b / icorr * spread / icorr);
+        }
+        r.values << Quantity{QStringLiteral("Stern–Geary B"), QStringLiteral("mV"), b * 1e3, bErr * 1e3};
+        r.values << Quantity{QStringLiteral("Rp = B/icorr"), QStringLiteral("Ω·cm²"), b / icorr, rpErr};
     }
     if (useBv && std::isfinite(d.icorrT)) {
         r.values << scaled(QStringLiteral("icorr from the Tafel lines"), d.icorrT, 0, QStringLiteral("A/cm²"));
@@ -753,7 +777,8 @@ Result cyclicPolarisation(const CycPolInput &in, CycPolDetail *detail) {
     d.area = areaOf(in.areaCm2, c.meta, &r.findings);
     for (int k = 0; k < n; ++k) d.e << c.v[k], d.j << c.i[k] / d.area;
     d.apex = firstSweepEnd(d.e, 0.005);
-    if (d.e[d.apex] < d.e[0]) {
+    if (!(d.e[d.apex] > d.e[0] + 0.01) ||
+        !std::all_of(d.e.cbegin(), d.e.cend(), [](double value) { return std::isfinite(value); })) {
         r.findings << make(Finding::Stop, QStringLiteral("The scan goes down first: a cyclic polarisation scans up (anodic) and back."),
                            QStringLiteral("Start near Eoc and scan in the positive direction."));
         return done();
@@ -768,6 +793,10 @@ Result cyclicPolarisation(const CycPolInput &in, CycPolDetail *detail) {
     const int f0 = at > 0 ? at : 0;
     // breakdown: the last upward crossing of the threshold before the apex (an active peak falls back below it)
     const double thr = in.thresholdAcm2 > 0 ? in.thresholdAcm2 : 1e-4;
+    if (d.j.first() >= thr) {
+        r.findings << make(Finding::Stop, QStringLiteral("The forward scan starts at or above the breakdown threshold."));
+        return done();
+    }
     int bk = -1;
     for (int k = f0 + 1; k <= d.apex; ++k)
         if (d.j[k - 1] < thr && d.j[k] >= thr) bk = k;
@@ -810,30 +839,33 @@ Result cyclicPolarisation(const CycPolInput &in, CycPolDetail *detail) {
             }
         }
     }
-    // the reverse scan against the forward one at the same potential
+    // Compare the first reverse leg with the first forward leg.
     if (reverse) {
-        // forward branch as a function of E: the part from the start to the apex where E rises
         auto fwdAt = [&](double e) { return interp(d.e, d.j, 0, d.apex, e); };
-        double prevDiff = kNaN, prevE = kNaN;
+        const double probe = d.apexE - 0.05;
+        const double jr = interp(d.e, d.j, d.apex, n - 1, probe), jf = fwdAt(probe);
+        d.positiveHysteresis = std::isfinite(jr) && std::isfinite(jf) && jr > jf;
+        double prevDiff = kNaN, prevE = kNaN, minE = d.apexE;
         double area = 0;
+        int positive = 0;
         for (int k = d.apex + 1; k < n; ++k) {
-            const double jf = fwdAt(d.e[k]);
-            if (!std::isfinite(jf)) continue;
-            const double diff = d.j[k] - jf;
+            if (d.e[k] > minE + 0.005) break;
+            if (d.e[k] >= minE) continue;
+            minE = d.e[k];
+            const double jfwd = fwdAt(d.e[k]);
+            if (!std::isfinite(jfwd)) continue;
+            const double diff = d.j[k] - jfwd;
             if (std::isfinite(prevDiff)) {
                 area += 0.5 * (diff + prevDiff) * (prevE - d.e[k]);
-                if (prevDiff > 0 && diff <= 0 && !std::isfinite(d.erp)) {
+                if (d.positiveHysteresis && positive >= 3 && diff <= 0 && !std::isfinite(d.erp) &&
+                    (!std::isfinite(d.ebreak) || prevE <= d.ebreak))
                     d.erp = prevE + (d.e[k] - prevE) * prevDiff / (prevDiff - diff);
-                    break;
-                }
             }
+            positive = diff > 0 && d.e[k] <= probe ? positive + 1 : 0;
             prevDiff = diff;
             prevE = d.e[k];
         }
         d.loopArea = area;
-        const double probe = d.apexE - 0.05;
-        const double jr = interp(d.e, d.j, d.apex, n - 1, probe), jf = fwdAt(probe);
-        d.positiveHysteresis = std::isfinite(jr) && std::isfinite(jf) && jr > jf;
     } else {
         r.findings << make(Finding::Warning, QStringLiteral("No reverse scan: the repassivation potential and the hysteresis need one."),
                            QStringLiteral("Reverse the scan when the current reaches 5 mA (ASTM G61) or at the apex potential, and scan "
@@ -844,7 +876,9 @@ Result cyclicPolarisation(const CycPolInput &in, CycPolDetail *detail) {
                            QStringLiteral("No passive region (a current that stays flat over ≥ 100 mV): the metal dissolves actively. A "
                                           "breakdown potential means little then."),
                            QStringLiteral("For pitting of a passive alloy scan from Ecorr in a solution in which it passivates."));
-    if (!std::isfinite(d.ebreak)) {
+    if (!std::isfinite(d.ebreak) && bk >= 0) {
+        r.findings << make(Finding::Warning, QStringLiteral("Current crossed the threshold and fell below it before reversal."));
+    } else if (!std::isfinite(d.ebreak)) {
         r.findings << make(Finding::Note,
                            QStringLiteral("No breakdown up to %1: the current stays below %2 (the threshold).")
                                .arg(volts(d.apexE)).arg(withUnit(thr, QStringLiteral("A/cm²"))),
@@ -958,15 +992,17 @@ Result openCircuit(const Curve &c0, OcpDetail *detail) {
             const Line l0 = fitLine(xe, v);
             const LsqResult f = lsqFit([](const QVector<double> &p, double x) { return p[0] + p[1] * std::exp(-x / p[2]); }, x, v,
                                        {l0.intercept, l0.slope, bestTau}, {-INFINITY, -INFINITY, d.span / 100}, {INFINITY, INFINITY, d.span * 20});
-            if (f.ok && std::abs(f.p[1]) > 3 * d.noise) {
+            if (f.ok && std::isfinite(f.err[0]) && f.p[2] > d.span / 99 && f.p[2] < d.span * 19.9 &&
+                std::abs(f.p[1]) > 3 * d.noise) {
                 d.einf = f.p[0];
+                d.einfErr = f.err[0];
                 d.tau = f.p[2];
                 d.tauErr = f.err[2];
             }
         }
     }
     const double perMin = std::abs(d.drift) * 60e3;   // mV/min
-    d.steady = perMin <= 0.1 || std::abs(d.drift) < 2 * d.driftErr;
+    d.steady = perMin <= 0.1;
     if (d.steady)
         r.findings << make(Finding::Note, QStringLiteral("Steady: the drift over the last fifth is %1 mV/min (≤ 0.1 mV/min).").arg(d.drift * 60e3, 0, 'f', 3));
     else if (perMin <= 1)
@@ -995,7 +1031,7 @@ Result openCircuit(const Curve &c0, OcpDetail *detail) {
     r.values << Quantity{QStringLiteral("Open-circuit potential (end)"), QStringLiteral("V"), d.eFinal, d.eFinalErr};
     r.values << Quantity{QStringLiteral("Drift at the end"), QStringLiteral("mV/min"), d.drift * 60e3, d.driftErr * 60e3};
     if (std::isfinite(d.einf)) {
-        r.values << Quantity{QStringLiteral("Extrapolated final potential E∞"), QStringLiteral("V"), d.einf, 0};
+        r.values << Quantity{QStringLiteral("Extrapolated final potential E∞"), QStringLiteral("V"), d.einf, d.einfErr};
         r.values << Quantity{QStringLiteral("Settling time constant τ"), QStringLiteral("min"), d.tau / 60, d.tauErr / 60};
     }
     r.values << Quantity{QStringLiteral("Record length"), QStringLiteral("min"), d.span / 60, 0};
@@ -1062,6 +1098,7 @@ Result rotatingDisc(const RdeInput &in, RdeDetail *detail) {
         area = 1;
         r.findings << make(Finding::Note, QStringLiteral("No electrode area given: 1 cm² used."), QStringLiteral("Enter the disc's area."));
     }
+    d.area = area;
     std::sort(rows.begin(), rows.end(), [](const Row &a, const Row &b) { return a.rpm < b.rpm; });
     QVector<double> distinct;
     for (const Row &w : rows)
@@ -1192,14 +1229,22 @@ Result rotatingDisc(const RdeInput &in, RdeDetail *detail) {
     const double c = in.concMolL > 0 ? in.concMolL * 1e-3 : kNaN;   // mol/cm³
     const double nuTerm = std::pow(in.nuCm2s > 0 ? in.nuCm2s : 0.01, -1.0 / 6);
     const double kLev = 0.620 * kFaradayC * area * nuTerm;            // × n · D^(2/3) · C
-    if (in.electrons > 0 && std::isfinite(c)) {
+    const bool levich = d.levSlope > 0 && lev.slope > 0 && std::isfinite(lev.r2) && lev.r2 >= 0.99 &&
+                        std::isfinite(d.plateauSlope) && d.plateauSlope <= 0.05 && !interceptMatters;
+    if (!levich) {
+        d.levSlope = d.levSlopeErr = kNaN;
+        r.findings << make(Finding::Warning, QStringLiteral("No supported Levich slope."));
+    }
+    if (levich && in.electrons > 0 && std::isfinite(c)) {
         d.d = std::pow(d.levSlope / (kLev * in.electrons * c), 1.5);
         d.dErr = 1.5 * d.d * d.levSlopeErr / d.levSlope;
     }
     if (in.diffCm2s > 0 && std::isfinite(c)) {
         const double dd = std::pow(in.diffCm2s, 2.0 / 3);
-        d.nLev = d.levSlope / (kLev * dd * c);
-        d.nLevErr = d.nLev * d.levSlopeErr / d.levSlope;
+        if (levich) {
+            d.nLev = d.levSlope / (kLev * dd * c);
+            d.nLevErr = d.nLev * d.levSlopeErr / d.levSlope;
+        }
         if (d.klSlope > 0) {
             d.nKl = 1 / (d.klSlope * kLev * dd * c);
             d.nKlErr = d.nKl * d.klSlopeErr / d.klSlope;
@@ -1212,11 +1257,15 @@ Result rotatingDisc(const RdeInput &in, RdeDetail *detail) {
                                QStringLiteral("Check n, the concentration, the area and the viscosity."));
     } else if (std::isfinite(d.nLev)) {
         r.values << Quantity{QStringLiteral("Electrons n (Levich)"), QString(), d.nLev, d.nLevErr};
-    } else {
+    } else if (levich) {
         r.values << Quantity{QStringLiteral("Levich slope"), QStringLiteral("µA·s^½"), d.levSlope * 1e6, d.levSlopeErr * 1e6};
         r.findings << make(Finding::Note, QStringLiteral("Enter n and the concentration for D, or D and the concentration for n."));
     }
     if (std::isfinite(d.ik)) r.values << scaled(QStringLiteral("Kinetic current ik"), d.ik, d.ikErr, QStringLiteral("A"));
+    if (!levich && !std::isfinite(d.ik) && !std::isfinite(d.nKl)) {
+        r.findings << make(Finding::Stop, QStringLiteral("No supported rotating-disc fit."));
+        return done();
+    }
     if (std::isfinite(d.nKl)) r.values << Quantity{QStringLiteral("Electrons n (Koutecký–Levich)"), QString(), d.nKl, d.nKlErr};
     r.values << Quantity{QStringLiteral("Limiting current read at"), QStringLiteral("V"), eLim, 0};
     if (std::isfinite(d.ik)) r.values << Quantity{QStringLiteral("ik read at"), QStringLiteral("V"), eKl, 0};
@@ -1242,18 +1291,20 @@ Result mottSchottky(const MsInput &in, MsDetail *detail) {
     for (const EisData &e : in.files) {
         if (!(area > 0) && e.meta.areaCm2 > 0) area = e.meta.areaCm2;
         for (const QString &a : e.meta.assumptions) r.findings << make(Finding::Note, a);
-        if (e.meta.aborted) r.findings << make(Finding::Warning, QStringLiteral("%1 was stopped before its end.").arg(QFileInfo(e.meta.path).fileName()));
+        if (e.meta.aborted) r.findings << make(Finding::Stop, QStringLiteral("%1 was stopped before its end.").arg(QFileInfo(e.meta.path).fileName()));
         // the DC potential per point, else the file's setting (vs the open circuit when so marked)
         double setV = e.meta.setting(QStringLiteral("VDC"));
         if (std::isfinite(setV) && e.meta.settings.value(QStringLiteral("VDC")).contains(QLatin1String(" T"))) {
             const double eoc = e.meta.setting(QStringLiteral("EOC"));
             setV = std::isfinite(eoc) ? setV + eoc : kNaN;
         }
-        for (int k = 0; k < e.s.freq.size(); ++k) {
+        for (int k = 0; k < std::min(e.s.freq.size(), e.s.z.size()); ++k) {
             const double v = k < e.vdc.size() && std::isfinite(e.vdc[k]) ? e.vdc[k] : setV;
-            if (std::isfinite(v)) pts << P{v, e.s.freq[k], e.s.z[k]};
+            if (std::isfinite(v) && std::isfinite(e.s.freq[k]) && e.s.freq[k] > 0 &&
+                std::isfinite(e.s.z[k].real()) && std::isfinite(e.s.z[k].imag())) pts << P{v, e.s.freq[k], e.s.z[k]};
         }
     }
+    if (blocks(r.findings)) return done();
     if (pts.isEmpty()) {
         r.findings << make(Finding::Stop, QStringLiteral("No impedance points with a known DC potential."),
                            QStringLiteral("Open a Mott–Schottky file, or spectra each measured at one DC potential."));
@@ -1283,8 +1334,10 @@ Result mottSchottky(const MsInput &in, MsDetail *detail) {
         for (const P &p : mine) {
             if (!(p.z.imag() < 0)) continue;   // not capacitive
             const double cap = -1 / (2 * kPiC * p.f * p.z.imag()) / area;   // F/cm², series RC
+            const double invC2 = 1 / (cap * cap);
+            if (!(invC2 > 0) || !std::isfinite(invC2)) continue;
             s.e << p.e;
-            s.invC2 << 1 / (cap * cap);
+            s.invC2 << invC2;
             s.phase << -std::atan2(p.z.imag(), p.z.real()) * 180 / kPiC;
         }
         const int m = int(s.e.size());
@@ -1295,13 +1348,27 @@ Result mottSchottky(const MsInput &in, MsDetail *detail) {
         // the straight stretch: contiguous, ≥ 5 points (or ≥ 30 %), r² ≥ 0.99, widest in potential
         double bestW = -1;
         const int minPts = std::max(5, int(0.3 * m));
-        for (int a = 0; a < m; ++a)
-            for (int b = a + minPts - 1; b < m; ++b) {
-                const Line l = fitLine(s.e.mid(a, b - a + 1), s.invC2.mid(a, b - a + 1));
-                if (!(l.r2 >= 0.99)) continue;
-                const double w = s.e[b] - s.e[a] + 1e-6 * l.r2;
+        // For dense sweeps, limit the number of candidate starts while
+        // evaluating every possible end for each start.
+        const int stride = std::max(1, m / 160);
+        for (int a = 0; a <= m - minPts; a += stride) {
+            if (s.e.last() - s.e[a] + 1e-6 <= bestW) break;
+            long double mx = 0, my = 0, xx = 0, yy = 0, xy = 0;
+            for (int b = a; b < m; ++b) {
+                const int n = b - a + 1;
+                const long double dx = s.e[b] - mx, dy = s.invC2[b] - my;
+                mx += dx / n;
+                my += dy / n;
+                xx += dx * (s.e[b] - mx);
+                yy += dy * (s.invC2[b] - my);
+                xy += dx * (s.invC2[b] - my);
+                if (n < minPts || !(xx > 0 && yy > 0)) continue;
+                const double r2 = double(xy * xy / (xx * yy));
+                if (!(r2 >= 0.99)) continue;
+                const double w = s.e[b] - s.e[a] + 1e-6 * r2;
                 if (w > bestW) bestW = w, s.first = a, s.last = b;
             }
+        }
         if (s.first >= 0) {
             const Line l = fitLine(s.e.mid(s.first, s.last - s.first + 1), s.invC2.mid(s.first, s.last - s.first + 1));
             s.slope = l.slope;
@@ -1326,7 +1393,7 @@ Result mottSchottky(const MsInput &in, MsDetail *detail) {
     QVector<double> efbs, ns;
     for (int k = 0; k < d.series.size(); ++k) {
         const MsSeries &s = d.series[k];
-        if (s.first < 0) continue;
+        if (s.first < 0 || !std::isfinite(s.efb) || !std::isfinite(s.efbErr)) continue;
         efbs << s.efb;
         if (std::isfinite(s.n)) ns << s.n;
         QVector<double> ph = s.phase.mid(s.first, s.last - s.first + 1);
@@ -1440,11 +1507,12 @@ Result chargeTransfer(const KineticsInput &in, KineticsDetail *detail) {
         double off = kNaN;
         if (std::isfinite(v)) off = vdc.contains(QLatin1String(" T")) ? v : (std::isfinite(eoc) ? v - eoc : kNaN);
         if (std::isfinite(off) && std::abs(off) > 0.005)
-            r.findings << make(Finding::Warning,
+            r.findings << make(Finding::Stop,
                                QStringLiteral("The spectrum was measured %1 away from the open circuit: R1 is then not the equilibrium "
                                               "charge-transfer resistance.").arg(mv(off)),
                                QStringLiteral("Measure at the open-circuit (equilibrium or corrosion) potential."));
     }
+    if (blocks(r.findings)) return done();
     if (e.vacRms > 0.0105)
         r.findings << make(Finding::Note, QStringLiteral("AC amplitude %1 rms: above ~10 mV the response is no longer linear and R1 comes out low.").arg(mv(e.vacRms)),
                            QStringLiteral("Use 5–10 mV rms."));

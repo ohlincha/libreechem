@@ -12,6 +12,7 @@
 #include <QHash>
 #include <algorithm>
 #include <chrono>
+#include <climits>
 #include <mutex>
 #include <thread>
 #include <string>
@@ -19,6 +20,8 @@
 
 #ifndef _WIN32
 #include <dlfcn.h>
+#include <net/if.h>
+#include <netinet/in.h>
 #include <sys/socket.h>
 #include <sys/time.h>
 #endif
@@ -87,21 +90,16 @@ Lib &lib() {
     std::call_once(once, [] {
         void *h = nullptr;
 #ifdef _WIN32
-        // Npcap installs its DLLs in System32\Npcap (not on the search path unless in WinPcap-compatible mode); loading
-        // by full path with the altered search path finds its Packet.dll beside it
         wchar_t sys[MAX_PATH];
         const UINT n = GetSystemDirectoryW(sys, MAX_PATH);
         if (n > 0 && n < MAX_PATH) {
-            std::wstring dir = std::wstring(sys, n) + L"\\Npcap";
-            std::wstring path = dir + L"\\wpcap.dll";
-            h = LoadLibraryExW(path.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
-            if (!h) {
-                SetDllDirectoryW(dir.c_str());
-                h = LoadLibraryW(L"wpcap.dll");
-                SetDllDirectoryW(nullptr);
+            const std::wstring dir(sys, n);
+            for (const wchar_t *suffix : {L"\\Npcap\\wpcap.dll", L"\\wpcap.dll"}) {
+                const auto path = dir + suffix;
+                h = LoadLibraryExW(path.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
+                if (h) break;
             }
         }
-        if (!h) h = LoadLibraryW(L"wpcap.dll");   // WinPcap-compatible installs
         auto sym = [&](const char *s) { return reinterpret_cast<void *>(GetProcAddress(HMODULE(h), s)); };
         if (!h) l.why = QStringLiteral("Npcap is not installed (npcap.com; Wireshark installs it too).");
 #else
@@ -174,6 +172,16 @@ QHash<QString, QString> friendlyNames() {
 }
 #endif
 
+bool localAdapter(const QString &name) {
+#ifdef _WIN32
+    return name.startsWith(QStringLiteral("\\Device\\NPF_"), Qt::CaseInsensitive) &&
+           friendlyNames().contains(name.mid(12).toUpper());
+#else
+    const QByteArray dev = name.toLocal8Bit();
+    return !dev.contains('\0') && if_nametoindex(dev.constData()) != 0;
+#endif
+}
+
 }  // namespace
 
 bool LiveCapture::available(QString *why) {
@@ -203,10 +211,11 @@ QVector<CaptureInterface> LiveCapture::interfaces(QString *error) {
     for (PcapIf *d = all; d; d = d->next) {
         CaptureInterface c;
         c.name = QString::fromLocal8Bit(d->name);
+        if (!localAdapter(c.name)) continue;
         c.loopback = (d->flags & kIfLoopback) != 0;
         for (PcapAddr *a = d->addresses; a; a = a->next) {
             if (!a->addr || a->addr->sa_family != AF_INET) continue;
-            const unsigned char *b = reinterpret_cast<const unsigned char *>(a->addr) + 4;   // sockaddr_in: sin_addr
+            const unsigned char *b = reinterpret_cast<const unsigned char *>(&reinterpret_cast<const sockaddr_in *>(a->addr)->sin_addr);
             c.addresses << QStringLiteral("%1.%2.%3.%4").arg(b[0]).arg(b[1]).arg(b[2]).arg(b[3]);
         }
         QString nice;
@@ -228,11 +237,16 @@ QVector<CaptureInterface> LiveCapture::interfaces(QString *error) {
     return out;
 }
 
-bool LiveCapture::open(const QString &name, quint16 port, QString *error) {
+bool LiveCapture::open(const QString &name, quint16 port, QString *error, bool probing) {
     close();
     Lib &l = lib();
     if (!l.ok) {
         error_ = l.why;
+        if (error) *error = error_;
+        return false;
+    }
+    if (!localAdapter(name)) {
+        error_ = QStringLiteral("Select a local network adapter.");
         if (error) *error = error_;
         return false;
     }
@@ -244,12 +258,15 @@ bool LiveCapture::open(const QString &name, quint16 port, QString *error) {
     if (l.create && l.setSnaplen && l.setPromisc && l.setTimeout && l.setImmediate && l.activate) {
         h = l.create(dev.constData(), err);
         if (h) {
-            l.setSnaplen(h, 65535);
-            l.setPromisc(h, 0);
-            l.setTimeout(h, 200);
-            l.setImmediate(h, 1);
+            if (l.setSnaplen(h, 65535) != 0 || l.setPromisc(h, 0) != 0 ||
+                l.setTimeout(h, 200) != 0 || l.setImmediate(h, 1) != 0) {
+                error_ = QStringLiteral("Cannot configure passive capture.");
+                l.closeH(h);
+                if (error) *error = error_;
+                return false;
+            }
             // room for bursts (the unit sends its backlog quickly after BTS was away): 32 MB
-            if (l.setBufferSize) l.setBufferSize(h, 32 * 1024 * 1024);
+            if (l.setBufferSize) l.setBufferSize(h, probing ? 256 * 1024 : 4 * 1024 * 1024);
             const int r = l.activate(h);
             if (r < 0) {
                 const QString e = QString::fromLocal8Bit(l.geterr(h));
@@ -267,10 +284,19 @@ bool LiveCapture::open(const QString &name, quint16 port, QString *error) {
         if (error) *error = error_;
         return false;
     }
-    l.setnonblock(h, 1, err);   // next() waits by itself, so Stop never hangs on a quiet network
+    if (l.setnonblock(h, 1, err) != 0) {
+        error_ = QString::fromLocal8Bit(err);
+        l.closeH(h);
+        if (error) *error = error_;
+        return false;
+    }
     BpfProgram prog{0, nullptr};
-    const QByteArray filter = QStringLiteral("tcp port %1").arg(port).toLatin1();
-    if (l.compile(h, &prog, filter.constData(), 1, 0xffffffff) != 0 || l.setfilter(h, &prog) != 0) {
+    const QByteArray plain = QStringLiteral("tcp port %1").arg(port).toLatin1();
+    const QByteArray vlan = plain + " or (vlan and " + plain + " or (vlan and " + plain + "))";
+    int compiled = -1;
+    if (l.datalink(h) == LinkEthernet) compiled = l.compile(h, &prog, vlan.constData(), 1, 0xffffffff);
+    if (compiled != 0) compiled = l.compile(h, &prog, plain.constData(), 1, 0xffffffff);
+    if (compiled != 0 || l.setfilter(h, &prog) != 0) {
         error_ = QString::fromLocal8Bit(l.geterr(h));
         if (prog.bf_insns) l.freecode(&prog);
         l.closeH(h);
@@ -283,7 +309,7 @@ bool LiveCapture::open(const QString &name, quint16 port, QString *error) {
     return true;
 }
 
-int LiveCapture::next(CapturedPacket *out) {
+int LiveCapture::next(CapturedPacket *out, int waitMs) {
     if (!handle_) return -1;
     Lib &l = lib();
     QElapsedTimer t;
@@ -293,7 +319,7 @@ int LiveCapture::next(CapturedPacket *out) {
         PcapPkthdr *hdr = nullptr;
         const unsigned char *data = nullptr;
         r = l.nextEx(handle_, &hdr, &data);
-        if (r == 1 && hdr && data) {
+        if (r == 1 && hdr && data && hdr->caplen <= 65535 && hdr->len <= unsigned(INT_MAX)) {
             out->time = double(hdr->ts.tv_sec) + double(hdr->ts.tv_usec) * 1e-6;
             out->linkType = link_;
             out->data = QByteArray(reinterpret_cast<const char *>(data), int(hdr->caplen));
@@ -301,7 +327,7 @@ int LiveCapture::next(CapturedPacket *out) {
             return 1;
         }
         if (r != 0) break;
-        if (t.elapsed() >= 200) return 0;
+        if (t.elapsed() >= waitMs) return 0;
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
     }
     error_ = r == -2 ? QStringLiteral("the capture ended") : QString::fromLocal8Bit(l.geterr(handle_));
@@ -325,9 +351,10 @@ QString LiveCapture::probe(const QVector<CaptureInterface> &ifs, quint16 port, i
     QVector<LiveCapture *> caps;
     QStringList names;
     for (const CaptureInterface &c : ifs) {
-        if (c.loopback) continue;
+        if (stop) break;
+        if (c.loopback || caps.size() >= 16) continue;
         auto *lc = new LiveCapture;
-        if (lc->open(c.name, port, nullptr)) {
+        if (lc->open(c.name, port, nullptr, true)) {
             caps << lc;
             names << c.name;
         } else {
@@ -339,10 +366,11 @@ QString LiveCapture::probe(const QVector<CaptureInterface> &ifs, quint16 port, i
     QElapsedTimer t;
     t.start();
     while (found.isEmpty() && !caps.isEmpty() && t.elapsed() < ms && !stop) {
-        for (int k = 0; k < caps.size() && found.isEmpty(); ++k) {
+        for (int k = 0; k < caps.size() && found.isEmpty() && !stop; ++k) {
             CapturedPacket p;
-            if (caps[k]->next(&p) == 1) found = names[k];
+            if (caps[k]->next(&p, 0) == 1) found = names[k];
         }
+        if (found.isEmpty() && !stop) std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
     qDeleteAll(caps);
     return found;

@@ -25,7 +25,9 @@ class TcpStream {
 public:
     // a segment as captured; returns the bytes now in order (empty if none). *hole is set when bytes were given up
     // as lost before these (the caller resynchronises its framing)
-    QByteArray add(quint32 seq, quint8 flags, const QByteArray &payload, bool *hole);
+    QByteArray add(quint32 seq, quint8 flags, const QByteArray &payload, bool *hole, double now = 0);
+    QByteArray flush(double now, bool force, bool *hole);
+    bool gapAcknowledged(quint32 ack) const;
     qint64 lostBytes() const { return lost_; }
     int holes() const { return holes_; }
     qint64 pendingBytes() const { return pendingBytes_; }
@@ -33,6 +35,7 @@ public:
 private:
     qint64 unwrap(quint32 seq) const { return nextPos_ + qint32(seq - nextSeq_); }
     bool started_ = false;
+    double pendingSince_ = 0;
     quint32 nextSeq_ = 0;   // sequence number of the next byte expected
     qint64 nextPos_ = 0;    // its position in the stream
     std::map<qint64, QByteArray> pending_;   // out of order, by stream position
@@ -53,14 +56,15 @@ QByteArray makeBtsFrame(quint8 version, quint8 addr, quint16 type, const QByteAr
 class BtsFramer {
 public:
     void feed(const QByteArray &bytes);
-    bool next(BtsFrame *out);
+    bool next(BtsFrame *out, bool resync = false);
+    bool partial() const { return buf_.size() >= 12; }
     void reset();          // after lost bytes: drop the partial frame
-    int badFrames() const { return bad_; }
+    qint64 badFrames() const { return bad_; }
     qint64 skippedBytes() const { return skipped_; }
 
 private:
     QByteArray buf_;
-    int bad_ = 0;
+    qint64 bad_ = 0;
     qint64 skipped_ = 0;
 };
 
@@ -134,7 +138,7 @@ struct BtsChannelInfo {
     BtsStatus status;            // the latest status message
     double statusTime = 0;       // capture time of that message (s since 1970)
     quint32 testId = 0;          // the latest test seen (status or record)
-    int records = 0;             // records heard for that test
+    quint64 records = 0;             // records heard for that test
     QDateTime lastRecord;        // the unit's clock at the last record
     BtsStatus recordReading;    // latest record for the current test
     quint32 lastRecordSeq = 0;
@@ -159,6 +163,7 @@ constexpr int kNewareEndStep = 6;   // step type "End": the schedule has finishe
 // records missing from a test: seq from..to (inclusive)
 struct BtsGap {
     quint32 from = 0, to = 0;
+    bool outsideWindow = false;
     bool beforeListening = false;   // before the first record heard (the test began earlier)
     double tBefore = 0, tAfter = 0; // test time (s) of the records either side (0: none)
 };
@@ -174,7 +179,7 @@ struct BtsUnknown {
 
 struct BtsStats {
     qint64 packets = 0, frames = 0, records = 0, duplicates = 0;
-    int badFrames = 0, holes = 0, connections = 0;
+    qint64 badFrames = 0, holes = 0, connections = 0;
     qint64 lostBytes = 0;
     double lastTime = 0;           // capture time of the last frame
     QVector<BtsUnknown> unknown;   // message types not decoded
@@ -184,7 +189,9 @@ class BtsListener {
 public:
     explicit BtsListener(quint16 port = 8001) : port_(port) {}
     void add(const TcpSegment &s);           // any TCP segment; others than the port's are ignored
-    void add(const CapturedPacket &p);       // parses and adds
+    void add(const CapturedPacket &p);
+    void tick(double now);
+    bool unfinished(const BtsTestKey &key) const;       // parses and adds
     QVector<BtsChannelInfo> channels() const;
     const BtsChannelInfo *channel(const BtsChannelKey &k) const;
     QVector<BtsTestKey> tests() const;
@@ -197,6 +204,7 @@ public:
     bool merge(const CyclerData &file, BtsTestKey *matched = nullptr);
     // the same for a file whose test is known (matched by the two functions below)
     bool mergeInto(const BtsTestKey &k, const CyclerData &file);
+    void forgetFile(const BtsTestKey &key, const QString &path);
     // the test heard with this sub-unit, channel and test ID (none if no test or more than one fits)
     std::optional<BtsTestKey> matchById(int unit, int channel, quint32 testId) const;
     // the one test whose records heard agree with the file's of the same number (voltage and current; at least three
@@ -213,14 +221,18 @@ private:
         CycStep kind = CycStep::Other;
         double t = 0, stepT = 0, v = 0, i = 0, qc = 0, qd = 0, ec = 0, ed = 0;
         qint64 atMs = 0;   // the unit's clock, ms since 1970 as local wall time (0: unknown)
+        QString source;
         bool fromFile = false;
     };
     struct Test {
         std::map<quint32, Row> rows;
         quint64 version = 0;
         QStringList files;
+        QString metadataSource;
         quint32 firstHeard = 0;   // the first sequence number heard on the network
-        int heard = 0;            // records heard on the network (not from a file)
+        quint64 heard = 0;            // records heard on the network (not from a file)
+        bool finished = false, windowed = false;
+        double last = 0;
         bool superseded = false;  // late records still belong to this test, but cannot select it again
         QString instrument;
         double activeMassG = 0;
@@ -232,8 +244,13 @@ private:
         TcpStream tcp;
         BtsFramer framer;
         bool fromPc = false;
+        std::optional<quint32> syn;
+        double last = 0;
+        double partialSince = -1;
         quint32 unitIp = 0;
     };
+    void streamBytes(Conn &c, const QByteArray &bytes, bool hole, double now, bool resync = false);
+    bool admit(const BtsTestKey &key, double now);
     void frame(const BtsFrame &f, const Conn &c, double time);
     void record(const BtsRecord &r, quint32 ip, double time);
     void status(const BtsStatus &s, quint32 ip, double time);
@@ -247,6 +264,8 @@ private:
     BtsStats stats_;
     QMap<QString, BtsUnknown> unknown_;
     bool unknownChanged_ = false;
+    double lastTick_ = 0;
+    static constexpr size_t RowLimit = 20000;
 };
 
 // ---- the simulated cycler: a capture of a unit with several channels running a simulated cell each, as the network

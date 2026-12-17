@@ -2,6 +2,7 @@
 
 #include <QElapsedTimer>
 #include <QThread>
+#include <QtEndian>
 #include <cmath>
 #include <complex>
 #include <deque>
@@ -33,7 +34,7 @@ QString text(const QByteArray &b, int at, int n) {
 class UsbTransport : public G1010Link::Transport {
 public:
     bool open(QString *error) { return link_.open(0x0bd8, 0x0030, error); }
-    bool write(const QByteArray &b, QString *error) override { return link_.write(b, 1000, error); }
+    bool write(const QByteArray &b, int timeoutMs, QString *error) override { return link_.write(b, timeoutMs, error); }
     QByteArray read(int timeoutMs, QString *error) override { return link_.read(4096, timeoutMs, error); }
 
 private:
@@ -114,16 +115,25 @@ bool G1010Link::exchange(const QByteArray &frame, uint8_t tag, uint16_t code, ui
             return false;
         }
     }
+    if (!t_->write(frame, timeoutMs, error)) return false;
     if (wait) nextId_[tag] = id + 1;
     ++step_;
-    if (!t_->write(frame, error)) return false;
     if (!wait) return true;
     // the answer, if it is already buffered; everything else goes to the unsolicited messages
     auto drain = [&]() {
         Message m;
         while (reader_.next(&m)) {
-            if (m.tag == tag && m.code == code + 1 && m.bytes.size() >= 12 && uint8_t(m.bytes[8]) == (id & 0xff)) {
+            if (m.tag == tag && m.code == code + 1 && m.bytes.size() >= 12 &&
+                qFromLittleEndian<uint32_t>(m.bytes.constData() + 8) == id) {
+                if (m.bytes.size() < 16 || getUInt(m.bytes, 12) != 0) {
+                    *error = QStringLiteral("Instrument rejected command %1.").arg(code, 4, 16, QLatin1Char('0'));
+                    return true;
+                }
                 if (answer) *answer = m;
+                return true;
+            }
+            if (unsolicited_.size() >= 8192) {
+                *error = QStringLiteral("Too many pending instrument messages.");
                 return true;
             }
             unsolicited_ << m;
@@ -132,12 +142,12 @@ bool G1010Link::exchange(const QByteArray &frame, uint8_t tag, uint16_t code, ui
     };
     QElapsedTimer clock;
     clock.start();
-    if (drain()) return true;
+    if (drain()) return error->isEmpty();
     while (clock.elapsed() < timeoutMs) {
         const QByteArray b = t_->read(50, error);
         if (!error->isEmpty()) return false;
         reader_.feed(b);
-        if (drain()) return true;   // before the clock is checked: an answer on the last read still counts
+        if (drain()) return error->isEmpty();   // before the clock is checked: an answer on the last read still counts
     }
     *error = QStringLiteral("The instrument did not answer.");
     return false;
@@ -151,7 +161,13 @@ bool G1010Link::poll(int timeoutMs, QString *error) {
     if (!error->isEmpty()) return false;
     reader_.feed(b);
     Message m;
-    while (reader_.next(&m)) unsolicited_ << m;
+    while (reader_.next(&m)) {
+        if (unsolicited_.size() >= 8192) {
+            *error = QStringLiteral("Too many pending instrument messages.");
+            return false;
+        }
+        unsolicited_ << m;
+    }
     return true;
 }
 
@@ -216,7 +232,10 @@ bool G1010Instrument::handshake(QString *error) {
     if (!ask(TagPstat, 0x049c) || !ask(TagPstat, 0x049c)) return false;
     if (!ask(TagPstat, 0x0491)) return false;
     Calibration cal;
-    calibrationFromAnswer(a.bytes, &cal);
+    if (!calibrationFromAnswer(a.bytes, &cal) || !cal.valid()) {
+        *error = QStringLiteral("Invalid instrument calibration.");
+        return false;
+    }
     cal.model = id.model;
     versions.removeAll(QString());
     id.versions = versions.join(QStringLiteral(" · "));
@@ -248,11 +267,15 @@ bool G1010Instrument::run(const Step &s, double ocp, const std::function<void(co
     QString local;
     if (!error) error = &local;
     error->clear();
+    if (cellOffUnconfirmed_) {
+        *error = QStringLiteral("Cell-off state unconfirmed. Further runs are blocked.");
+        return false;
+    }
     if (!experimentsEnabled()) {
         *error = QStringLiteral("Measurements on the Interface 1010E are not available in this version.");
         return false;
     }
-    if (!link_) {
+    if (!link_ || !id_.valid()) {
         *error = QStringLiteral("The instrument is not connected.");
         return false;
     }
@@ -263,16 +286,32 @@ bool G1010Instrument::run(const Step &s, double ocp, const std::function<void(co
         if (!(ok = link_->send(f, nullptr, 5000, error))) break;
     bool done = false;
     if (ok) ok = p.eis ? runEis(p, s, onPoint, stop, error) : runDtaq(p, s, onPoint, stop, &done, error);
-    // always leave the cell off and the objects released (the vendor's stop and close), also after a fault
-    QString e2;
-    for (const QByteArray &f : done ? p.stopDone + p.teardownDone : p.stop + p.teardown) link_->send(f, nullptr, 1000, &e2);
-    if (ok && stop) error->clear();
-    return ok && !stop;
+    QString shutdownError;
+    // The CellOff order has no reply. Until a readback is verified, a sent
+    // order alone cannot release the fault latch, including after USB loss.
+    const bool offSent = link_->send(pstatInt(Cell, CellOff), nullptr, 1000, &shutdownError);
+    cellOffUnconfirmed_ = true;
+    if (!offSent) {
+        *error += (error->isEmpty() ? QString() : QStringLiteral(" ")) + shutdownError;
+    } else {
+        const auto stopFrames = done ? p.stopDone : p.stop;
+        for (const auto &frame : stopFrames)
+            if (getShort(frame, 4) != Cell && !link_->send(frame, nullptr, 1000, &shutdownError)) break;
+        if (shutdownError.isEmpty()) {
+            const auto teardown = done ? p.teardownDone : p.teardown;
+            for (const auto &frame : teardown)
+                if (!link_->send(frame, nullptr, 1000, &shutdownError)) break;
+        }
+    }
+    if (!error->isEmpty()) *error += QLatin1Char(' ');
+    *error += QStringLiteral("Cell-off state unconfirmed. Further runs are blocked.");
+    return false;
 }
 
 bool G1010Instrument::runDtaq(const Plan &p, const Step &s, const std::function<void(const Point &)> &onPoint,
                               const std::atomic_bool &stop, bool *done, QString *error) {
     *done = false;
+    link_->takeUnsolicited();
     for (const QByteArray &f : p.start)
         if (!link_->send(f, nullptr, 2000, error)) return false;
     // the step ends with its last point (counted, or by its length in time), or when stopped
@@ -288,7 +327,8 @@ bool G1010Instrument::runDtaq(const Plan &p, const Step &s, const std::function<
     QElapsedTimer clock, quiet;
     clock.start();
     quiet.start();
-    uint32_t got = 0;
+    uint32_t got = 0, lastIndex = 0;
+    double lastTime = -1;
     bool result = true, settled = false;
     std::deque<std::pair<double, double>> recent;   // open circuit: (t, V) over the last minute
     while (!stop) {
@@ -300,6 +340,10 @@ bool G1010Instrument::runDtaq(const Plan &p, const Step &s, const std::function<
             if (m.tag == p.dtaqTag && m.code == 0x050a) *done = true;   // the instrument ended the acquisition
             DataPoint d;
             if (m.tag != p.dtaqTag || !parseDataPoint(m.bytes, &d)) continue;
+            if (!std::isfinite(d.t) || !std::isfinite(d.vf) || !std::isfinite(d.im) ||
+                d.t < 0 || (got && (d.index <= lastIndex || d.t <= lastTime))) continue;
+            lastIndex = d.index;
+            lastTime = d.t;
             Point pt;
             pt.t = s.t0 + d.t;   // a hold continued after a spectrum runs on from t0 (the instrument counts from 0)
             pt.v = d.vf;
@@ -321,14 +365,18 @@ bool G1010Instrument::runDtaq(const Plan &p, const Step &s, const std::function<
         if (*done || settled) break;
         // all points in: a moment for the instrument's own end (then the stop is the vendor's shorter one)
         if (p.expectedPoints && got >= p.expectedPoints && quiet.elapsed() > 2000) break;
-        if (clock.elapsed() / 1e3 > expectedS && quiet.elapsed() / 1e3 > quietS) break;
+        if (clock.elapsed() / 1e3 > expectedS + quietS + 10 || quiet.elapsed() / 1e3 > quietS) break;
         if (got == 0 && clock.elapsed() / 1e3 > 10 + 2 * double(p.period)) {
             *error = QStringLiteral("The instrument sent no points.");
             result = false;
             break;
         }
     }
-    return result;   // the plan's stop follows
+    if (result && !stop && !settled && (!got || (p.expectedPoints ? got < p.expectedPoints : !*done))) {
+        *error = QStringLiteral("Incomplete acquisition.");
+        return false;
+    }
+    return result;
 }
 
 bool G1010Instrument::runEis(const Plan &p, const Step &s, const std::function<void(const Point &)> &onPoint,
@@ -341,9 +389,10 @@ bool G1010Instrument::runEis(const Plan &p, const Step &s, const std::function<v
         const EisTiming e = eisTiming(f);
         const int cycles = std::max(2, std::min(e.cycleMax, f > 1000 ? 12 : (f > 30 ? 8 : (f > 1 ? 6 : 3))));
         if (fi > 0) {   // the previous frequency's acquisition released
-            QString e2;
-            for (const QByteArray &m : eisNext(p.dtaqTag)) link_->send(m, nullptr, 1000, &e2);
+            for (const QByteArray &m : eisNext(p.dtaqTag))
+                if (!link_->send(m, nullptr, 1000, error)) return false;
         }
+        link_->takeUnsolicited();
         bool ok = true;
         for (const QByteArray &m : eisStart(p.dtaqTag, f, amplitude))
             if (!(ok = link_->send(m, nullptr, 5000, error))) break;
@@ -364,9 +413,9 @@ bool G1010Instrument::runEis(const Plan &p, const Step &s, const std::function<v
             }
             for (const Message &m : link_->takeUnsolicited()) {
                 EisSample x;
-                if (m.tag != p.dtaqTag || !parseEisSample(m.bytes, &x) || x.index >= n) continue;
+                if (m.tag != p.dtaqTag || !parseEisSample(m.bytes, &x) || x.index >= n || x.index != filled ||
+                    !std::isfinite(x.i) || !std::isfinite(x.v)) continue;
                 quiet.restart();
-                if (x.index == 0) filled = 0;
                 iv[x.index] = x.i;
                 vv[x.index] = x.v;
                 ++filled;
@@ -379,16 +428,23 @@ bool G1010Instrument::runEis(const Plan &p, const Step &s, const std::function<v
                             si += iv[j] * w;
                         }
                     }
-                    ++done;
+                    filled = 0;
+                    if (++done == cycles) break;
                 }
             }
-            if (quiet.elapsed() / 1e3 > 5 + 3 * cycleS) {
+            if (done < cycles && (quiet.elapsed() / 1e3 > 5 + 3 * cycleS ||
+                                  clock.elapsed() / 1e3 > 10 + (cycles + 3) * cycleS)) {
                 *error = QStringLiteral("The instrument stopped sending at %1 Hz.").arg(f, 0, 'g', 4);
                 ok = false;
             }
         }
         if (!ok) return false;   // the plan's stop and teardown release the last one
-        if (done > 1 && std::abs(si) > 0) {
+        if (stop) return true;
+        if (!(std::abs(si) > 0)) {
+            *error = QStringLiteral("No measurable AC current.");
+            return false;
+        }
+        {
             Point pt;
             pt.f = e.frequency;
             pt.z = sv / si;

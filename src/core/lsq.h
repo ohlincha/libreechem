@@ -8,6 +8,7 @@ namespace echem {
 
 struct LsqResult {
     QVector<double> p, err;   // parameters and their standard uncertainties
+    QVector<double> covariance;   // row-major, empty when the Jacobian is singular
     double ssr = 0;           // sum of squared residuals
     int n = 0, iterations = 0;
     bool ok = false;

@@ -59,13 +59,16 @@ inline Line fitLine(const QVector<double> &x, const QVector<double> &y, int firs
 // is a quadratic term significant over first..last: beyond twice its standard error, and bending the line by more
 // than relTol of y's range (so that noise-free data do not count every rounding as curvature)?
 inline bool curved(const QVector<double> &x, const QVector<double> &y, int first, int last, double relTol = 1e-3) {
-    const int n = last - first + 1;
-    if (n < 5) return false;
+    int n = 0;
     double mx = 0;
-    for (int i = first; i <= last; ++i) mx += x[i];
+    auto valid = [&](int i) { return std::isfinite(x[i]) && std::isfinite(y[i]); };
+    for (int i = first; i <= last; ++i)
+        if (valid(i)) mx += x[i], ++n;
+    if (n < 5) return false;
     mx /= n;
     double A[3][3] = {{0}}, B[3] = {0};
     for (int i = first; i <= last; ++i) {
+        if (!valid(i)) continue;
         const double u = x[i] - mx, v[3] = {1, u, u * u};
         for (int a = 0; a < 3; ++a) {
             B[a] += v[a] * y[i];
@@ -87,6 +90,7 @@ inline bool curved(const QVector<double> &x, const QVector<double> &y, int first
     }
     double ss = 0;
     for (int i = first; i <= last; ++i) {
+        if (!valid(i)) continue;
         const double u = x[i] - mx;
         ss += std::pow(y[i] - c[0] - c[1] * u - c[2] * u * u, 2);
     }
@@ -94,9 +98,10 @@ inline bool curved(const QVector<double> &x, const QVector<double> &y, int first
     const double cof22 = A[0][0] * A[1][1] - A[0][1] * A[1][0];
     const double se2 = std::sqrt(std::max(0.0, s2 * cof22 / det));
     double xlo = INFINITY, xhi = -INFINITY, ylo = INFINITY, yhi = -INFINITY;
-    for (int i = first; i <= last; ++i) xlo = std::min(xlo, x[i]), xhi = std::max(xhi, x[i]), ylo = std::min(ylo, y[i]), yhi = std::max(yhi, y[i]);
+    for (int i = first; i <= last; ++i)
+        if (valid(i)) xlo = std::min(xlo, x[i]), xhi = std::max(xhi, x[i]), ylo = std::min(ylo, y[i]), yhi = std::max(yhi, y[i]);
     const double bend = std::abs(c[2]) * std::pow(0.5 * (xhi - xlo), 2);
-    return se2 > 0 && std::abs(c[2]) > 2 * se2 && bend > relTol * (yhi - ylo);
+    return std::isfinite(se2) && std::abs(c[2]) > 2 * se2 && bend > relTol * (yhi - ylo);
 }
 
 // the longest stretch of at least minPts points within [from, to] where y is straight in x (r² ≥ r2min and no
@@ -111,7 +116,8 @@ inline bool straightStretch(const QVector<double> &x, const QVector<double> &y, 
         for (int i1 = to; i1 >= i0 + minPts - 1; i1 -= stepB) {
             if (bestA >= 0 && i1 - i0 <= bestB - bestA) break;
             const Line l = fitLine(x, y, i0, i1);
-            if (!(l.r2 >= r2min)) continue;
+            if (l.n < minPts || !(l.r2 >= r2min) || !std::isfinite(x[i0]) || !std::isfinite(y[i0]) ||
+                !std::isfinite(x[i1]) || !std::isfinite(y[i1])) continue;
             if (curved(x, y, i0, i1)) continue;
             bestA = i0, bestB = i1;
             break;

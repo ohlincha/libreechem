@@ -78,13 +78,13 @@ Result titration(const GittInput &in, GittDetail *detail) {
         if (std::isfinite(i)) imax = std::max(imax, std::abs(i));
     const QVector<Seg> cs = byCurrent(c, 0.02 * imax);
     // pulses: segments with current whose current stays level (a falling current is a potential step's response)
-    int pulsesOn = 0;
-    for (const Seg &s : cs) {
-        if (!s.on || s.last - s.first < 3) continue;
+    auto constantPulse = [&](const Seg &s) {
+        if (!s.on || s.last - s.first < 3) return false;
         double lo = INFINITY, hi = -INFINITY;
         for (int j = s.first; j <= s.last; ++j) lo = std::min(lo, std::abs(c.i[j])), hi = std::max(hi, std::abs(c.i[j]));
-        if (hi - lo < 0.1 * hi) ++pulsesOn;
-    }
+        return hi - lo < 0.1 * hi;
+    };
+    const auto pulsesOn = std::count_if(cs.cbegin(), cs.cend(), constantPulse);
     // a constant current held in pulses with rests: GITT; the potential held in steps: PITT
     const QVector<Seg> ps = byPotential(c);
     d.pitt = pulsesOn < 2 && ps.size() >= 2;
@@ -93,7 +93,12 @@ Result titration(const GittInput &in, GittDetail *detail) {
                            QStringLiteral("GITT: constant-current pulses each followed by a rest at open circuit."));
         return done();
     }
-    if (!(L > 0))
+    if (d.pitt && (in.geometry == PittGeometry::Unspecified ||
+                   (in.geometry == PittGeometry::Sphere && !(in.lengthCm > 0)))) {
+        r.findings << make(Finding::Stop, QStringLiteral("Choose slab or sphere geometry. Enter the radius for a sphere."));
+        return done();
+    }
+    if (!(L > 0) || !std::isfinite(L))
         r.findings << make(Finding::Stop, QStringLiteral("The diffusion length is unknown."),
                            QStringLiteral("Enter the active mass, molar mass, molar volume and area (or the diffusion length)."));
     double xAcc = 0;
@@ -103,7 +108,7 @@ Result titration(const GittInput &in, GittDetail *detail) {
         int notRelaxed = 0, notLinear = 0, plateaus = 0, longOnes = 0;
         for (int k = 0; k < cs.size(); ++k) {
             const Seg &s = cs[k];
-            if (!s.on || s.last - s.first < 3) continue;
+            if (!constantPulse(s)) continue;
             GittPulse p;
             p.first = s.first, p.last = s.last;
             p.restLast = k + 1 < cs.size() && !cs[k + 1].on ? cs[k + 1].last : -1;
@@ -112,6 +117,7 @@ Result titration(const GittInput &in, GittDetail *detail) {
             p.i = si / (s.last - s.first + 1);
             p.tStart = s.first > 0 ? c.t[s.first - 1] : c.t[s.first] - (s.last > s.first ? c.t[s.first + 1] - c.t[s.first] : 0);
             p.tau = c.t[s.last] - p.tStart;
+            if (!(p.tau > 0)) continue;
             p.e0 = s.first > 0 ? c.v[s.first - 1] : kNaN;
             p.eEnd = c.v[s.last];
             if (p.restLast >= 0) p.eRelaxed = c.v[p.restLast];
@@ -143,7 +149,7 @@ Result titration(const GittInput &in, GittDetail *detail) {
                 const double dt = c.t[rb] - c.t[m];
                 if (dt > 0) p.relaxDrift = (c.v[rb] - c.v[m]) / dt * 3.6e6;
                 const double change = std::abs(c.v[rb] - c.v[m]);
-                p.relaxed = change < std::max(0.1 * std::abs(p.dEs), 2e-4);
+                p.relaxed = dt > 0 && change < std::max(0.1 * std::abs(p.dEs), 2e-4);
             } else {
                 p.relaxed = false;
             }
@@ -214,7 +220,8 @@ Result titration(const GittInput &in, GittDetail *detail) {
                 const rg::Line l = rg::fitLine(x, y, a, b);
                 st.slope = l.slope, st.slopeErr = l.slopeErr, st.fitFirst = a, st.fitLast = b;
                 if (Lr > 0 && l.slope < 0) {
-                    st.d = -l.slope * 4 * Lr * Lr / (kPi * kPi);
+                    const double scale = in.geometry == PittGeometry::Sphere ? 1 : 4;
+                    st.d = -l.slope * scale * Lr * Lr / (kPi * kPi);
                     st.dErr = st.d * l.slopeErr / std::abs(l.slope);
                     st.early = x[a] < 0.1 * Lr * Lr / st.d;
                 }
@@ -261,8 +268,10 @@ Result titration(const GittInput &in, GittDetail *detail) {
                            QStringLiteral("The full formula and the √t slope differ by a factor of %1: the potential is not straight in √t "
                                           "over the pulse.").arg(std::pow(10, std::abs(std::log10(d.dSqrtMedian / d.dMedian))), 0, 'f', 1),
                            QStringLiteral("Shorter pulses; prefer the √t-slope value."));
-    r.findings << make(Finding::Note, QStringLiteral("L = m·V_M/(M·S) assumes a dense film of the area entered; for particles the "
-                                                     "area is the particles' surface (or enter their radius as the length)."));
+    if (d.pitt)
+        r.findings << make(Finding::Note, in.geometry == PittGeometry::Sphere
+            ? QStringLiteral("Sphere model with the entered radius.")
+            : QStringLiteral("Slab model with one blocked face."));
     r.values << Quantity{d.pitt ? QStringLiteral("Diffusion coefficient (PITT, median)") : QStringLiteral("Diffusion coefficient (GITT, median)"),
                          QStringLiteral("cm²/s"), d.dMedian, d.dMedianErr};
     if (!d.pitt && std::isfinite(d.dSqrtMedian))
