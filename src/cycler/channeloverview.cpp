@@ -12,6 +12,7 @@
 #include <functional>
 #include <QMouseEvent>
 #include <QPushButton>
+#include <QResizeEvent>
 #include <QScrollArea>
 #include <QStackedWidget>
 #include <QTableWidget>
@@ -30,13 +31,18 @@ QColor stateColor(BtsTile state) {
     case BtsTile::Finished: return t.green;
     case BtsTile::Protected: return t.bad;
     case BtsTile::Stopped: return t.muted;
+    case BtsTile::Idle: return t.muted;
     case BtsTile::NoData: return t.faint;
     }
     return t.muted;
 }
 
+QColor channelColor(BtsTile tile, bool stale) {
+    return stale && tile != BtsTile::Protected ? Theme::current().warn : stateColor(tile);
+}
+
 QString reading(double x, int digits, const QString &unit) {
-    return QStringLiteral("%1 %2").arg(x, 0, 'f', digits).arg(unit);
+    return std::isfinite(x) ? QStringLiteral("%1 %2").arg(x, 0, 'f', digits).arg(unit) : QStringLiteral("—");
 }
 
 QString duration(double seconds) {
@@ -57,17 +63,27 @@ struct ChannelText {
         const auto *s = btsReading(c);
         state = btsTileName(tile);
         if (stale) state += QStringLiteral(" · Stale");
-        if (s && s->step > 0 && (s->state != 0 || tile == BtsTile::Finished)) {
+        const bool readings = s && tile != BtsTile::NoData && tile != BtsTile::Idle;
+        const bool hasStep = readings && s->step > 0;
+        const auto kind = s ? newareStep(s->stepCode) : CycStep::Other;
+        if (hasStep) {
             cycleStep = QStringLiteral("%1·%2").arg(s->cycle).arg(s->step);
-            type = s->stepCode == kNewareEndStep ? QStringLiteral("End") : stepName(newareStep(s->stepCode));
+            type = s->stepCode == kNewareEndStep ? QStringLiteral("End") : stepName(kind);
         } else {
             cycleStep = dash;
         }
-        voltage = s && (s->state != 0 || tile == BtsTile::Finished) ? reading(s->v, 3, QStringLiteral("V")) : dash;
-        current = voltage != dash ? reading(s->i * 1e3, 3, QStringLiteral("mA")) : dash;
-        capacity = voltage != dash ? reading((std::abs(s->qCharge) + std::abs(s->qDischarge)) * 1e3, 3, QStringLiteral("mAh")) : dash;
-        energy = voltage != dash ? reading((std::abs(s->eCharge) + std::abs(s->eDischarge)) * 1e3, 3, QStringLiteral("mWh")) : dash;
-        time = voltage != dash ? duration(s->stepTime) : dash;
+        voltage = readings ? reading(s->v, 3, QStringLiteral("V")) : dash;
+        current = readings ? reading(s->i * 1e3, 3, QStringLiteral("mA")) : dash;
+        const auto registerValue = [&](double charge, double discharge) {
+            if (isCharge(kind) || tile == BtsTile::Charge) return std::abs(charge);
+            if (isDischarge(kind) || tile == BtsTile::Discharge) return std::abs(discharge);
+            return std::max(std::abs(charge), std::abs(discharge));
+        };
+        const bool accumulated = readings && tile != BtsTile::Rest &&
+                                 kind != CycStep::Rest && kind != CycStep::Ocv && kind != CycStep::Pause;
+        capacity = accumulated ? reading(registerValue(s->qCharge, s->qDischarge) * 1e3, 3, QStringLiteral("mAh")) : dash;
+        energy = accumulated ? reading(registerValue(s->eCharge, s->eDischarge) * 1e3, 3, QStringLiteral("mWh")) : dash;
+        time = hasStep ? duration(s->stepTime) : dash;
         last = c.lastRecord.isValid() ? c.lastRecord.toString(QStringLiteral("MM-dd HH:mm:ss")) : dash;
     }
 };
@@ -103,7 +119,7 @@ public:
 
     void updateText(const ChannelText &c) {
         if (state_->text() != c.state) {
-            const QColor color = c.stale ? Theme::current().warn : stateColor(c.tile);
+            const QColor color = channelColor(c.tile, c.stale);
             accent_ = color;
             state_->setStyleSheet(QStringLiteral("color: %1").arg(color.name()));
             update();
@@ -177,14 +193,15 @@ ChannelOverview::ChannelOverview(QWidget *parent) : QWidget(parent) {
     bar->addWidget(open_);
     layout->addLayout(bar);
 
-    auto *legend = new QLabel(this);
+    legend_ = new QLabel(this);
     QStringList entries;
     for (auto state : {BtsTile::Charge, BtsTile::Discharge, BtsTile::Cv, BtsTile::Rest, BtsTile::Finished,
-                       BtsTile::Stopped, BtsTile::Protected, BtsTile::NoData})
+                       BtsTile::Stopped, BtsTile::Protected, BtsTile::Idle, BtsTile::NoData})
         entries << QStringLiteral("<span style='color:%1'>●</span> %2").arg(stateColor(state).name(), btsTileName(state));
-    legend->setText(entries.join(QStringLiteral("&nbsp;&nbsp;&nbsp; ")));
-    legend->setWordWrap(true);
-    layout->addWidget(legend);
+    legend_->setText(entries.join(QStringLiteral("&nbsp;&nbsp;&nbsp; ")));
+    legend_->setWordWrap(true);
+    legend_->hide();
+    layout->addWidget(legend_);
 
     pages_ = new QStackedWidget(this);
     empty_ = new QLabel(QStringLiteral("Start a live session or open cycling data."), pages_);
@@ -195,7 +212,6 @@ ChannelOverview::ChannelOverview(QWidget *parent) : QWidget(parent) {
     auto *scroll = new QScrollArea(pages_);
     scroll->setFrameShape(QFrame::NoFrame);
     scroll->setWidgetResizable(true);
-    scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     tiles_ = new QWidget(scroll);
     groups_ = new QVBoxLayout(tiles_);
     groups_->setContentsMargins(0, 3, 0, 0);
@@ -247,13 +263,13 @@ void ChannelOverview::rebuildTiles() {
             layout->addWidget(heading);
             grid = new QGridLayout;
             grid->setSpacing(5);
-            for (int col = 0; col < 4; ++col) grid->setColumnStretch(col, 1);
+            for (int col = 0; col < columns_; ++col) grid->setColumnStretch(col, 1);
             layout->addLayout(grid);
             groups_->addWidget(box);
             index = 0;
         }
         auto *tile = new ChannelTile(channels_.size() > 16, tiles_);
-        grid->addWidget(tile, index / 4, index % 4);
+        grid->addWidget(tile, index / columns_, index % columns_);
         ++index;
         connect(tile, &QAbstractButton::clicked, this, [this, row] { select(row); });
         tile->activated = [this, row] { select(row); openSelected(); };
@@ -262,12 +278,24 @@ void ChannelOverview::rebuildTiles() {
     groups_->addStretch();
 }
 
+void ChannelOverview::resizeEvent(QResizeEvent *event) {
+    QWidget::resizeEvent(event);
+    const int fit = (event->size().width() - 40) / 215;
+    const int columns = fit >= 8 ? 8 : std::clamp(fit, 1, 4);
+    if (columns == columns_) return;
+    columns_ = columns;
+    rebuildTiles();
+    setChannels(channels_, captureTime_, empty_->text());
+}
+
 void ChannelOverview::setChannels(const QVector<BtsChannelInfo> &channels, double now, const QString &empty) {
     const QSignalBlocker blocker(list_);
     const bool same = std::equal(channels.begin(), channels.end(), channels_.begin(), channels_.end(),
                                  [](const auto &a, const auto &b) { return a.key == b.key; });
-    const auto old = selected_ >= 0 ? channels_[selected_].key : BtsChannelKey{};
+    const bool hadSelection = selected_ >= 0 && selected_ < channels_.size();
+    const auto old = hadSelection ? channels_[selected_].key : BtsChannelKey{};
     channels_ = channels;
+    captureTime_ = now;
     if (!same) {
         rebuildTiles();
         list_->clearContents();
@@ -277,7 +305,7 @@ void ChannelOverview::setChannels(const QVector<BtsChannelInfo> &channels, doubl
     int selected = -1;
     for (int r = 0; r < channels_.size(); ++r) {
         const auto &info = channels_[r];
-        if (info.key == old) selected = r;
+        if (hadSelection && info.key == old) selected = r;
         const ChannelText c(info, now);
         cards_.at(info.key)->updateText(c);
         const QStringList vals{c.name, c.test, c.state, c.cycleStep, c.type, c.voltage, c.current, c.capacity, c.energy, c.time, c.last};
@@ -289,23 +317,26 @@ void ChannelOverview::setChannels(const QVector<BtsChannelInfo> &channels, doubl
             }
             if (item->text() != vals[col]) item->setText(vals[col]);
         }
-        list_->item(r, 2)->setForeground(c.stale ? Theme::current().warn : stateColor(c.tile));
+        list_->item(r, 2)->setForeground(channelColor(c.tile, c.stale));
     }
     select(selected);
+    legend_->setVisible(!channels_.isEmpty());
     listToggle_->setEnabled(!channels_.isEmpty());
     empty_->setText(empty);
     pages_->setCurrentIndex(channels_.isEmpty() ? 0 : listToggle_->isChecked() ? 2 : 1);
 }
 
 void ChannelOverview::select(int row) {
+    if (row < 0 || row >= channels_.size()) row = -1;
     if (selected_ >= 0 && selected_ != row) cards_.at(channels_[selected_].key)->setChecked(false);
     selected_ = row;
     const QSignalBlocker blocker(list_);
     if (row >= 0) {
         cards_.at(channels_[row].key)->setChecked(true);
-        if (list_->currentRow() != row) list_->selectRow(row);
+        if (list_->currentRow() != row || !list_->item(row, 0)->isSelected())
+            list_->setCurrentCell(row, 0, QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
     } else {
-        list_->clearSelection();
+        list_->setCurrentCell(-1, -1, QItemSelectionModel::Clear);
     }
     open_->setEnabled(row >= 0 && channels_[row].testId != 0);
 }

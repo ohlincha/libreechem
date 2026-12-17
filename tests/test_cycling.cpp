@@ -100,6 +100,7 @@ private slots:
         CyclingDetail det;
         cycling(in, &det);
         QVERIFY(!det.rows.last().complete);
+        QVERIFY(cycleSteps(d, det, false).last().open);
     }
     void cycleStepTree() {
         CyclingInput in;
@@ -168,6 +169,32 @@ private slots:
         QCOMPARE(rows[0].chargeTime, 120.0);
         QCOMPARE(rows[1].steps.size(), 1);
         QVERIFY(rows[1].open);
+    }
+
+    void mixedKindsAndMissingTimes() {
+        CyclerData d;
+        d.cycle.fill(1, 4);
+        d.step.fill(2, 4);
+        d.stepCount.fill(1, 4);
+        d.kind = {CycStep::CcCharge, CycStep::CcCharge, CycStep::CcDischarge, CycStep::Pulse};
+        d.stepT.fill(kNaN, 4);
+        d.t = {5, 65, 75, 95};
+        d.v = {3.1, 3.2, 3.1, 3.2};
+        d.i = {0.005, 0.005, -0.005, -0.005};
+        d.qCharge = {0, 0.001, 0.001, 0.001};
+        d.qDischarge = {0, 0, 0.0009, 0.0001};
+        CyclingDetail detail;
+        CyclingInput in;
+        in.data = d;
+        cycling(in, &detail);
+        const auto tree = cycleSteps(d, detail, false);
+        QCOMPARE(tree.first().steps.size(), 3);
+        QCOMPARE(tree.first().chargeTime, 60.0);
+        QCOMPARE(tree.first().steps.last().dischargeAh, 0.0001);
+        QCOMPARE(voltageProfile(d, 1).size(), 2);
+        in.data.t.removeLast();
+        QVERIFY(blocks(cycling(in).findings));
+        QVERIFY(voltageProfile(in.data, 1).isEmpty());
     }
 
     void fileRoundTripAndJoin() {

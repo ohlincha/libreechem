@@ -103,8 +103,11 @@ void LiveSession::run() {
             for (;;) {
                 const double elapsed = wall.elapsed() / 1000.0;
                 const double left = due - elapsed;
-                replayTime_ = std::max(replayTime_.load(), std::min(p.time, t0 + elapsed * o_.speed));
                 if (left <= 0 || stop_) break;
+                {
+                    std::lock_guard<std::mutex> g(mx_);
+                    replayTime_ = std::max(replayTime_, t0 + elapsed * o_.speed);
+                }
                 std::this_thread::sleep_for(std::chrono::milliseconds(qint64(std::min(0.1, left) * 1000) + 1));
             }
         }
@@ -112,8 +115,8 @@ void LiveSession::run() {
         {
             std::lock_guard<std::mutex> g(mx_);
             listener_.add(p);
+            replayTime_ = std::max(replayTime_, p.time);
         }
-        replayTime_ = std::max(replayTime_.load(), p.time);
         if (++n % 64 == 0) progress_ = double(reader_.position()) / double(total);
         if (o_.speed <= 0 && n % 2000 == 0) std::this_thread::yield();
     }
@@ -148,35 +151,28 @@ QString LiveSession::recordingFile() const {
     return recording_;
 }
 
-QVector<BtsChannelInfo> LiveSession::channels() const {
+LiveSession::OverviewSnapshot LiveSession::overviewSnapshot() const {
     std::lock_guard<std::mutex> g(mx_);
-    return listener_.channels();
+    const double now = o_.source == Network ? QDateTime::currentMSecsSinceEpoch() / 1000.0 : replayTime_;
+    return {listener_.channels(), now, running_, listener_.stats()};
 }
 BtsStats LiveSession::stats() const {
     std::lock_guard<std::mutex> g(mx_);
     return listener_.stats();
 }
-quint64 LiveSession::version(const BtsTestKey &k) const {
+std::optional<LiveSession::TestSnapshot> LiveSession::testSnapshot(
+    const BtsTestKey &k, const std::optional<TestState> &previous) const {
     std::lock_guard<std::mutex> g(mx_);
-    return listener_.version(k);
-}
-CyclerData LiveSession::data(const BtsTestKey &k) const {
-    std::lock_guard<std::mutex> g(mx_);
-    return listener_.data(k);
-}
-QVector<BtsGap> LiveSession::gaps(const BtsTestKey &k) const {
-    std::lock_guard<std::mutex> g(mx_);
-    return listener_.gaps(k);
-}
-QStringList LiveSession::mergedFiles(const BtsTestKey &k) const {
-    std::lock_guard<std::mutex> g(mx_);
-    return listener_.mergedFiles(k);
+    const auto *channel = listener_.channel(k.ch);
+    const auto *reading = channel && channel->testId == k.testId ? btsReading(*channel) : nullptr;
+    const BtsStats stats = listener_.stats();
+    const TestState state{listener_.version(k), running_ && reading && reading->state == BtsRunning,
+                          stats.holes, stats.lostBytes};
+    if (previous && state.version == previous->version && state.unfinished == previous->unfinished &&
+        state.holes == previous->holes && state.lostBytes == previous->lostBytes) return std::nullopt;
+    return TestSnapshot{state, listener_.data(k), listener_.mergedFiles(k), listener_.gaps(k)};
 }
 bool LiveSession::merge(const CyclerData &file, BtsTestKey *matched) {
     std::lock_guard<std::mutex> g(mx_);
     return listener_.merge(file, matched);
-}
-
-double LiveSession::captureTime() const {
-    return o_.source == Network ? QDateTime::currentMSecsSinceEpoch() / 1000.0 : replayTime_.load();
 }

@@ -39,11 +39,10 @@ protected:
     void closeEvent(QCloseEvent *event) override;
 
 private:
+    enum class RunSource { File, Live, Replay, Simulator };
     struct LiveTab {
         RunView *view = nullptr;
-        quint64 version = 0;
-        bool unfinished = true;
-        bool loaded = false;
+        std::optional<LiveSession::TestState> state;
     };
 
     void buildMenus();
@@ -56,11 +55,14 @@ private:
     void pollLive();
     bool liveRunning() const { return session_ && session_->running(); }
     void openLiveRun(const echem::BtsTestKey &key);
-    void refreshLiveRun(const echem::BtsTestKey &key, LiveTab &tab, const QVector<echem::BtsChannelInfo> &channels);
-    QVector<echem::Finding> liveFindings(const echem::BtsTestKey &key) const;
+    void refreshLiveRun(const echem::BtsTestKey &key, LiveTab &tab);
+    QVector<echem::Finding> liveFindings(const LiveSession::TestSnapshot &snapshot) const;
     void sourceChanged();
-    RunView *addRun(const QString &title);
+    RunSource sessionSource() const;
+    void updateBanner();
+    RunView *addRun(const QString &title, RunSource source = RunSource::File);
     void closeRun(int index);
+    void closeLiveTabs();
 
     std::unique_ptr<std::thread> worker_;
     std::mutex mx_;
@@ -88,5 +90,5 @@ private:
     QWidget *scheduleBox_ = nullptr, *liveBox_ = nullptr;
     QFormLayout *liveDetails_ = nullptr;
     QLabel *liveSource_ = nullptr, *liveRec_ = nullptr, *liveUnknown_ = nullptr;
-    QAction *replayAct_ = nullptr, *trafficAct_ = nullptr;
+    QAction *replayAct_ = nullptr;
 };

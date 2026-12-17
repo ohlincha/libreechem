@@ -49,17 +49,25 @@ QVector<Run> runs(const CyclerData &d) {
     QVector<Run> out;
     const int n = d.size();
     for (int k = 0; k < n; ++k) {
-        const int prev = k - 1;
-        const bool same = prev >= 0 && d.cycle[prev] == d.cycle[k] && d.step.value(prev) == d.step.value(k)
-                          && (d.stepCount.size() == n && d.stepCount[k] > 0
-                                  ? d.stepCount[prev] == d.stepCount[k]
-                                  : d.kind[prev] == d.kind[k] && d.stepT.value(prev) <= d.stepT.value(k));
-        if (same) out.last().b = k;
-        else out << Run{k, k, d.kind[k], d.cycle[k]};
+        if (startsCyclingStep(d, k)) out << Run{k, k, d.kind[k], d.cycle[k]};
+        else out.last().b = k;
     }
     return out;
 }
 }  // namespace
+
+bool hasCyclingColumns(const CyclerData &d) {
+    const int n = d.size();
+    return d.cycle.size() == n && d.kind.size() == n && d.i.size() == n && d.t.size() == n;
+}
+
+bool startsCyclingStep(const CyclerData &d, int k) {
+    if (k == 0 || d.cycle[k - 1] != d.cycle[k] || d.kind[k - 1] != d.kind[k] ||
+        d.step.value(k - 1) != d.step.value(k)) return true;
+    if (d.stepCount.size() == d.size() && d.stepCount[k] > 0)
+        return d.stepCount[k - 1] != d.stepCount[k];
+    return d.stepT.value(k - 1, kNaN) > d.stepT.value(k, kNaN);
+}
 
 Result cycling(const CyclingInput &in, CyclingDetail *detail) {
     Result r;
@@ -67,7 +75,7 @@ Result cycling(const CyclingInput &in, CyclingDetail *detail) {
     const CyclerData &d = in.data;
     for (const QString &a : d.assumptions) r.findings << make(Finding::Note, a);
     const int n = d.size();
-    if (n < 2 || d.cycle.size() != n || d.kind.size() != n || d.i.size() != n) {
+    if (n < 2 || !hasCyclingColumns(d)) {
         r.findings << make(Finding::Stop, QStringLiteral("No cycling data in this file."));
         if (detail) *detail = det;
         return r;
@@ -805,12 +813,17 @@ QVector<CycleSteps> cycleSteps(const CyclerData &d, const CyclingDetail &detail,
         step.kind = r.kind;
         step.first = r.a;
         step.last = r.b;
-        step.duration = d.stepT.size() == d.size() ? d.stepT[r.b] : d.t.value(r.b) - d.t.value(r.a);
+        step.duration = d.stepT.value(r.b, kNaN);
+        if (!std::isfinite(step.duration))
+            step.duration = d.t.value(r.b, kNaN) - d.t.value(r.a, kNaN);
         step.startV = d.v[r.a];
         step.endV = d.v[r.b];
         for (int k = r.a; k <= r.b; ++k) {
-            if (isCharge(r.kind)) step.chargeAh = std::max(step.chargeAh, std::abs(d.qCharge.value(k)));
-            if (isDischarge(r.kind)) step.dischargeAh = std::max(step.dischargeAh, std::abs(d.qDischarge.value(k)));
+            const bool mixed = r.kind == CycStep::Pulse || r.kind == CycStep::Other;
+            if (isCharge(r.kind) || (mixed && d.i.value(k) > 0))
+                step.chargeAh = std::max(step.chargeAh, std::abs(d.qCharge.value(k)));
+            if (isDischarge(r.kind) || (mixed && d.i.value(k) < 0))
+                step.dischargeAh = std::max(step.dischargeAh, std::abs(d.qDischarge.value(k)));
         }
         c.chargeAh += step.chargeAh;
         c.dischargeAh += step.dischargeAh;
@@ -822,16 +835,20 @@ QVector<CycleSteps> cycleSteps(const CyclerData &d, const CyclingDetail &detail,
         auto it = cycles.find(row.cycle);
         if (it != cycles.end() && row.complete) it->ce = row.ce;
     }
-    if (running && !d.isEmpty()) {
-        auto &open = cycles[d.cycle.last()];
-        open.open = true;
-        open.ce = kNaN;
+    if (!d.isEmpty()) {
+        auto &last = cycles[d.cycle.last()];
+        const auto row = std::find_if(detail.rows.crbegin(), detail.rows.crend(),
+                                      [&](const CycleRow &r) { return r.cycle == last.cycle; });
+        last.open = running || (row != detail.rows.crend() ? !row->complete
+                                                            : last.chargeAh == 0 || last.dischargeAh == 0);
+        if (last.open) last.ce = kNaN;
     }
     return cycles.values();
 }
 
 QMap<int, QVector<Profile>> voltageProfiles(const CyclerData &d, int first, int last) {
     QMap<int, QVector<Profile>> out;
+    if (!hasCyclingColumns(d)) return out;
     for (const Run &u : runs(d)) {
         if (u.cycle < first || u.cycle > last) continue;
         const bool ch = isCharge(u.kind), dis = isDischarge(u.kind);

@@ -21,13 +21,16 @@ public:
 signals:
     void runRequested(echem::BtsTestKey key);
 
+protected:
+    void resizeEvent(QResizeEvent *event) override;
+
 private:
     void select(int row);
     void openSelected();
     void rebuildTiles();
     QVector<echem::BtsChannelInfo> channels_;
     QStackedWidget *pages_ = nullptr;
-    QLabel *empty_ = nullptr;
+    QLabel *empty_ = nullptr, *legend_ = nullptr;
     QWidget *tiles_ = nullptr;
     QVBoxLayout *groups_ = nullptr;
     QTableWidget *list_ = nullptr;
@@ -35,4 +38,6 @@ private:
     QPushButton *listToggle_ = nullptr;
     std::map<echem::BtsChannelKey, ChannelTile *> cards_;
     int selected_ = -1;
+    int columns_ = 4;
+    double captureTime_ = 0;
 };

@@ -67,6 +67,10 @@ struct CyclingDetail {
 
 Result cycling(const CyclingInput &in, CyclingDetail *detail = nullptr);
 
+bool hasCyclingColumns(const CyclerData &d);
+// True at the first record and where a new step begins. Requires cycle and kind columns.
+bool startsCyclingStep(const CyclerData &d, int index);
+
 struct StepSummary {
     int number = 0;
     CycStep kind = CycStep::Other;

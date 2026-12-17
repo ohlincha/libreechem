@@ -25,6 +25,7 @@ public:
     QString ifaceLabel() const;
     quint16 port() const;
     QString recordDir() const;
+    static QString savedCaptureDir();
     double simSpeed() const;
     int simChannels() const;
 

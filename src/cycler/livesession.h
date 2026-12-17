@@ -10,6 +10,7 @@
 #include <atomic>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <thread>
 
 class LiveSession {
@@ -32,14 +33,28 @@ public:
     const Options &options() const { return o_; }
     QString error() const;
 
-    QVector<echem::BtsChannelInfo> channels() const;
+    struct OverviewSnapshot {
+        QVector<echem::BtsChannelInfo> channels;
+        double captureTime;
+        bool running;
+        echem::BtsStats stats;
+    };
+    struct TestState {
+        quint64 version;
+        bool unfinished;
+        int holes;
+        qint64 lostBytes;
+    };
+    struct TestSnapshot {
+        TestState state;
+        echem::CyclerData data;
+        QStringList files;
+        QVector<echem::BtsGap> gaps;
+    };
+    OverviewSnapshot overviewSnapshot() const;
+    std::optional<TestSnapshot> testSnapshot(const echem::BtsTestKey &k, const std::optional<TestState> &previous) const;
     echem::BtsStats stats() const;
-    quint64 version(const echem::BtsTestKey &k) const;
-    echem::CyclerData data(const echem::BtsTestKey &k) const;
-    QVector<echem::BtsGap> gaps(const echem::BtsTestKey &k) const;
-    QStringList mergedFiles(const echem::BtsTestKey &k) const;
     bool merge(const echem::CyclerData &file, echem::BtsTestKey *matched);
-    double captureTime() const;
     double progress() const { return progress_; }   // replay: fraction of the file done
     QString recordingFile() const;
     qint64 dropped() const { return dropped_; }
@@ -53,7 +68,8 @@ private:
     echem::BtsListener listener_;
     std::unique_ptr<std::thread> worker_;
     std::atomic_bool stop_{false}, running_{false};
-    std::atomic<double> progress_{0}, replayTime_{0};
+    std::atomic<double> progress_{0};
+    double replayTime_ = 0;
     std::atomic<qint64> dropped_{0};
     QString error_, recording_;
     echem::LiveCapture cap_;

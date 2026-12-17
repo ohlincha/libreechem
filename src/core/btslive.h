@@ -135,15 +135,17 @@ struct BtsChannelInfo {
     quint32 testId = 0;          // the latest test seen (status or record)
     int records = 0;             // records heard for that test
     QDateTime lastRecord;        // the unit's clock at the last record
-    BtsStatus recordReading;    // latest record, used when status for its test has not arrived
+    BtsStatus recordReading;    // latest record for the current test
+    quint32 lastRecordSeq = 0;
     double lastRecordTime = 0;   // capture time of the last record
+    double lastHeardTime = 0;    // includes retransmissions
 };
 
 // what an overview tile shows for a channel: its state, grouped for colour
-enum class BtsTile { Charge, Discharge, Cv, Rest, Stopped, Finished, Protected, NoData };
+enum class BtsTile { Charge, Discharge, Cv, Rest, Stopped, Finished, Protected, Idle, NoData };
 const BtsStatus *btsReading(const BtsChannelInfo &c);
 BtsTile btsTile(const BtsChannelInfo &c);
-QString btsTileName(BtsTile t);   // "Charge", "Discharge", "CV", "Rest", "Stopped", "Finished", "Protection", "No data"
+QString btsTileName(BtsTile t);
 // no status or record heard for longer than `after` seconds, by the capture clock `now` (s since 1970)
 bool btsStale(const BtsChannelInfo &c, double now, double after = 180);
 constexpr int kNewareEndStep = 6;   // step type "End": the schedule has finished
@@ -178,6 +180,7 @@ public:
     void add(const TcpSegment &s);           // any TCP segment; others than the port's are ignored
     void add(const CapturedPacket &p);       // parses and adds
     QVector<BtsChannelInfo> channels() const;
+    const BtsChannelInfo *channel(const BtsChannelKey &k) const;
     QVector<BtsTestKey> tests() const;
     // the test's records so far, sorted by sequence number; version() changes whenever they do
     CyclerData data(const BtsTestKey &k) const;
@@ -204,6 +207,7 @@ private:
         QStringList files;
         quint32 firstHeard = 0;   // the first sequence number heard on the network
         int heard = 0;            // records heard on the network (not from a file)
+        bool superseded = false;  // late records still belong to this test, but cannot select it again
         QString instrument;
         double activeMassG = 0;
         QString barcode;
@@ -218,6 +222,7 @@ private:
     void frame(const BtsFrame &f, const Conn &c, double time);
     void record(const BtsRecord &r, quint32 ip, double time);
     void status(const BtsStatus &s, quint32 ip, double time);
+    void selectTest(BtsChannelInfo &channel, quint32 testId);
     void unknown(const BtsFrame &f, bool fromPc, double time);
 
     quint16 port_;
