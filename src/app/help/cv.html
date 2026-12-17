@@ -1,0 +1,38 @@
+<h2>Cyclic voltammetry</h2>
+<p>Peak potentials and currents; over several scan rates also how the charge is stored (the b-value), the
+capacitive share and, for a dissolved redox couple, the diffusion coefficient.</p>
+<h3>Measuring</h3>
+<ul>
+<li>One file per scan rate, same cell, same potential window. For b and the capacitive share: three or more scan
+rates spanning a factor of four or more (e.g. 0.1, 0.2, 0.5, 1 mV/s for a battery electrode).</li>
+<li>Run three or more cycles per scan rate: the last cycles should agree before the peaks are read.</li>
+<li>Start each sweep well before the peak: the baseline is fitted on the flat current before it.</li>
+<li>Enter the cell resistance (high-frequency intercept of an impedance spectrum) to see how far iR drop shifts the
+peaks.</li>
+</ul>
+<h3>Calculation</h3>
+<ul>
+<li>Peaks: the largest current above a straight baseline fitted to the flattest stretch before the peak's rise, in
+the last complete cycle (a warning if it differs from the cycle before by more than 5 %).</li>
+<li>b-value: slope of log i<sub>p</sub> against log v (i<sub>p</sub> = a·v<sup>b</sup>). b ≈ 0.5: diffusion-limited;
+b ≈ 1: surface-controlled (capacitive or pseudocapacitive) [1, 2].</li>
+<li>Capacitive share: at each potential of the anodic sweeps the current is split into k<sub>1</sub>·v + k<sub>2</sub>·v<sup>½</sup>
+[1]; the share is the k<sub>1</sub>·v part of the total. It assumes one mechanism at all scan rates.</li>
+<li>Diffusion coefficient (Randles–Ševčík, reversible couple): i<sub>p</sub> = 0.4463·nFAC·(nFvD/RT)<sup>½</sup>,
+from the slope of i<sub>p</sub> against v<sup>½</sup> [3]. Only given when b is near 0.5.</li>
+</ul>
+<h3>What is checked</h3>
+<ul>
+<li>Overloaded or clipped peaks; too little flat current before a peak for a baseline.</li>
+<li>Cycle-to-cycle agreement of the peak currents.</li>
+<li>Known and different scan rates; a straight log i<sub>p</sub>–log v line; b within 0.5–1.</li>
+<li>iR shift of the peaks (with the cell resistance), or a peak separation that grows with scan rate.</li>
+<li>For D: b near 0.5 and a peak separation near 59/n mV; otherwise D is withheld or marked as an estimate.</li>
+</ul>
+<h3>References</h3>
+<p>[1] J. Wang, J. Polleux, J. Lim, B. Dunn, Pseudocapacitive contributions to electrochemical energy storage in
+TiO<sub>2</sub> (anatase) nanoparticles, <i>J. Phys. Chem. C</i> 111 (2007) 14925.</p>
+<p>[2] V. Augustyn, P. Simon, B. Dunn, Pseudocapacitive oxide materials for high-rate electrochemical energy
+storage, <i>Energy Environ. Sci.</i> 7 (2014) 1597.</p>
+<p>[3] A. J. Bard, L. R. Faulkner, <i>Electrochemical Methods: Fundamentals and Applications</i>, 2nd ed., Wiley,
+2001.</p>
