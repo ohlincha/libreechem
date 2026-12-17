@@ -1,3 +1,4 @@
+#include <random>
 #include <QRegularExpression>
 #include "core/eis.h"
 
@@ -645,22 +646,111 @@ FitResult fit(const Circuit &c, const Spectrum &s, const QVector<Parameter> &sta
         out.message = QStringLiteral("too few points for %1 parameters").arg(n);
         return out;
     }
-    // starting points: as given, and with every capacitance-like value (and time constant) scaled by 10^±1
+    // starting points: as given, and with every capacitance-like value (and time constant) scaled by 10^±1 and ±2
     Run best;
-    for (double scale : {1.0, 0.1, 10.0, 0.01, 100.0}) {
+    QVector<Run> runs;   // every converged run: other minima as good as the best mean the values are not unique
+    auto tryRun = [&](const QVector<double> &u) {
+        const Run run = levenbergMarquardt(P, u);
+        if (!run.ok) return false;
+        runs << run;
+        if (run.chi2 < best.chi2 * (1 - 1e-9)) {
+            best = run;
+            return true;
+        }
+        return false;
+    };
+    auto startU = [&](double capScale, int rIndex, double rScale) {
         QVector<double> u;
-        for (int k : P.free) {
+        for (int a = 0; a < P.free.size(); ++a) {
+            const int k = P.free[a];
             double v = start[k].value;
             if (start[k].unit == QStringLiteral("F") || start[k].unit == QStringLiteral("S·sⁿ") || start[k].unit == QStringLiteral("s"))
-                v *= scale;
+                v *= capScale;
+            if (a == rIndex) v *= rScale;
             u << toU(start[k], v);
         }
-        const Run run = levenbergMarquardt(P, u);
-        if (run.ok && run.chi2 < best.chi2) best = run;
-    }
+        return u;
+    };
+    for (double scale : {1.0, 0.1, 10.0, 0.01, 100.0}) tryRun(startU(scale, -1, 1));
+    // one resistance at a time much smaller or larger: arcs can trade places (a different minimum of the same circuit)
+    for (int a = 0; a < n; ++a)
+        if (start[P.free[a]].unit == QStringLiteral("Ω"))
+            for (double rs : {0.03, 30.0}) tryRun(startU(1, a, rs));
     if (!best.ok) {
         out.message = QStringLiteral("the fit did not converge (the circuit gives no finite impedance from these values)");
         return out;
+    }
+    // random starting points (a fixed seed: the same file always gives the same fit): resistances over 10^-2..10^3,
+    // capacitances over 10^-2..10^2 times the start, exponents 0.4..1; several values must change at once to reach
+    // another assignment of the arcs, which the restarts above cannot do
+    {
+        std::mt19937 rng(20261217u);
+        std::uniform_real_distribution<double> uni(0.0, 1.0);
+        for (int trial = 0; trial < 40; ++trial) {
+            QVector<double> u;
+            for (int a = 0; a < n; ++a) {
+                const Parameter &pa = start[P.free[a]];
+                double v = pa.value;
+                if (pa.kind == Parameter::Exponent) v = 0.4 + 0.6 * uni(rng);
+                else if (pa.unit == QStringLiteral("Ω")) v *= std::pow(10.0, -2 + 5 * uni(rng));
+                else if (pa.kind == Parameter::Positive) v *= std::pow(10.0, -2 + 4 * uni(rng));
+                u << toU(pa, v);
+            }
+            tryRun(u);
+        }
+        // then hops from the best: every value moved at once (resistances by up to 10^±2.5, capacitances 10^±1.5,
+        // an exponent redrawn now and then); a better fit becomes the new centre
+        for (int hop = 0; hop < 60; ++hop) {
+            QVector<double> u = best.u;
+            for (int a = 0; a < n; ++a) {
+                const Parameter &pa = start[P.free[a]];
+                if (pa.kind == Parameter::Exponent) {
+                    if (uni(rng) < 0.3) u[a] = toU(pa, 0.4 + 0.6 * uni(rng));
+                } else if (pa.unit == QStringLiteral("Ω")) u[a] += std::log(10.0) * (-2.5 + 5 * uni(rng));
+                else if (pa.kind == Parameter::Positive) u[a] += std::log(10.0) * (-1.5 + 3 * uni(rng));
+            }
+            tryRun(u);
+        }
+    }
+    // from the best fit, each resistance moved far off and each exponent reset to 0.5: another arc assignment (one
+    // element taking over another's part of the spectrum) is found this way; keep the lowest chi2
+    for (int round = 0; round < 2; ++round) {
+        bool moved = false;
+        const QVector<double> ub = best.u;
+        for (int a = 0; a < n; ++a) {
+            const Parameter &pa = start[P.free[a]];
+            if (pa.unit == QStringLiteral("Ω")) {
+                for (double f : {0.01, 100.0}) {
+                    QVector<double> u = ub;
+                    u[a] += std::log(f);
+                    if (tryRun(u)) moved = true;
+                }
+            } else if (pa.kind == Parameter::Exponent) {
+                QVector<double> u = ub;
+                u[a] = toU(pa, 0.5);
+                if (tryRun(u)) moved = true;
+            }
+        }
+        if (!moved) break;
+    }
+    // an exponent that ran to 0 or 1 cannot come back on its own (its derivative vanishes there): restart it from
+    // inside its range and keep the better fit
+    for (int round = 0; round < 3; ++round) {
+        bool moved = false;
+        const QVector<double> vb = P.values(best.u);
+        for (int a = 0; a < n; ++a) {
+            const int k = P.free[a];
+            if (start[k].kind != Parameter::Exponent) continue;
+            const double x = vb[k];
+            if (x > 1 - 1e-4 || x < 1e-4) {
+                for (double inside : {0.8, 0.6}) {
+                    QVector<double> u = best.u;
+                    u[a] = toU(start[k], x > 0.5 ? inside : 1 - inside);
+                    if (tryRun(u)) moved = true;
+                }
+            }
+        }
+        if (!moved) break;
     }
     const QVector<double> v = P.values(best.u);
     for (int k = 0; k < start.size(); ++k) {
@@ -668,6 +758,40 @@ FitResult fit(const Circuit &c, const Spectrum &s, const QVector<Parameter> &sta
         out.params[k].error = 0;
     }
     out.chi2 = best.chi2;
+    // another minimum about as good as the best, with a resistance different by more than a factor of 2: the data
+    // do not decide between them. Arcs in series can swap labels (R1 <-> R2 with their Q's) without changing the
+    // fit, so the resistances are compared sorted by size, not name by name.
+    {
+        QVector<int> rk;
+        for (int k = 0; k < start.size(); ++k)
+            if (!start[k].fixed && start[k].unit == QStringLiteral("Ω")) rk << k;
+        auto sortedR = [&rk](const QVector<double> &vals) {
+            QVector<QPair<double, int>> r;
+            for (int k : rk) r << qMakePair(vals[k], k);
+            std::sort(r.begin(), r.end());
+            return r;
+        };
+        const auto rb = sortedR(v);
+        const double rmax = rb.isEmpty() ? 0 : rb.last().first;
+        for (const Run &run : runs) {
+            if (run.chi2 > best.chi2 * 1.05) continue;
+            const QVector<double> w = P.values(run.u);
+            const auto rw = sortedR(w);
+            for (int i = 0; i < rb.size(); ++i) {
+                const double hi = std::max(rb[i].first, rw[i].first), lo = std::min(rb[i].first, rw[i].first);
+                if (hi > 1e-3 * rmax && hi > 2 * lo) {
+                    if (out.unique || run.chi2 < out.altChi2) {
+                        out.altChi2 = run.chi2;
+                        out.altParam = start[rb[i].second].name;
+                        out.altValues = v;
+                        out.altValues[rb[i].second] = rw[i].first;
+                    }
+                    out.unique = false;
+                    break;
+                }
+            }
+        }
+    }
     const int dof = 2 * out.points - n;
     out.chi2nu = best.chi2 / dof;
     out.iterations = best.iterations;
