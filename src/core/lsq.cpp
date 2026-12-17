@@ -39,7 +39,7 @@ bool solve(QVector<double> a, QVector<double> b, int n, QVector<double> *x) {
     return true;
 }
 bool invert(const QVector<double> &a, int n, QVector<double> *inv) {
-    inv->assign(n * n, 0);
+    *inv = QVector<double>(n * n, 0);
     for (int c = 0; c < n; ++c) {
         QVector<double> e(n, 0), col;
         e[c] = 1;
