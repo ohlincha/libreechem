@@ -594,6 +594,24 @@ static QString activeStep(const Meta &m) {
     return best;
 }
 
+// the potential a setting puts across the cell, against its open circuit: a value set "vs open circuit" (Gamry's T
+// flag) as it is, one set against the reference less the open circuit (the file's EOC, else eocFallback); NaN unknown
+static double cellBias(const Meta &m, const QString &key, double eocFallback) {
+    const double v = m.setting(key);
+    if (key.isEmpty() || !std::isfinite(v)) return kNaN;
+    const QString flag = m.settings.value(key).split(' ').value(1);
+    if (flag == QLatin1String("T")) return v;
+    const double eoc = std::isfinite(m.setting(QStringLiteral("EOC"))) ? m.setting(QStringLiteral("EOC")) : eocFallback;
+    return flag == QLatin1String("F") && std::isfinite(eoc) ? v - eoc : kNaN;
+}
+
+// a spectrum taken at the hold's potential (during or right after it): its bias agrees with the hold's in sign and
+// size (within 20 %, at least 1 mV); unknown biases pass
+static bool sameBias(double spectrum, double hold) {
+    if (!std::isfinite(spectrum) || !std::isfinite(hold)) return true;
+    return std::abs(spectrum - hold) <= std::max(0.001, 0.2 * std::abs(hold));
+}
+
 Result bruceVincent(const BruceVincentInput &in, BruceVincentDetail *detail) {
     Result r;
     BruceVincentDetail d;
@@ -648,6 +666,7 @@ Result bruceVincent(const BruceVincentInput &in, BruceVincentDetail *detail) {
     addPrefixed(&r.findings, checkCurve(ca), QStringLiteral("Polarisation"));
     const int n = int(ca.i.size());
     d.dV = in.dV;
+    double signedV = kNaN;   // V, the hold's mean potential with its sign (against the open circuit if set so)
     if (!std::isfinite(d.dV) && n > 0) {
         double s = 0, s2 = 0;
         int m = 0;
@@ -659,7 +678,8 @@ Result bruceVincent(const BruceVincentInput &in, BruceVincentDetail *detail) {
             const QString st = ca.meta.settings.value(activeStep(ca.meta));
             if (st.split(' ').value(1) == QLatin1String("T") && std::isfinite(ca.meta.setting(QStringLiteral("EOC"))))
                 eoc = ca.meta.setting(QStringLiteral("EOC"));
-            d.dV = std::abs(s / m - eoc);
+            signedV = s / m - eoc;
+            d.dV = std::abs(signedV);
             const double sd = std::sqrt(std::max(0.0, s2 / m - (s / m) * (s / m)));
             if (d.dV > 0 && sd > 0.05 * d.dV)
                 r.findings << make(Finding::Stop,
@@ -675,8 +695,9 @@ Result bruceVincent(const BruceVincentInput &in, BruceVincentDetail *detail) {
     {
         const bool vsRef = ca.meta.settings.value(activeStep(ca.meta)).split(' ').value(1) == QLatin1String("F");
         const double eoc = in.before.meta.setting(QStringLiteral("EOC"));
-        if (vsRef && std::isfinite(eoc) && std::abs(eoc) > 0.002 && !std::isfinite(in.dV) && d.dV > 0) {
-            const double seen = std::abs(d.dV - eoc);
+        if (vsRef && std::isfinite(eoc) && std::abs(eoc) > 0.002 && !std::isfinite(in.dV) && d.dV > 0 && std::isfinite(signedV)) {
+            // with the sign: -10 mV against the reference with the open circuit at +20 mV is 30 mV across the cell
+            const double seen = std::abs(signedV - eoc);
             r.findings << make(std::abs(seen - d.dV) > 0.2 * d.dV ? Finding::Stop : Finding::Warning,
                                QStringLiteral("The polarisation was set to %1 mV against the reference, but the cell's open "
                                               "circuit was %2 mV: the cell saw about %3 mV, not %1 mV.")
@@ -684,6 +705,26 @@ Result bruceVincent(const BruceVincentInput &in, BruceVincentDetail *detail) {
                                QStringLiteral("Set the step 'vs open circuit'. A symmetric sodium cell should rest near "
                                               "0 mV; %1 mV means the two electrodes differ: rebuild or rest the cell.")
                                    .arg(eoc * 1e3, 0, 'f', 0));
+        }
+    }
+    // the spectrum after at the hold's potential: one at another bias (the hold edited, the spectrum not) describes
+    // another steady state
+    const double eocBefore = in.before.meta.setting(QStringLiteral("EOC"));
+    const double holdBias = cellBias(ca.meta, activeStep(ca.meta), eocBefore);
+    {
+        const double afterBias = cellBias(in.after.meta, QStringLiteral("VDC"), eocBefore);
+        if (std::isfinite(afterBias) && std::isfinite(holdBias) && std::abs(holdBias) > 0.001) {
+            if (std::abs(afterBias) < 0.001)
+                r.findings << make(Finding::Warning,
+                                   QStringLiteral("The spectrum after was taken at open circuit: the steady state relaxes "
+                                                  "while it is measured."),
+                                   QStringLiteral("Take it at the polarisation voltage (a sequence does this)."));
+            else if (!sameBias(afterBias, holdBias))
+                r.findings << make(Finding::Stop,
+                                   QStringLiteral("The spectrum after was taken at %1 mV, the polarisation at %2 mV: it does "
+                                                  "not describe the cell's steady state.")
+                                       .arg(afterBias * 1e3, 0, 'f', 1).arg(holdBias * 1e3, 0, 'f', 1),
+                                   QStringLiteral("Take the spectrum after at the polarisation voltage, straight after it."));
         }
     }
     // the order and timing of the three files: the spectra must be taken right before and right after the polarisation
@@ -886,14 +927,8 @@ Result bruceVincent(const BruceVincentInput &in, BruceVincentDetail *detail) {
     // the interface: Bruce–Vincent corrects for a change, but not for one this large (the value then depends on when
     // the run is stopped); spectra during the run can show it does not
     const double riChange = d.ri0 > 0 && d.riss > 0 ? d.riss / d.ri0 - 1 : 0;
-    if (std::abs(riChange) > 0.5 && in.during.isEmpty())
-        r.findings << make(Finding::Stop,
-                           QStringLiteral("The interface resistance changed by %1 % during the polarisation: the cell is not "
-                                          "the same at the end, so the value depends on when the run was stopped.")
-                               .arg(riChange * 100, 0, 'f', 0),
-                           QStringLiteral("Condition the cell first (rest, or a few small plating/stripping cycles) until its "
-                                          "spectrum stops changing, then polarise with spectra taken during the run."));
-    else if (std::abs(riChange) > 0.3)
+    // (a change over 50 % is judged after the spectra during the run, below: only they can show t+ steady)
+    if (std::abs(riChange) > 0.3 && std::abs(riChange) <= 0.5)
         r.findings << make(Finding::Warning,
                            QStringLiteral("The interface resistance changed by %1 % during the polarisation (a growing film).")
                                .arg(riChange * 100, 0, 'f', 0),
@@ -939,15 +974,42 @@ Result bruceVincent(const BruceVincentInput &in, BruceVincentDetail *detail) {
         r.findings << make(Finding::Stop, QStringLiteral("t₊ = %1 lies outside 0–1.").arg(t, 0, 'f', 2),
                            QStringLiteral("Check the inputs; this cannot be reported."));
     // t+ along the polarisation: each spectrum during it gives the interface then, the current just before it the
-    // steady current then. A value that keeps moving means no steady state to report.
+    // steady current then. A value that keeps moving means no steady state to report. Only checked spectra count:
+    // complete, a resolved arc, an acceptable fit, a valid polarisation time, the hold's bias and a physical t+.
+    bool steadyShown = false;
     if (!in.during.isEmpty() && std::isfinite(t) && std::isfinite(d.i0) && d.ri0 > 0) {
         const Curve &cc = in.polarisation;
+        struct Estimate {
+            double when, ri, iss, tp;
+        };
+        QVector<Estimate> est;
+        QStringList leftOut;
         for (const EisData &e : in.during) {
+            const QString name = e.meta.path.isEmpty() ? QStringLiteral("a spectrum") : QFileInfo(e.meta.path).completeBaseName();
+            auto skip = [&](const QString &why) { leftOut << QStringLiteral("%1 (%2)").arg(name, why); };
             const double when = e.meta.setting(QStringLiteral("TPOL"));
-            if (!std::isfinite(when) || cc.t.isEmpty()) continue;
+            if (e.meta.aborted) {
+                skip(QStringLiteral("stopped before its end"));
+                continue;
+            }
+            if (cc.t.isEmpty() || !std::isfinite(when) || !(when > cc.t.first()) || when > cc.t.last() + 1) {
+                skip(QStringLiteral("no valid polarisation time"));
+                continue;
+            }
+            if (!sameBias(cellBias(e.meta, QStringLiteral("VDC"), eocBefore), holdBias)) {
+                skip(QStringLiteral("not at the polarisation voltage"));
+                continue;
+            }
             double fmin = 0, fmax = 0, rb = kNaN, rbE = 0, ri = kNaN, riE = 0;
             const FitResult f = fitArcs(c, e, &fmin, &fmax);
-            if (!f.ok || !splitResistances(in.circuit, f, &rb, &rbE, &ri, &riE) || !(ri > 0)) continue;
+            if (fmax == 0) {
+                skip(QStringLiteral("no interface arc"));
+                continue;
+            }
+            if (!f.ok || blocks(checkFit(c, f)) || !splitResistances(in.circuit, f, &rb, &rbE, &ri, &riE) || !(ri > 0)) {
+                skip(QStringLiteral("the fit is not acceptable"));
+                continue;
+            }
             // the current over the last minute (or 3 points) before the spectrum
             double sum = 0;
             int used = 0;
@@ -956,22 +1018,38 @@ Result bruceVincent(const BruceVincentInput &in, BruceVincentDetail *detail) {
                 if (cc.t[k] < when - 60 && used >= 3) break;
                 if (std::isfinite(cc.i[k]) && !cc.overloadedAt(k)) sum += std::abs(cc.i[k]), ++used;
             }
-            if (!used) continue;
-            const double iss = sum / used;
-            d.duringT << when;
-            d.duringRi << ri;
-            d.duringIss << iss;
-            d.duringTplus << tPlus(d.dV, d.i0, iss, d.ri0, ri);
+            if (!used) {
+                skip(QStringLiteral("no current before it"));
+                continue;
+            }
+            const double iss = sum / used, tp = tPlus(d.dV, d.i0, iss, d.ri0, ri);
+            if (!std::isfinite(tp) || tp <= 0 || tp >= 1) {
+                skip(QStringLiteral("t₊ outside 0–1"));
+                continue;
+            }
+            est << Estimate{when, ri, iss, tp};
         }
-        if (!d.duringTplus.isEmpty()) {
-            d.duringT << (cc.t.isEmpty() ? kNaN : cc.t.last());
+        // in time order (file names put "spectrum 10" before "spectrum 2"); one estimate per time
+        std::sort(est.begin(), est.end(), [](const Estimate &x, const Estimate &y) { return x.when < y.when; });
+        for (int k = int(est.size()) - 1; k > 0; --k)
+            if (est[k].when - est[k - 1].when < 1) est.remove(k);
+        if (!leftOut.isEmpty())
+            r.findings << make(Finding::Warning,
+                               QStringLiteral("Spectra during the polarisation left out: %1.").arg(leftOut.join(QStringLiteral("; "))),
+                               QStringLiteral("Only checked spectra can show t₊ steady."));
+        const double tEnd = cc.t.isEmpty() ? kNaN : cc.t.last();
+        // a spectrum at the very end of the hold is the end point itself: the 'after' spectrum stands for it
+        while (!est.isEmpty() && std::isfinite(tEnd) && tEnd - est.last().when < 1) est.removeLast();
+        for (const Estimate &x : est) d.duringT << x.when, d.duringRi << x.ri, d.duringIss << x.iss, d.duringTplus << x.tp;
+        if (!est.isEmpty() && t > 0 && t < 1 && std::isfinite(tEnd)) {
+            d.duringT << tEnd;
             d.duringRi << d.riss;
             d.duringIss << d.iss;
             d.duringTplus << t;
-            // the later half of the values: they should agree
+            // the later half of the values, at least two distinct estimates: they should agree
             QStringList shown;
             for (double x : d.duringTplus) shown << QString::number(x, 'f', 2);
-            const int from = int(d.duringTplus.size()) / 2;
+            const int from = std::min(int(d.duringTplus.size()) / 2, int(d.duringTplus.size()) - 2);
             double lo = 1e300, hi = -1e300;
             for (int k = from; k < d.duringTplus.size(); ++k) lo = std::min(lo, d.duringTplus[k]), hi = std::max(hi, d.duringTplus[k]);
             const double spread = hi - lo;
@@ -981,6 +1059,7 @@ Result bruceVincent(const BruceVincentInput &in, BruceVincentDetail *detail) {
                                                   "second half.").arg(shown.join(QStringLiteral(", "))).arg(spread, 0, 'f', 2),
                                    QStringLiteral("Polarise longer, or report the range rather than one value."));
             else {
+                steadyShown = true;
                 r.findings << make(Finding::Note,
                                    QStringLiteral("t₊ during the polarisation: %1. Steady.").arg(shown.join(QStringLiteral(", "))));
                 // the spectra during the run answer the drift warning: t+ does not depend on when the run stops
@@ -992,7 +1071,29 @@ Result bruceVincent(const BruceVincentInput &in, BruceVincentDetail *detail) {
                         f.advice.clear();
                     }
             }
+        } else {
+            r.findings << make(Finding::Warning,
+                               QStringLiteral("No usable spectrum during the polarisation: t₊ cannot be shown steady."),
+                               QStringLiteral("Check the spectra during the run (arc, fit, bias)."));
         }
+    }
+    // the interface: Bruce–Vincent corrects for a change, but not for one this large (the value then depends on when
+    // the run is stopped); only checked spectra during the run that show t+ steady can answer it
+    if (std::abs(riChange) > 0.5) {
+        if (!steadyShown)
+            r.findings << make(Finding::Stop,
+                               QStringLiteral("The interface resistance changed by %1 % during the polarisation: the cell is "
+                                              "not the same at the end, so the value depends on when the run was stopped%2.")
+                                   .arg(riChange * 100, 0, 'f', 0)
+                                   .arg(in.during.isEmpty() ? QString()
+                                                            : QStringLiteral(" (the spectra during the run do not show t₊ steady)")),
+                               QStringLiteral("Condition the cell first (rest, or a few small plating/stripping cycles) until "
+                                              "its spectrum stops changing, then polarise with spectra taken during the run."));
+        else
+            r.findings << make(Finding::Warning,
+                               QStringLiteral("The interface resistance changed by %1 % during the polarisation (a growing "
+                                              "film); the spectra during the run show t₊ steady.").arg(riChange * 100, 0, 'f', 0),
+                               QStringLiteral("Rest the cell until its spectrum is stable before polarising."));
     }
     r.findings << make(Finding::Note,
                        QStringLiteral("The Bruce–Vincent value assumes an ideal (dilute) electrolyte. For liquid electrolytes "

@@ -40,17 +40,45 @@ G1010Link::G1010Link(std::unique_ptr<Transport> t) : t_(std::move(t)) {}
 
 bool G1010Link::allowed(uint16_t code) { return allowList().contains(code); }
 
+const QVector<QByteArray> &G1010Link::connectSequence() {
+    static const QVector<QByteArray> s = [] {
+        QVector<QByteArray> v;
+        for (const char *hex : {"0c000101036d000000000000", "10000101030500000100000000000000",
+                                "10000101030500000200000000000001", "0c0001010303000003000000",
+                                "0c0001010303000004000000", "0c0001010303000005000000", "0d000101030900000600000002",
+                                "0c0002020401000000000000", "0c000202049c000001000000", "0c000202049c000002000000",
+                                "0c0002020491000003000000"})
+            v << QByteArray::fromHex(hex);
+        return v;
+    }();
+    return s;
+}
+
 bool G1010Link::request(uint8_t tag, uint16_t code, const QByteArray &params, Message *answer, int timeoutMs, QString *error) {
+    const QString refused = QStringLiteral("Message %1 is not sent to the instrument.").arg(code, 4, 16, QLatin1Char('0'));
     if (!allowed(code)) {
-        *error = QStringLiteral("Message %1 is not sent to the instrument.").arg(code, 4, 16, QLatin1Char('0'));
+        *error = refused;
         return false;
     }
     const uint32_t id = nextId_.value(tag, 0);
-    nextId_[tag] = id + 1;
     QByteArray p(6, '\0');   // two zero bytes, the request id (one byte), three zero bytes
     p[2] = char(id & 0xff);
     p += params;
-    if (!t_->write(encode(tag, code, p), error)) return false;
+    const QByteArray frame = encode(tag, code, p);
+    if (frame.isEmpty()) {
+        *error = QStringLiteral("Message %1 is too long to send.").arg(code, 4, 16, QLatin1Char('0'));
+        return false;
+    }
+    if (!G1010Instrument::experimentsEnabled()) {
+        const QVector<QByteArray> &seq = connectSequence();
+        if (step_ >= seq.size() || frame != seq[step_]) {
+            *error = refused;
+            return false;
+        }
+    }
+    nextId_[tag] = id + 1;
+    ++step_;
+    if (!t_->write(frame, error)) return false;
     QElapsedTimer clock;
     clock.start();
     while (clock.elapsed() < timeoutMs) {
@@ -99,14 +127,21 @@ bool G1010Instrument::handshake(QString *error) {
         putInt(b, 0, v);
         return b;
     };
+    // the identification record (0x0305's answer) as far as its last field, the instrument's name
+    constexpr int IdRecordSize = 0x3e;
+    G1010Identity id;
     if (!ask(TagSystem, 0x036d)) return false;
     QStringList versions;
     for (int section = 0; section < 2; ++section) {   // 0: the communications board, 1: the potentiostat
         if (!ask(TagSystem, 0x0305, word(section))) return false;
+        if (a.bytes.size() < IdRecordSize) {
+            *error = QStringLiteral("The instrument's identification was incomplete.");
+            return false;
+        }
         if (section == 1) {
-            id_.model = getShort(a.bytes, 0x10);
-            id_.serial = text(a.bytes, 0x1c, 10);
-            id_.name = text(a.bytes, 0x2e, 16);
+            id.model = getShort(a.bytes, 0x10);
+            id.serial = text(a.bytes, 0x1c, 10);
+            id.name = text(a.bytes, 0x2e, 16);
         }
         versions << text(a.bytes, 0x27, 6);
     }
@@ -118,11 +153,12 @@ bool G1010Instrument::handshake(QString *error) {
     if (!ask(TagPstat, 0x049c) || !ask(TagPstat, 0x049c)) return false;
     if (!ask(TagPstat, 0x0491)) return false;
     versions.removeAll(QString());
-    id_.versions = versions.join(QStringLiteral(" · "));
-    if (!id_.valid()) {
+    id.versions = versions.join(QStringLiteral(" · "));
+    if (!id.valid()) {
         *error = QStringLiteral("The instrument did not identify itself.");
         return false;
     }
+    id_ = id;   // published only once the whole sequence has gone through
     return true;
 }
 

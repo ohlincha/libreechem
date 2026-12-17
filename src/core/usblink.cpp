@@ -113,12 +113,22 @@ bool UsbLink::open(uint16_t vid, uint16_t pid, QString *error, int index) {
         return false;
     }
     bcdDevice_ = uint16_t(d[12] | d[13] << 8);
+    // walk the configuration's descriptors (each starts with its length and type); both bulk endpoints must belong to
+    // the first interface, alternate setting 0. A descriptor shorter than 2 bytes or running past the end ends the walk.
     int iface = -1;
+    bool inIface = false;
+    int configs = 0;
     in_ = out_ = 0;
-    for (ssize_t i = 18; i + 2 <= n && d[i] >= 2;) {
+    for (ssize_t i = 18; i + 2 <= n;) {
         const int len = d[i], type = d[i + 1];
-        if (type == 4 && i + 2 < n && iface < 0) iface = d[i + 2];   // the first interface
-        if (type == 5 && i + 3 < n && (d[i + 3] & 3) == 2) {          // a bulk endpoint
+        if (len < 2 || i + len > n) break;
+        if (type == 2 && ++configs > 1) break;   // only the first configuration
+        if (type == 4 && len >= 9) {             // an interface
+            const int number = d[i + 2], alt = d[i + 3];
+            if (iface < 0 && alt == 0) iface = number;
+            inIface = iface >= 0 && number == iface && alt == 0;
+        }
+        if (type == 5 && len >= 7 && inIface && (d[i + 3] & 3) == 2) {   // a bulk endpoint of that interface
             const uint8_t ep = d[i + 2];
             if ((ep & 0x80) && !in_) in_ = ep;
             if (!(ep & 0x80) && !out_) out_ = ep;
@@ -198,14 +208,61 @@ namespace {
 constexpr DWORD kSetConfiguration = 0x80942024, kBindPipe = 0x80942078, kResetPipe = 0x80942080,
                 kPipeParameters = 0x80942090, kAbortPipe = 0x80942084;
 
-bool ioctl(HANDLE h, DWORD code, const void *in, DWORD inLen) {
+constexpr DWORD kIoctlTimeoutMs = 5000;   // set-up, pipe reset and abort; a driver that holds one longer is stuck
+
+// one overlapped request with its own event and data, on the heap: if the driver never lets go of it, it is kept
+// (leaked on purpose) so the driver never writes into freed memory
+struct Op {
     OVERLAPPED ov{};
-    ov.hEvent = CreateEventA(nullptr, TRUE, FALSE, nullptr);
+    QByteArray buf;
+    ~Op() {
+        if (ov.hEvent) CloseHandle(ov.hEvent);
+    }
+};
+enum class Io { Ok, Failed, Stuck };
+
+Op *newOp() {
+    auto *op = new Op;
+    op->ov.hEvent = CreateEventA(nullptr, TRUE, FALSE, nullptr);
+    if (!op->ov.hEvent) {
+        const DWORD e = GetLastError();
+        delete op;
+        SetLastError(e);
+        return nullptr;
+    }
+    return op;
+}
+
+// waits up to timeoutMs for a request started on h; on a timeout cancels it and waits (bounded) until the driver has
+// finished with it. Failed and Stuck after a timeout leave ERROR_TIMEOUT as the last error.
+Io finish(HANDLE h, Op *op, BOOL started, DWORD *done, DWORD timeoutMs) {
+    if (started) return Io::Ok;
+    if (GetLastError() != ERROR_IO_PENDING) return Io::Failed;
+    if (WaitForSingleObject(op->ov.hEvent, timeoutMs) == WAIT_OBJECT_0)
+        return GetOverlappedResult(h, &op->ov, done, FALSE) ? Io::Ok : Io::Failed;
+    CancelIoEx(h, &op->ov);
+    const bool ended = WaitForSingleObject(op->ov.hEvent, kIoctlTimeoutMs) == WAIT_OBJECT_0;
+    if (ended) GetOverlappedResult(h, &op->ov, done, FALSE);
+    *done = 0;
+    SetLastError(ERROR_TIMEOUT);
+    return ended ? Io::Failed : Io::Stuck;
+}
+
+void release(Op *op, Io r) {
+    const DWORD e = GetLastError();
+    if (r != Io::Stuck) delete op;
+    SetLastError(e);
+}
+
+bool ioctl(HANDLE h, DWORD code, const void *in, DWORD inLen) {
+    Op *op = newOp();
+    if (!op) return false;
+    if (inLen) op->buf = QByteArray(static_cast<const char *>(in), int(inLen));
     DWORD got = 0;
-    BOOL ok = DeviceIoControl(h, code, const_cast<void *>(in), inLen, nullptr, 0, &got, &ov);
-    if (!ok && GetLastError() == ERROR_IO_PENDING) ok = GetOverlappedResult(h, &ov, &got, TRUE);
-    CloseHandle(ov.hEvent);
-    return ok;
+    const BOOL started = DeviceIoControl(h, code, inLen ? op->buf.data() : nullptr, inLen, nullptr, 0, &got, &op->ov);
+    const Io r = finish(h, op, started, &got, kIoctlTimeoutMs);
+    release(op, r);
+    return r == Io::Ok;
 }
 
 HANDLE openPath(const QString &path) {
@@ -231,22 +288,17 @@ QString lastError() {
     return QString::fromLocal8Bit(msg).trimmed();
 }
 
-bool transfer(HANDLE h, bool out, void *buf, DWORD len, DWORD *done, int timeoutMs) {
-    OVERLAPPED ov{};
-    ov.hEvent = CreateEventA(nullptr, TRUE, FALSE, nullptr);
-    BOOL ok = out ? WriteFile(h, buf, len, done, &ov) : ReadFile(h, buf, len, done, &ov);
-    if (!ok && GetLastError() == ERROR_IO_PENDING) {
-        if (WaitForSingleObject(ov.hEvent, DWORD(timeoutMs)) == WAIT_OBJECT_0) ok = GetOverlappedResult(h, &ov, done, FALSE);
-        else {
-            CancelIo(h);
-            GetOverlappedResult(h, &ov, done, TRUE);
-            *done = 0;
-            SetLastError(ERROR_TIMEOUT);
-            ok = FALSE;
-        }
-    }
-    CloseHandle(ov.hEvent);
-    return ok;
+// one bulk transfer: out sends *data, in reads up to len bytes into *data
+bool transfer(HANDLE h, bool out, QByteArray *data, DWORD len, DWORD *done, int timeoutMs) {
+    *done = 0;
+    Op *op = newOp();
+    if (!op) return false;
+    op->buf = out ? *data : QByteArray(int(len), '\0');
+    const BOOL started = out ? WriteFile(h, op->buf.data(), len, done, &op->ov) : ReadFile(h, op->buf.data(), len, done, &op->ov);
+    const Io r = finish(h, op, started, done, DWORD(timeoutMs));
+    if (r == Io::Ok && !out) *data = op->buf.left(int(*done));
+    release(op, r);
+    return r == Io::Ok;
 }
 }  // namespace
 
@@ -308,7 +360,7 @@ bool UsbLink::write(const QByteArray &bytes, int timeoutMs, QString *error) {
     }
     QByteArray b = bytes;
     DWORD done = 0;
-    if (!transfer(HANDLE(hOut_), true, b.data(), DWORD(b.size()), &done, timeoutMs) || done != DWORD(b.size())) {
+    if (!transfer(HANDLE(hOut_), true, &b, DWORD(b.size()), &done, timeoutMs) || done != DWORD(b.size())) {
         *error = QStringLiteral("Sending to the instrument failed (%1).").arg(lastError());
         return false;
     }
@@ -320,14 +372,13 @@ QByteArray UsbLink::read(int max, int timeoutMs, QString *error) {
         *error = QStringLiteral("The instrument is not connected.");
         return {};
     }
-    QByteArray b(max, '\0');
+    QByteArray b;
     DWORD done = 0;
-    if (!transfer(HANDLE(hIn_), false, b.data(), DWORD(max), &done, timeoutMs)) {
+    if (!transfer(HANDLE(hIn_), false, &b, DWORD(max), &done, timeoutMs)) {
         if (GetLastError() == ERROR_TIMEOUT) return {};
         *error = QStringLiteral("Reading from the instrument failed (%1).").arg(lastError());
         return {};
     }
-    b.truncate(int(done));
     return b;
 }
 

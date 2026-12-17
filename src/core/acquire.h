@@ -74,14 +74,20 @@ QVector<double> sweepRates(const Step &s);
 // A rate whose current is flagged as overloaded on 3 points in a row is stopped there, kept apart (overPts), and every
 // rate as fast or faster is skipped (the current grows with the rate); slower rates still run.
 struct RateRun {
-    QVector<Point> pts;          // the completed rates
-    QVector<double> done;        // V/s, in the order run
+    struct Overload {
+        double rate = kNaN;      // V/s
+        QVector<Point> pts;      // its points up to the overload
+    };
+    QVector<Point> pts;          // the rates run (the last one cut short when stopped or failed)
+    QVector<double> done;        // V/s, the rates in pts, in the order run
     QVector<double> skipped;     // V/s, not run (as fast as or faster than an overloaded rate)
-    double overRate = kNaN;      // V/s, the rate that overloaded (NaN: none)
-    QVector<Point> overPts;      // its points up to the overload
+    QVector<Overload> overloads; // each rate that overloaded
+    bool cutShort = false;       // stopped or failed during the last rate in pts
 };
+// onRateEnd(overloaded, points): after each rate; an overloaded rate's points (already passed to onPoint) are not in pts
 bool runSweepRates(Instrument &inst, const Step &s, double ocp, const std::function<void(const Point &)> &onPoint,
-                   const std::atomic_bool &stop, RateRun *out, QString *error);
+                   const std::atomic_bool &stop, RateRun *out, QString *error,
+                   const std::function<void(bool overloaded, int points)> &onRateEnd = {});
 
 // the measured points as the analyses take them
 EisData toSpectrum(const QVector<Point> &pts, const Meta &meta);

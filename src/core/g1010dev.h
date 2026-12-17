@@ -37,8 +37,11 @@ public:
 
     // the message types we may send (tag kind, code): those seen from the vendor software
     static bool allowed(uint16_t code);
+    // the connect sequence exactly as the vendor software sends it, message by message
+    static const QVector<QByteArray> &connectSequence();
     // sends one request (tag, code, the bytes after the request id) and waits for its answer (code + 1, same tag
-    // and id); false with *error on a fault, a timeout, or a code not on the list
+    // and id); false with *error on a fault, a timeout, or a code not on the list. While experiments are switched
+    // off, the message must be the next one of connectSequence(), byte for byte; anything else is refused unsent.
     bool request(uint8_t tag, uint16_t code, const QByteArray &params, g1010::Message *answer, int timeoutMs, QString *error);
     // messages that came without being asked for (points, status), oldest first
     QVector<g1010::Message> takeUnsolicited();
@@ -47,6 +50,7 @@ private:
     std::unique_ptr<Transport> t_;
     g1010::Reader reader_;
     QHash<uint8_t, uint32_t> nextId_;
+    int step_ = 0;   // messages of connectSequence() sent
     QVector<g1010::Message> unsolicited_;
 };
 

@@ -205,7 +205,7 @@ Sequence defaultSequence(int page) {
         hold.untilSteady = true;
         hold.step.duration = 8 * 3600;   // at most: the run ends once t₊ is steady
         SequenceStep after = spectrum(QStringLiteral("Spectrum after"));
-        after.step.vdc = 0.010;
+        after.step.vdc = 0.010;   // the runner sets it to the hold's potential (and vs-OCP flag) when the hold ends
         // conditioning: small plating/stripping cycles until the interface stops changing (a fresh sodium or lithium
         // surface keeps growing its film otherwise, and the polarisation then measures a moving target)
         SequenceStep cond;
