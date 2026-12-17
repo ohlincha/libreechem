@@ -3,9 +3,12 @@
 // Z(ω) = R∞ + jωL + ∫ γ(ln τ) / (1 + jωτ) d ln τ, with γ ≥ 0 described by piecewise-linear (hat) functions on a grid
 // of ln τ (Wan et al., Electrochim. Acta 184, 483, 2015). Real and imaginary parts are fitted together, each residual
 // divided by |Z|; Tikhonov (ridge) regularisation on the first derivative of γ keeps the inversion stable. The
-// regularisation parameter λ is the one with the smallest generalised cross-validation score (Golub, Heath and Wahba,
-// Technometrics 21, 215, 1979; for DRT: Saccoccio et al., Electrochim. Acta 147, 470, 2014), worked out for the
-// unconstrained ridge problem; the final γ is then fitted with γ ≥ 0 (non-negative least squares).
+// regularisation parameter λ is taken at the corner of the L-curve, the point of largest curvature of log |residual|
+// against log |Dγ| (Hansen, SIAM Rev. 34, 561, 1992); generalised cross-validation (Golub, Heath and Wahba,
+// Technometrics 21, 215, 1979; for DRT: Saccoccio et al., Electrochim. Acta 147, 470, 2014) is the alternative and the
+// fallback when the curve has no corner. Both are worked out for the unconstrained ridge problem; the final γ is then
+// fitted with γ ≥ 0 (non-negative least squares). On the lab's spectra cross-validation mostly chose the weakest
+// regularisation searched and split arcs into many small peaks, hence the L-curve by default.
 #pragma once
 
 #include "core/methods.h"
@@ -14,7 +17,8 @@ namespace echem {
 
 struct DrtInput {
     EisData data;
-    double lambda = 0;          // > 0: use this λ; 0: chosen by generalised cross-validation
+    double lambda = 0;          // > 0: use this λ; 0: chosen automatically
+    enum Choice { LCurve, Gcv } choice = LCurve;   // how: the L-curve's corner (default) or cross-validation
     bool trimEnds = true;       // leave out end points that fail the Kramers–Kronig check (as the impedance fit does)
 };
 

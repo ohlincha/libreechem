@@ -211,26 +211,50 @@ Result distributionOfRelaxationTimes(const DrtInput &in, DrtDetail *detail) {
         p.R[a * p.cols + b] -= 1, p.R[b * p.cols + a] -= 1;
     }
 
-    // ---- λ by generalised cross-validation
+    // ---- λ: the L-curve's corner (Hansen 1992), or generalised cross-validation; both on the unconstrained ridge
     double lambda = in.lambda;
     if (!(lambda > 0)) {
         double best = INFINITY;
-        for (int k = 0; k <= 40; ++k) {
-            const double lam = std::pow(10.0, -7 + 7.0 * k / 40);
+        QVector<double> lr, le;   // log residual norm, log seminorm |Dγ|
+        for (int k = 0; k <= 48; ++k) {
+            const double lam = std::pow(10.0, -6 + 7.0 * k / 48);
             double tr = 0, res = 0;
-            if (ridge(p, lam, &tr, &res).isEmpty() || !std::isfinite(tr)) continue;
+            const QVector<double> x = ridge(p, lam, &tr, &res);
+            if (x.isEmpty() || !std::isfinite(tr)) continue;
             const double g = p.rows * res / std::pow(std::max(1e-9, p.rows - tr), 2);
+            double eta = 0;
+            for (int m = 0; m + 1 < M; ++m) eta += std::pow(x[3 + m] - x[2 + m], 2);
             d.lambdas << lam;
             d.gcv << g;
-            if (g < best) best = g, lambda = lam;
+            lr << 0.5 * std::log(std::max(res, 1e-300));
+            le << 0.5 * std::log(std::max(eta, 1e-300));
+            if (in.choice == DrtInput::Gcv && g < best) best = g, lambda = lam;
+        }
+        if (in.choice == DrtInput::LCurve && lr.size() >= 7) {
+            // curvature of (log ρ, log η) against log λ, from smoothed differences; the largest positive one
+            int bestK = -1;
+            double bestKappa = 0;
+            for (int k = 2; k + 2 < lr.size(); ++k) {
+                const double r1 = (lr[k + 1] - lr[k - 1]) / 2, e1 = (le[k + 1] - le[k - 1]) / 2;
+                const double r2 = (lr[k + 2] - 2 * lr[k] + lr[k - 2]) / 4, e2 = (le[k + 2] - 2 * le[k] + le[k - 2]) / 4;
+                const double den = std::pow(r1 * r1 + e1 * e1, 1.5);
+                if (!(den > 0)) continue;
+                const double kappa = (r1 * e2 - r2 * e1) / den;
+                if (kappa > bestKappa) bestKappa = kappa, bestK = k;
+            }
+            if (bestK >= 0) lambda = d.lambdas[bestK];
+            else {   // no corner: fall back on cross-validation
+                for (int k = 0; k < d.gcv.size(); ++k)
+                    if (d.gcv[k] < best) best = d.gcv[k], lambda = d.lambdas[k];
+            }
         }
         if (!(lambda > 0)) {
             r.findings << make(Finding::Stop, QStringLiteral("The inversion failed (the equations could not be solved)."));
             return done();
         }
-        if (lambda <= 1.01e-7 || lambda >= 0.99)
+        if (lambda <= 1.01e-6 || lambda >= 9.9)
             r.findings << make(Finding::Warning,
-                               QStringLiteral("The cross-validation chose λ = %1, at the end of the range searched: the "
+                               QStringLiteral("The automatic choice gave λ = %1, at the end of the range searched: the "
                                               "regularisation may be too weak or too strong.").arg(lambda, 0, 'g', 2),
                                QStringLiteral("Compare with a fixed λ (1e-3 is a common start) before trusting small peaks."));
     }
@@ -342,7 +366,9 @@ Result distributionOfRelaxationTimes(const DrtInput &in, DrtDetail *detail) {
     r.findings << make(Finding::Note,
                        QStringLiteral("λ = %1 (%2); peaks and areas are given with their spread from λ/3 to 3λ.")
                            .arg(lambda, 0, 'g', 2)
-                           .arg(in.lambda > 0 ? QStringLiteral("set by hand") : QStringLiteral("generalised cross-validation")));
+                           .arg(in.lambda > 0 ? QStringLiteral("set by hand")
+                                            : in.choice == DrtInput::LCurve ? QStringLiteral("the L-curve's corner")
+                                                                             : QStringLiteral("generalised cross-validation")));
 
     r.values << Quantity{QStringLiteral("Polarisation resistance (area under γ)"), QStringLiteral("Ω"), d.rPol, d.rPolErr};
     r.values << Quantity{QStringLiteral("High-frequency resistance R∞"), QStringLiteral("Ω"), d.rInf, 0};

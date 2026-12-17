@@ -8,6 +8,7 @@
 //   echemcheck --ca [--electrons N --conc MM] FILE     chronoamperometry (Cottrell D with n and concentration in mM)
 //   echemcheck --cp [--resistor | --lithium] FILE      galvanostatic steps: symmetric Na (Li) cell, or a resistor
 //   echemcheck --gcd [--mass MG] FILE                  charge-discharge / self-discharge of a capacitor or battery
+//   --drt, --cdl, --kinetics, --anson, --pulse, --gitt, --arrhenius: see checkextra.cpp
 //   Exit status: 0 done; 1 a file could not be read; 2 usage; 3 a result is not reportable (its values are withheld)
 #include "core/checks.h"
 #include "core/cv.h"
@@ -21,6 +22,9 @@
 #include <QTextStream>
 
 using namespace echem;
+
+// the modes of the analyses in extrapages (checkextra.cpp): returns the exit status, or −1 when args name none of them
+int extraModes(QStringList args, QTextStream &out);
 
 int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
@@ -103,6 +107,7 @@ int main(int argc, char **argv) {
         print(r.findings);
         return r.reportable() ? 0 : 3;
     };
+    if (const int st = extraModes(args, out); st >= 0) return st;   // --drt, --cdl, --kinetics, ... (checkextra.cpp)
     if (!args.isEmpty() && (args[0] == QLatin1String("--window") || args[0] == QLatin1String("--ca") ||
                             args[0] == QLatin1String("--cp") || args[0] == QLatin1String("--gcd"))) {
         const QString mode = args.takeFirst();

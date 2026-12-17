@@ -1,6 +1,7 @@
 #include "circuitview.h"
 #include "app/pages.h"
 #include "app/transientpages.h"
+#include "app/extrapages.h"
 #include "core/cv.h"
 
 #include <QCheckBox>
@@ -1652,6 +1653,7 @@ QVector<Page *> makePages(QWidget *parent) {
     QVector<Page *> pages{new ImpedancePage(parent),    new ConductivityPage(parent), new MacMullinPage(parent), new TransferencePage(parent),
             new WindowPage(parent),       new CvPage(parent)};
     pages << makeTransientPages(parent);   // chronoamperometry, galvanostatic cycling, charge-discharge
+    pages << makeExtraPages(parent);       // DRT, Cdl, electron transfer, chronocoulometry, pulse, GITT, Arrhenius
     pages << QVector<Page *>{new CellConstantPage(parent), new InstrumentPage(parent)};
     return pages;
 }

@@ -194,6 +194,16 @@ Result chronocoulometry(const AnsonInput &in, AnsonDetail *detail) {
     r.findings << make(Finding::Note, QStringLiteral("Anson plot straight from %1 to %2 s after the step (r² = %3).%4")
                                           .arg(tA, 0, 'g', 3).arg(tB, 0, 'g', 3).arg(d.forward.r2, 0, 'f', 4)
                                           .arg(d.integrated ? QStringLiteral(" The charge is the integrated current.") : QString()));
+    if (tA > 20) {
+        r.findings << make(Finding::Stop,
+                           QStringLiteral("The charge is straight in t^½ only from %1 s on: at minutes to hours natural convection "
+                                          "and the cell's thickness set the transport, so the Anson analysis (semi-infinite "
+                                          "diffusion) does not apply. This looks like a long polarisation, not a chronocoulometry "
+                                          "step.").arg(tA, 0, 'f', 0),
+                           QStringLiteral("For Anson: a step of 0.25–2 s sampled every 1–10 ms in a still solution with excess "
+                                          "supporting electrolyte. For a long polarisation use Chronoamperometry."));
+        return done();
+    }
     if (tB > 20)
         r.findings << make(Finding::Warning, QStringLiteral("The straight stretch reaches %1 s: beyond about 10–20 s natural convection "
                                                             "adds to diffusion.").arg(tB, 0, 'f', 0),

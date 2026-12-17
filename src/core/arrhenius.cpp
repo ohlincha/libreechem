@@ -40,12 +40,17 @@ Result conductivityTemperature(const ArrheniusInput &in, ArrheniusDetail *detail
         r.findings << make(Finding::Stop, QStringLiteral("Open impedance spectra of one sample at three or more temperatures."));
         return done();
     }
+    // without thickness/area or a cell constant the conductance 1/R stands in for σ: the activation energy and T0 are
+    // the same (σ = k/R with k fixed), only σ itself and the prefactor need the geometry
+    const bool geometry = (in.thicknessCm > 0 && in.areaCm2 > 0) || in.cellConstantPerCm > 0;
+    d.relative = !geometry;
     QVector<double> x, y;   // 1/T, ln σ
     for (int k = 0; k < n; ++k) {
         const EisData &e = in.spectra[k];
         const QString name = QFileInfo(e.meta.path).fileName();
         const double tc = k < in.tempC.size() && std::isfinite(in.tempC[k]) ? in.tempC[k] : temperatureOf(e.meta);
-        const Result c = conductivity(e, in.thicknessCm, in.areaCm2, in.cellConstantPerCm, in.bulkArc);
+        const Result c = geometry ? conductivity(e, in.thicknessCm, in.areaCm2, in.cellConstantPerCm, in.bulkArc)
+                                  : conductivity(e, kNaN, kNaN, 1.0, in.bulkArc);   // k = 1/cm: σ in S/cm = 1/R in S
         double sigma = kNaN, res = kNaN;
         if (c.reportable()) {
             for (const Quantity &q : c.values) {
@@ -154,7 +159,14 @@ Result conductivityTemperature(const ArrheniusInput &in, ArrheniusDetail *detail
         r.values << Quantity{QStringLiteral("T₀ (VTF)"), QStringLiteral("K"), d.vT0, d.vT0Err};
     }
     for (int k = 0; k < n; ++k)
-        if (d.used[k]) r.values << Quantity{QStringLiteral("σ at %1 °C").arg(d.tK[k] - 273.15, 0, 'f', 1), QStringLiteral("mS/cm"), d.sigma[k] * 1e3, 0};
+        if (d.used[k] && !d.relative)
+            r.values << Quantity{QStringLiteral("σ at %1 °C").arg(d.tK[k] - 273.15, 0, 'f', 1), QStringLiteral("mS/cm"), d.sigma[k] * 1e3, 0};
+        else if (d.used[k])
+            r.values << Quantity{QStringLiteral("R at %1 °C").arg(d.tK[k] - 273.15, 0, 'f', 1), QStringLiteral("Ω"), d.r[k], 0};
+    if (d.relative)
+        r.findings << make(Finding::Note, QStringLiteral("No thickness and area (or cell constant): the fit uses the conductance 1/R. "
+                                                         "Ea and T₀ do not depend on the geometry; σ itself does."),
+                           QStringLiteral("Enter thickness and area for the conductivities."));
     return done();
 }
 

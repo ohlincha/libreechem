@@ -12,6 +12,7 @@
 #include "core/simcell.h"
 #include "core/voltammetry.h"
 
+#include <QDir>
 #include <QTemporaryDir>
 #include <QTest>
 #include <cmath>
@@ -460,7 +461,11 @@ private slots:
 
     // the simulator's runs of each method land in its analysis with sensible results
     void simulatedRuns() {
-        QTemporaryDir dir;
+        QTemporaryDir tmp;
+        // LIBREECHEM_SIM_DIR=DIR keeps the simulated files there (for screenshots and by-hand checks)
+        const QString keep = qEnvironmentVariable("LIBREECHEM_SIM_DIR");
+        if (!keep.isEmpty()) QDir().mkpath(keep);
+        const QDir dir(keep.isEmpty() ? tmp.path() : keep);
         {   // pulse voltammetry: blank and five standards
             SimInstrument sim(SimInstrument::RedoxCell, 1e12);
             const Sequence seq = defaultSequence(13);
@@ -522,6 +527,19 @@ private slots:
             ArrheniusDetail d;
             const Result r = conductivityTemperature(in, &d);
             QVERIFY2(r.reportable() && d.vtfBetter && std::abs(d.vT0 - 200) < 30, qPrintable(dump(r)));
+        }
+        {   // electron transfer: the redox cell's CVs at 0.02-1 V/s give a rate constant (or a lower bound)
+            SimInstrument sim(SimInstrument::RedoxCell, 1e12);
+            const Sequence seq = defaultSequence(11);
+            EtInput in;
+            for (int k = 0; k < seq.steps.size(); ++k)
+                if (seq.steps[k].analysed)
+                    in.curves << splitByRate(loadCurve(simulate(sim, seq.steps[k], dir.filePath(QStringLiteral("et%1.DTA").arg(k)))));
+            in.dCm2s = 2.4e-5;
+            EtDetail d;
+            const Result r = electronTransfer(in, &d);
+            QVERIFY2(r.reportable(), qPrintable(dump(r)));
+            qInfo().noquote() << dump(r);
         }
         {   // DRT of the sodium cell's spectrum: a peak for the interface
             SimInstrument sim(SimInstrument::SodiumCell, 1e12);
