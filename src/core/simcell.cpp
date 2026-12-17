@@ -81,7 +81,7 @@ cd SimInstrument::impedance(double f) const {
     }
     case CorrodingCell: {   // Ru + Rp ‖ Cdl at the corrosion potential: Rp = B/icorr
         const double b = 0.070 * 0.120 / (std::log(10.0) * (0.070 + 0.120)), rp = b / 5e-6;
-        return 2.0 + 1.0 / (1.0 / rp + jw * 40e-6);
+        return 2.0 + 1.0 / (1.0 / rp + 40e-6 * std::pow(jw, 0.9));   // a CPE double layer, as on real metals
     }
     case PassiveCell: return 5.0 + 1.0 / (1.0 / 2e5 + 1.0 / (30e-6 * std::pow(jw, 0.9)));
     case RdeCell: return 30.0 + 1.0 / (1.0 / 500.0 + jw * 4e-6);
