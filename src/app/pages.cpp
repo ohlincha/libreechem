@@ -58,17 +58,36 @@ static QString superscript(int n) {
     return s;
 }
 
+// x in scientific notation: 1.23 × 10⁻⁵
+static QString sci(double x, int sig) {
+    if (x == 0) return QStringLiteral("0");
+    int ex = int(std::floor(std::log10(std::abs(x))));
+    const int dec = std::max(0, sig - 1);
+    const double step = std::pow(10.0, -dec);
+    double m = std::round(x / std::pow(10.0, ex) / step) * step;
+    if (std::abs(m) >= 10) m /= 10, ++ex;   // 9.99 rounds up to 10
+    return QStringLiteral("%1 × 10%2").arg(m, 0, 'f', dec).arg(superscript(ex));
+}
+
 QString formatValue(const Quantity &q) {
     if (!std::isfinite(q.value)) return QStringLiteral("—");
+    const bool big = std::abs(q.value) >= 1e5 || (std::abs(q.value) < 1e-3 && q.value != 0);
     if (q.error > 0 && std::isfinite(q.error)) {
         // the uncertainty to one significant digit, two when it starts with 1 or 2; the value to the same place
         const int mag = int(std::floor(std::log10(q.error)));
         const double lead = q.error / std::pow(10.0, mag);
         const int place = lead < 3 ? mag - 1 : mag;
+        const int edig = place < mag ? 2 : 1;
         const double unit = std::pow(10.0, place);
         const double v = std::round(q.value / unit) * unit, e = std::round(q.error / unit) * unit;
-        if (std::abs(q.value) >= 1e5 || (std::abs(q.value) < 1e-3 && q.value != 0)) {
-            const int ex = int(std::floor(std::log10(std::abs(q.value))));
+        const int ex = q.value != 0 ? int(std::floor(std::log10(std::abs(q.value)))) : place;
+        if (ex - place >= 5) {
+            // the uncertainty is tiny next to the value: the value to five significant digits, the uncertainty in
+            // scientific notation (0.50000 ± 7 × 10⁻⁸)
+            const QString val = big ? sci(q.value, 5) : QString::number(q.value, 'f', std::max(0, 4 - ex));
+            return QStringLiteral("%1 ± %2").arg(val, sci(e, edig));
+        }
+        if (big) {
             const double sc = std::pow(10.0, ex);
             const int dec = std::max(0, ex - place);
             return QStringLiteral("(%1 ± %2) × 10%3").arg(v / sc, 0, 'f', dec).arg(e / sc, 0, 'f', dec).arg(superscript(ex));
@@ -76,8 +95,7 @@ QString formatValue(const Quantity &q) {
         const int dec = std::max(0, -place);
         return QStringLiteral("%1 ± %2").arg(v, 0, 'f', dec).arg(e, 0, 'f', dec);
     }
-    return (std::abs(q.value) >= 1e6 || (std::abs(q.value) < 1e-3 && q.value != 0)) ? QString::number(q.value, 'e', 3)
-                                                                                     : QString::number(q.value, 'g', 4);
+    return big ? sci(q.value, 4) : QString::number(q.value, 'g', 4);
 }
 
 QString formatQuantity(const Quantity &q) {
