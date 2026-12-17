@@ -694,6 +694,16 @@ bool readNdax(const QString &path, CyclerData *out, QVector<Rec> *recsOut, QStri
             }
         }
     }
+    // BTS 8.x has no NdaxConfig.xml: the active mass is Step.xml <Head_Info><SCQ Value="1500"/> in µg (1500 = 1.5 mg;
+    // equal to the "Active material" of BTS's own export in every lab file checked, 2026-12-17)
+    if (out->activeMassG <= 0 && info.first.contains(QStringLiteral("SCQ"))) {
+        bool ok = false;
+        const double ug = attr(info.first.value(QStringLiteral("SCQ")), "Value").toDouble(&ok);
+        if (ok && ug > 0 && std::isfinite(ug)) {
+            out->activeMassG = ug / 1e6;
+            out->assumptions << QStringLiteral("Active mass %1 mg, as entered for the test.").arg(ug / 1e3, 0, 'g', 4);
+        }
+    }
     const QDateTime startXml = QDateTime::fromString(attr(ti, "StartTime"), QStringLiteral("yyyy-MM-dd HH:mm:ss"));
 
     // data

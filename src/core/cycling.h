@@ -55,7 +55,9 @@ struct CyclingDetail {
     QVector<Gap> gaps;          // interruptions: no record for longer than the test's rhythm explains
     double fadePerCycle = kNaN; // fraction of the reference capacity lost per cycle (fit over the last cycles at one rate)
     double fadeErr = 0;
-    int cyclesTo80 = 0;         // the first cycle below 80 % retention (0: not reached)
+    int cyclesTo80 = 0;         // the first cycle below 80 % retention that stays below (0: not reached)
+    int cyclesTo80After = 0;    // when cycles at other currents lie before that one (a rate test): the last cycle at the
+                                // reference current still above 80 % (the crossing lies between the two); else 0
     int cyclesTo80Extrapolated = 0;   // from the fade, when not reached and not too far ahead (0: none)
     QVector<FadeModel> models;  // fitted fade models, best first
     QVector<double> fitCycles, fitRetention;   // the points the models were fitted to

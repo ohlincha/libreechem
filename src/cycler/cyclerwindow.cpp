@@ -232,7 +232,7 @@ QWidget *CyclerWindow::buildLeft() {
     mass_->setToolTip(QStringLiteral("Mass of active material: capacities in mAh/g"));
     refCycle_ = new QSpinBox(w);
     refCycle_->setRange(0, 100000);
-    refCycle_->setSpecialValueText(QStringLiteral("first complete"));
+    refCycle_->setSpecialValueText(QStringLiteral("after formation"));
     refCycle_->setKeyboardTracking(false);
     f->addRow(QStringLiteral("Active mass"), mass_);
     f->addRow(QStringLiteral("Retention vs cycle"), refCycle_);
@@ -388,6 +388,9 @@ void CyclerWindow::setData(const CyclerData &d, const QStringList &files) {
     {
         const QSignalBlocker b(mass_);
         mass_->setValue(d.activeMassG * 1e3);
+        mass_->setToolTip(d.activeMassG > 0 ? QStringLiteral("Mass of active material: %1 mg from the file; change it to override")
+                                                  .arg(d.activeMassG * 1e3, 0, 'g', 4)
+                                            : QStringLiteral("Mass of active material: capacities in mAh/g"));
     }
     statusRight_->setText(files.isEmpty() ? QString() : files.first());
     analyse();

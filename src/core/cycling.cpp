@@ -1,6 +1,8 @@
 #include "core/cycling.h"
 
+#include <QFileInfo>
 #include <QMap>
+#include <QRegularExpression>
 #include <algorithm>
 #include <functional>
 #include <cmath>
@@ -69,6 +71,29 @@ Result cycling(const CyclingInput &in, CyclingDetail *detail) {
         return r;
     }
     det.massG = in.massG > 0 ? in.massG : d.activeMassG;
+    // the mass: entered here against the file's, and against a mass the cell's name or remarks mention ("NaCoO2 2mg")
+    // (the GUI's field holds 0.01 mg: a difference within its rounding is the file's mass)
+    if (in.massG > 0 && d.activeMassG > 0 && std::abs(in.massG / d.activeMassG - 1) > 1e-3 && std::abs(in.massG - d.activeMassG) > 6e-6)
+        r.findings << make(Finding::Note, QStringLiteral("Active mass %1 mg entered here; the file says %2 mg.")
+                                              .arg(in.massG * 1e3, 0, 'g', 4).arg(d.activeMassG * 1e3, 0, 'g', 4));
+    {
+        static const QRegularExpression mg(QStringLiteral("(\\d+(?:[.,]\\d+)?)\\s*mg\\b"), QRegularExpression::CaseInsensitiveOption);
+        QStringList said;
+        for (const QString &text : {d.remarks, d.barcode, QFileInfo(d.path).completeBaseName()}) {
+            auto it = mg.globalMatch(text);
+            while (it.hasNext()) {
+                const double m = it.next().captured(1).replace(QLatin1Char(','), QLatin1Char('.')).toDouble() / 1e3;   // g
+                const QString t = QStringLiteral("%1 mg").arg(m * 1e3, 0, 'g', 4);
+                if (m > 0 && (det.massG <= 0 || std::abs(m / det.massG - 1) > 0.02) && !said.contains(t)) said << t;
+            }
+        }
+        if (!said.isEmpty())
+            r.findings << make(Finding::Note,
+                               det.massG > 0 ? QStringLiteral("The cell's name or remarks say %1, but the active mass used is %2 mg.")
+                                                   .arg(said.join(QStringLiteral(", "))).arg(det.massG * 1e3, 0, 'g', 4)
+                                             : QStringLiteral("The cell's name or remarks say %1, but no active mass is given.").arg(said.join(QStringLiteral(", "))),
+                               QStringLiteral("Check which is right and enter the active mass: specific capacities scale with it."));
+    }
     const QVector<Run> rs = runs(d);
 
     // ---- per cycle: the charge and discharge passed, energies, currents
@@ -163,8 +188,17 @@ Result cycling(const CyclingInput &in, CyclingDetail *detail) {
         const double a = firstHalfI(det.rows[complete[j - 1]]), b = firstHalfI(det.rows[complete[j]]);
         if (a > 0 && b > 0 && std::abs(b / a - 1) > 0.15) det.rateBreaks << det.rows[complete[j]].cycle;
     }
+    auto segment = [&](int cycle) {   // which stretch at one current a cycle belongs to (0 before the first change)
+        int s = 0;
+        for (int c : det.rateBreaks) s += cycle >= c;
+        return s;
+    };
 
     // ---- reference and retention
+    auto sameRate = [&](const CycleRow &a, const CycleRow &b) {
+        const double x = firstHalfI(a), y = firstHalfI(b);
+        return !(x > 0) || !(y > 0) || std::abs(y / x - 1) <= 0.15;
+    };
     int ref = -1;
     if (in.referenceCycle > 0)
         for (int k : complete)
@@ -172,17 +206,61 @@ Result cycling(const CyclingInput &in, CyclingDetail *detail) {
     if (ref < 0) {
         if (in.referenceCycle > 0)
             r.findings << make(Finding::Warning, QStringLiteral("Cycle %1 is not a complete cycle: retention is relative to the "
-                                                                "first complete cycle.").arg(in.referenceCycle));
+                                                                "first complete cycle after formation.").arg(in.referenceCycle));
+        // the first complete cycle after formation: leading cycles of the first stretch at one current whose coulombic
+        // efficiency lies far below the typical one at that current (below 0.9 × the median of the later cycles), or
+        // above 105 % (the cell was not empty or full at the start) are formation, not a capacity to compare with
         ref = complete.first();
+        QVector<double> later;
+        for (int j = 1; j < complete.size(); ++j)
+            if (sameRate(det.rows[complete.first()], det.rows[complete[j]]) && std::isfinite(det.rows[complete[j]].ce))
+                later << det.rows[complete[j]].ce;
+        const double typical = median(later);
+        if (later.size() >= 3 && typical > 0) {
+            auto formation = [&](const CycleRow &row) { return !std::isfinite(row.ce) || row.ce > 1.05 || row.ce < 0.9 * typical; };
+            int j = 0;
+            while (j < complete.size() && !(j > 0 && det.rateBreaks.contains(det.rows[complete[j]].cycle)) && formation(det.rows[complete[j]])) ++j;
+            const bool found = j < complete.size() && !(j > 0 && det.rateBreaks.contains(det.rows[complete[j]].cycle));
+            if (!found) {   // efficiency far below typical through the whole first stretch: the first defined cycle
+                j = 0;
+                while (j + 1 < complete.size() && det.rows[complete[j]].ce > 1.05 && !det.rateBreaks.contains(det.rows[complete[j + 1]].cycle)) ++j;
+            }
+            ref = complete[j];
+            if (j > 0) {
+                double lo = INFINITY, hi = -INFINITY;
+                for (int q = 0; q < j; ++q) lo = std::min(lo, det.rows[complete[q]].ce), hi = std::max(hi, det.rows[complete[q]].ce);
+                const QString range = lo == hi ? QStringLiteral("%1 %").arg(lo * 100, 0, 'f', 0)
+                                               : QStringLiteral("%1–%2 %").arg(lo * 100, 0, 'f', 0).arg(hi * 100, 0, 'f', 0);
+                const QString before = j == 1 ? QStringLiteral("cycle %1").arg(det.rows[complete.first()].cycle)
+                                              : QStringLiteral("cycles %1–%2").arg(det.rows[complete.first()].cycle).arg(det.rows[complete[j - 1]].cycle);
+                if (found)
+                    r.findings << make(Finding::Note,
+                                       QStringLiteral("Retention is relative to cycle %1, the first complete cycle after formation (%2: "
+                                                      "coulombic efficiency %3, the test's typical %4 % at this current).")
+                                           .arg(det.rows[ref].cycle).arg(before, range).arg(typical * 100, 0, 'f', 1),
+                                       QStringLiteral("Choose another reference cycle if you want retention against a different one."));
+                else
+                    r.findings << make(Finding::Note,
+                                       QStringLiteral("Retention is relative to cycle %1 (%2: coulombic efficiency above 105 %, the cell "
+                                                      "was not empty or full at the start).").arg(det.rows[ref].cycle).arg(before));
+            }
+            if (!found) {
+                double hi = -INFINITY;
+                int last = 0;
+                for (int q = 0; q < complete.size() && !(q > 0 && det.rateBreaks.contains(det.rows[complete[q]].cycle)); ++q)
+                    hi = std::max(hi, det.rows[complete[q]].ce <= 1.05 ? det.rows[complete[q]].ce : -INFINITY), last = det.rows[complete[q]].cycle;
+                r.findings << make(Finding::Warning,
+                                   QStringLiteral("The coulombic efficiency stays far below the test's typical %1 % up to cycle %2 (at "
+                                                  "most %3 %): formation is not over before the current changes, so no cycle is a clean "
+                                                  "reference.").arg(typical * 100, 0, 'f', 1).arg(last).arg(hi * 100, 0, 'f', 0),
+                                   QStringLiteral("Read retention with care, or choose a later reference cycle."));
+            }
+        }
     }
     det.referenceCycle = det.rows[ref].cycle;
     const double qRef = cap(det.rows[ref]);
     // retention compares cycles at the reference cycle's current only (in a rate test the others measure the rate)
-    const double iRef = firstHalfI(det.rows[ref]);
-    auto atRefRate = [&](const CycleRow &row) {
-        const double x = firstHalfI(row);
-        return !(iRef > 0) || !(x > 0) || std::abs(x / iRef - 1) <= 0.15;
-    };
+    auto atRefRate = [&](const CycleRow &row) { return sameRate(det.rows[ref], row); };
     for (CycleRow &row : det.rows)
         if (row.complete && qRef > 0 && atRefRate(row)) row.retention = cap(row) / qRef;
 
@@ -238,19 +316,30 @@ Result cycling(const CyclingInput &in, CyclingDetail *detail) {
                                QStringLiteral("Common causes: a cycle counted from discharge to charge for a cell that starts "
                                               "charged, a shuttle reaction, or a current offset in the channel. Check which half "
                                               "starts the cycle."));
-        else if (later.size() >= 3 && mce < 0.98)
+        // below 95 % more than one part in twenty of the charge is lost every cycle: poor for any chemistry (good
+        // lithium- and sodium-ion cells reach 99.5–99.9 % after formation; 95–99.5 % is common for half cells at slow
+        // rates and new materials, and is stated as a note)
+        else if (later.size() >= 3 && mce < 0.95)
             r.findings << make(Finding::Warning,
-                               QStringLiteral("Coulombic efficiency stays low (median %1 % after the first cycle): side reactions "
-                                              "consume charge every cycle.").arg(mce * 100, 0, 'f', 2),
-                               QStringLiteral("The cell will fade; check the electrolyte, the upper cut-off voltage and moisture."));
+                               QStringLiteral("Coulombic efficiency is poor: median %1 % after the first cycle, so %2 % of the charge "
+                                              "is lost to side reactions every cycle.").arg(mce * 100, 0, 'f', 1).arg((1 - mce) * 100, 0, 'f', 1),
+                               QStringLiteral("The cell will fade; check the electrolyte (and its amount), the upper cut-off voltage "
+                                              "and moisture."));
+        else if (later.size() >= 3 && mce < 0.995)
+            r.findings << make(Finding::Note,
+                               QStringLiteral("Coulombic efficiency after the first cycle: median %1 % (%2 % of the charge lost per "
+                                              "cycle).").arg(mce * 100, 0, 'f', 1).arg((1 - mce) * 100, 0, 'f', 1));
         else if (later.size() >= 3)
             r.findings << make(Finding::Note, QStringLiteral("Coulombic efficiency after the first cycle: median %1 %.").arg(mce * 100, 0, 'f', 2));
     }
 
     // ---- sudden capacity jumps (not part of a trend): more than 5 % from one cycle to the next at the same current
+    // (the first two cycles after a change of current settle and are left out, like the first cycle of the test)
     for (int j = 1; j < complete.size(); ++j) {
         const CycleRow &a = det.rows[complete[j - 1]], &b = det.rows[complete[j]];
-        if (det.rateBreaks.contains(b.cycle)) continue;
+        if (det.rateBreaks.contains(b.cycle) || det.rateBreaks.contains(a.cycle) ||
+            (j >= 2 && det.rateBreaks.contains(det.rows[complete[j - 2]].cycle)))
+            continue;
         const double qa = cap(a), qb = cap(b);
         if (qa > 0 && std::abs(qb / qa - 1) > 0.05 && j > 1)
             r.findings << make(Finding::Note,
@@ -265,7 +354,9 @@ Result cycling(const CyclingInput &in, CyclingDetail *detail) {
         int from = 0;
         for (int j = 0; j < complete.size(); ++j)
             if (det.rateBreaks.contains(det.rows[complete[j]].cycle)) from = j;
-        if (from == 0 && complete.size() > 1 && complete.first() == 0) from = 1;   // the formation cycle left out
+        const int refPos = int(complete.indexOf(ref));
+        if (from < refPos) from = refPos;                                            // formation left out
+        if (from == 0 && complete.size() > 1 && in.referenceCycle <= 0 && ref == complete.first()) from = 1;   // the first cycle left out
         QVector<double> x, y;
         for (int j = from; j < complete.size(); ++j) {
             const CycleRow &row = det.rows[complete[j]];
@@ -276,11 +367,21 @@ Result cycling(const CyclingInput &in, CyclingDetail *detail) {
             det.fadePerCycle = -l.slope;
             det.fadeErr = l.slopeErr;
         }
+        // the first cycle below 80 % that stays below: the next three cycles at the reference current are below too
+        QVector<int> refRows;
         for (int k : complete)
-            if (std::isfinite(det.rows[k].retention) && det.rows[k].retention < 0.8 && det.rows[k].cycle > det.referenceCycle) {
-                det.cyclesTo80 = det.rows[k].cycle;
+            if (std::isfinite(det.rows[k].retention) && det.rows[k].cycle > det.referenceCycle) refRows << k;
+        for (int j = 0; j < refRows.size(); ++j) {
+            if (!(det.rows[refRows[j]].retention < 0.8)) continue;
+            bool stays = true;
+            for (int q = j + 1; q < std::min(int(refRows.size()), j + 4); ++q) stays &= det.rows[refRows[q]].retention < 0.8;
+            if (stays) {
+                det.cyclesTo80 = det.rows[refRows[j]].cycle;
+                const int prev = j > 0 ? det.rows[refRows[j - 1]].cycle : det.referenceCycle;
+                if (det.cyclesTo80 - prev > 1) det.cyclesTo80After = prev;
                 break;
             }
+        }
         if (!det.cyclesTo80 && det.fadePerCycle > 0 && !x.isEmpty()) {
             const double lastRet = y.last();
             const double ahead = (lastRet - 0.8) / det.fadePerCycle;
@@ -296,7 +397,8 @@ Result cycling(const CyclingInput &in, CyclingDetail *detail) {
         QVector<double> x, y;
         for (int j = 0; j < complete.size(); ++j) {
             const CycleRow &row = det.rows[complete[j]];
-            if (j == 0 && complete.size() > 6) continue;   // the formation cycle
+            if (row.cycle < det.referenceCycle) continue;                                     // formation
+            if (j == 0 && complete.size() > 6 && in.referenceCycle <= 0) continue;              // the first cycle
             if (std::isfinite(row.retention)) x << row.cycle, y << row.retention;
         }
         if (x.size() >= 8) {
@@ -369,6 +471,54 @@ Result cycling(const CyclingInput &in, CyclingDetail *detail) {
                                        QStringLiteral("Look at those cycles (pause, temperature, contact); they are kept in the fit."));
                 }
             }
+        }
+    }
+
+    // ---- retention far above 100 %: the reference is no measure of the cell (activation, an erratic or failing cell);
+    // cycles to 80 % against it means nothing
+    bool erratic = false;
+    {
+        double hi = 0;
+        int at = 0;
+        for (int k : complete)
+            if (det.rows[k].cycle > det.referenceCycle && det.rows[k].retention > hi) hi = det.rows[k].retention, at = det.rows[k].cycle;
+        if (hi > 1.2) {
+            erratic = true;
+            r.findings << make(Finding::Warning,
+                               QStringLiteral("Retention reaches %1 % (cycle %2): the capacity rises far above the reference cycle's, so "
+                                              "cycles to 80 % is not given.").arg(hi * 100, 0, 'f', 0).arg(at),
+                               QStringLiteral("A rising capacity means activation or wetting (choose a later reference cycle) or an "
+                                              "erratic cell (look at the voltage curves)."));
+        }
+    }
+    // measured and fitted cycles to 80 %: say why they differ when they do
+    const bool modelInGap = det.cyclesTo80After && !det.models.isEmpty() && det.models.first().cyclesTo80 > det.cyclesTo80After &&
+                            det.models.first().cyclesTo80 <= det.cyclesTo80;
+    if (!erratic && det.cyclesTo80After)
+        r.findings << make(Finding::Note,
+                           QStringLiteral("Retention is above 80 % at cycle %1 and below from cycle %2; the cycles between run at other "
+                                          "currents, so the crossing lies somewhere between.%3")
+                               .arg(det.cyclesTo80After).arg(det.cyclesTo80)
+                               .arg(modelInGap ? QStringLiteral(" The %1 fade model puts it at cycle %2 ± %3, which is reported.")
+                                                     .arg(det.models.first().name).arg(det.models.first().cyclesTo80, 0, 'f', 0)
+                                                     .arg(det.models.first().cyclesTo80Err, 0, 'f', 0)
+                                               : QStringLiteral(" The upper end is reported.")),
+                           QStringLiteral("Cycle at one current (no rate test in between) to measure cycles to 80 % directly."));
+    else if (!erratic && det.cyclesTo80 && !det.models.isEmpty() && std::isfinite(det.models.first().cyclesTo80)) {
+        const FadeModel &b = det.models.first();
+        const double diff = std::abs(b.cyclesTo80 - det.cyclesTo80);
+        if (diff > std::max({3.0, 2 * b.cyclesTo80Err, 0.15 * det.cyclesTo80})) {
+            const double lo = std::min(b.cyclesTo80, double(det.cyclesTo80)), hi = std::max(b.cyclesTo80, double(det.cyclesTo80));
+            bool gap = true;   // no cycle at the reference current between the two
+            for (double c : det.fitCycles) gap &= !(c > lo && c < hi);
+            r.findings << make(Finding::Note,
+                               QStringLiteral("Measured, retention stays below 80 % from cycle %1; the %2 fade model crosses 80 % at "
+                                              "cycle %3 ± %4. %5 The measured cycle is reported.")
+                                   .arg(det.cyclesTo80).arg(b.name).arg(b.cyclesTo80, 0, 'f', 0).arg(b.cyclesTo80Err, 0, 'f', 0)
+                                   .arg(gap ? QStringLiteral("No cycle at the reference current lies between the two (a rate test), "
+                                                             "so the model only interpolates there.")
+                                            : QStringLiteral("The model averages over all cycles at this current and does not follow "
+                                                             "the early ones closely.")));
         }
     }
 
@@ -497,8 +647,11 @@ Result cycling(const CyclingInput &in, CyclingDetail *detail) {
         QVector<int> shortC;
         for (int j = 0; j < complete.size(); ++j) {
             QVector<double> nb;
+            // neighbours within three cycles on either side, in the same stretch at one current (a rate step between
+            // them would make the comparison one of rates)
+            const int seg = segment(det.rows[complete[j]].cycle);
             for (int o = std::max(0, j - 3); o <= std::min(int(complete.size()) - 1, j + 3); ++o)
-                if (o != j && !det.rateBreaks.contains(det.rows[complete[o]].cycle)) nb << cap(det.rows[complete[o]]);
+                if (o != j && segment(det.rows[complete[o]].cycle) == seg) nb << cap(det.rows[complete[o]]);
             const double m = median(nb);
             if (nb.size() >= 3 && m > 0 && cap(det.rows[complete[j]]) < 0.5 * m && j > 0) shortC << det.rows[complete[j]].cycle;
         }
@@ -563,13 +716,23 @@ Result cycling(const CyclingInput &in, CyclingDetail *detail) {
     }
     if (std::isfinite(det.fadePerCycle))
         r.values << Quantity{QStringLiteral("Fade per cycle"), QStringLiteral("%"), det.fadePerCycle * 100, det.fadeErr * 100};
-    if (det.cyclesTo80)
+    if (erratic) {   // withheld (see the finding)
+        det.cyclesTo80 = det.cyclesTo80Extrapolated = det.cyclesTo80After = 0;
+    } else if (modelInGap) {
+        r.values << Quantity{QStringLiteral("Cycles to 80 % retention (%1 fit, between cycle %2 and %3)").arg(det.models.first().name)
+                                 .arg(det.cyclesTo80After).arg(det.cyclesTo80),
+                             QString(), std::round(det.models.first().cyclesTo80), det.models.first().cyclesTo80Err};
+    } else if (det.cyclesTo80After) {
+        r.values << Quantity{QStringLiteral("Cycles to 80 % retention (between cycle %1 and %2)").arg(det.cyclesTo80After).arg(det.cyclesTo80),
+                             QString(), double(det.cyclesTo80), 0};
+    } else if (det.cyclesTo80) {
         r.values << Quantity{QStringLiteral("Cycles to 80 % retention"), QString(), double(det.cyclesTo80), 0};
-    else if (!det.models.isEmpty() && std::isfinite(det.models.first().cyclesTo80))
+    } else if (!det.models.isEmpty() && std::isfinite(det.models.first().cyclesTo80)) {
         r.values << Quantity{QStringLiteral("Cycles to 80 % retention (%1 fit, extrapolated)").arg(det.models.first().name), QString(),
                              std::round(det.models.first().cyclesTo80), det.models.first().cyclesTo80Err};
-    else if (det.cyclesTo80Extrapolated)
+    } else if (det.cyclesTo80Extrapolated) {
         r.values << Quantity{QStringLiteral("Cycles to 80 % retention (extrapolated)"), QString(), double(det.cyclesTo80Extrapolated), 0};
+    }
     {
         const double rl = std::isfinite(last.rDischarge) ? last.rDischarge : last.rCharge;
         if (std::isfinite(rl)) r.values << Quantity{QStringLiteral("DC resistance, cycle %1").arg(last.cycle), QStringLiteral("Ω"), rl, 0};
