@@ -84,11 +84,14 @@ void LiveSession::run() {
     if (o_.source == Simulated) {
         BtsSimOptions so = o_.sim;
         QString err;
-        if (!reader_.openData(simulatedBtsCapture(so), &err)) {
+        StepVoltageLimits limits;
+        if (!reader_.openData(simulatedBtsCapture(so, &limits), &err)) {
             fail(err);
             running_ = false;
             return;
         }
+        std::lock_guard<std::mutex> g(mx_);
+        for (int c = 1; c <= so.channels; ++c) listener_.setVoltageLimits(so.testKey(c), limits);
     }
     const qint64 total = std::max<qint64>(1, reader_.size());
     QElapsedTimer wall;

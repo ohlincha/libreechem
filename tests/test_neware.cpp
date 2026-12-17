@@ -3,6 +3,7 @@
 //   NEWARE_SAMPLES=<dir with .nda/.ndax, searched recursively>  NEWARE_REFS=<dir with <basename>.csv>  test_neware
 // The reference CSVs are NewareNDA's tests/reference/*.ftr converted to CSV (units mA, mAh, mWh, s).
 #include "core/cycler.h"
+#include "core/btslive.h"
 #include "core/inflate.h"
 #include "core/neware.h"
 #include "core/zipwriter.h"
@@ -78,9 +79,53 @@ private slots:
     void inflateRoundTrip();
     void inflateRejectsGarbage();
     void zipReader();
+    void stepVoltageLimits();
     void stepNames();
     void samples();
 };
+
+void TestNeware::stepVoltageLimits() {
+    const QByteArray steps = R"(<root><config><Step_Info>
+        <Step1 Step_ID="1" Step_Type="7">
+            <Record><Main><Volt Value="100"/></Main></Record>
+            <Limit><Main><Volt Value="42000"/></Main></Limit>
+            <Protect><Main><Volt><Lower Value="25000"/><Upper Value="45000"/></Volt></Main></Protect>
+        </Step1>
+        <Step2 Step_ID="2" Step_Type="2">
+            <Limit><Main><Stop_Volt Value="30000"/></Main></Limit>
+            <Protect><Main><Volt><Lower Value="25000"/><Upper Value="45000"/></Volt></Main></Protect>
+        </Step2>
+        <Step3 Step_ID="3" Step_Type="1">
+            <Limit><Main><Stop_Volt Value="42000"/></Main></Limit>
+        </Step3>
+    </Step_Info></config></root>)";
+    QByteArray data(517, '\0');
+    data[0] = 1;
+    data[2] = 2;
+    BtsRecord record;
+    record.seq = 1;
+    record.step = 1;
+    record.stepCode = 7;
+    record.v = 3.6;
+    data += encodeRecordA(record);
+    QTemporaryFile file(QDir::tempPath() + QStringLiteral("/XXXXXX.ndax"));
+    QVERIFY(file.open());
+    {
+        ZipWriter zip(&file);
+        QVERIFY(zip.add(QStringLiteral("Step.xml"), steps));
+        QVERIFY(zip.add(QStringLiteral("data.ndc"), data));
+        QVERIFY(zip.finish());
+    }
+    file.close();
+    CyclerData run;
+    QString error;
+    QVERIFY2(readNeware(file.fileName(), &run, &error), qPrintable(error));
+    QCOMPARE(run.voltageLimits.size(), 2);
+    QCOMPARE(run.voltageLimits[1].lower, 2.5);
+    QCOMPARE(run.voltageLimits[1].upper, 4.2);
+    QCOMPARE(run.voltageLimits[2].lower, 3.0);
+    QCOMPARE(run.voltageLimits[2].upper, 4.5);
+}
 
 void TestNeware::inflateRoundTrip() {
     QByteArray random(70000, '\0');

@@ -336,6 +336,7 @@ bool decodeStatusB(const char *b, int len, BtsStatus *s) {
 
 const BtsStatus *btsReading(const BtsChannelInfo &c) {
     const bool record = c.records > 0 && c.recordReading.testId == c.testId;
+    if (c.hasStatus && !c.status.testId && c.status.state == BtsProtection) return &c.status;
     if (c.hasStatus && c.status.testId == c.testId &&
         (!record || c.status.state != BtsRunning || c.statusTime >= c.lastRecordTime ||
          c.status.testTime > c.recordReading.testTime)) return &c.status;
@@ -354,7 +355,7 @@ BtsTile btsTile(const BtsChannelInfo &c) {
     }
     if (s->step == 0 && s->stepCode == 0) return BtsTile::NoData;
     const CycStep k = newareStep(s->stepCode);
-    if (k == CycStep::CvCharge || k == CycStep::CvDischarge) return BtsTile::Cv;
+    if (k == CycStep::CvCharge) return BtsTile::Cv;
     if (isCharge(k)) return BtsTile::Charge;
     if (isDischarge(k)) return BtsTile::Discharge;
     if (k == CycStep::Rest || k == CycStep::Ocv || k == CycStep::Pause) return BtsTile::Rest;
@@ -376,8 +377,24 @@ QString btsTileName(BtsTile t) {
     return {};
 }
 
+std::optional<double> btsVoltageLevel(const BtsChannelInfo &c) {
+    const auto *reading = btsReading(c);
+    if (!reading || !std::isfinite(reading->v)) return std::nullopt;
+    const auto valid = [](VoltageRange range) {
+        return std::isfinite(range.lower) && std::isfinite(range.upper) && range.lower < range.upper;
+    };
+    auto range = c.voltageLimits.value(reading->step);
+    if (!valid(range)) range = c.observedVoltage;
+    if (!valid(range)) return std::nullopt;
+    return (std::clamp(reading->v, range.lower, range.upper) - range.lower) / (range.upper - range.lower);
+}
+
+double btsLastHeard(const BtsChannelInfo &c) {
+    return std::max({c.lastHeardTime, c.statusTime, c.lastRecordTime});
+}
+
 bool btsStale(const BtsChannelInfo &c, double now, double after) {
-    const double last = std::max({c.lastHeardTime, c.statusTime, c.lastRecordTime});
+    const double last = btsLastHeard(c);
     return last > 0 && now - last > after;
 }
 
@@ -390,6 +407,12 @@ QString btsChannelLabel(const BtsChannelKey &k) {
 
 // =====================================================================================================================
 // the listener
+
+static void observeVoltage(VoltageRange &range, double v) {
+    if (!std::isfinite(v)) return;
+    range.lower = std::fmin(range.lower, v);
+    range.upper = std::fmax(range.upper, v);
+}
 
 void BtsListener::add(const CapturedPacket &p) {
     ++stats_.packets;
@@ -527,6 +550,7 @@ void BtsListener::record(const BtsRecord &r, quint32 ip, double time) {
         selectTest(c, r.testId);
     }
     c.records = t.heard;
+    if (!duplicate) observeVoltage(c.observedVoltage, r.v);
     if (duplicate || r.seq < c.lastRecordSeq) return;
     c.lastRecord = r.at;
     c.lastRecordSeq = r.seq;
@@ -544,6 +568,8 @@ void BtsListener::selectTest(BtsChannelInfo &c, quint32 testId) {
     c.lastRecordSeq = 0;
     c.lastRecordTime = 0;
     c.recordReading = {};
+    c.observedVoltage = {};
+    c.voltageLimits = testId ? tests_[{c.key, testId}].voltageLimits : StepVoltageLimits{};
 }
 
 void BtsListener::status(const BtsStatus &s, quint32 ip, double time) {
@@ -557,6 +583,7 @@ void BtsListener::status(const BtsStatus &s, quint32 ip, double time) {
         if (t.superseded) return;
         selectTest(c, s.testId);
         c.records = t.heard;
+        if (s.state == BtsRunning && (s.step > 0 || s.stepCode != 0)) observeVoltage(c.observedVoltage, s.v);
     } else if (s.state == 0) {
         selectTest(c, 0);
     }
@@ -602,6 +629,7 @@ CyclerData BtsListener::data(const BtsTestKey &k) const {
     d.testId = k.testId;
     d.barcode = t.barcode;
     d.activeMassG = t.activeMassG;
+    d.voltageLimits = t.voltageLimits;
     const int n = int(t.rows.size());
     for (QVector<int> *v : {&d.cycle, &d.step, &d.stepCount}) v->reserve(n);
     d.kind.reserve(n);
@@ -675,6 +703,7 @@ bool BtsListener::merge(const CyclerData &file, BtsTestKey *matched) {
         const QString plain = QStringLiteral("Unit %1 · channel %2").arg(k.ch.ip & 0xff).arg(k.ch.channel);
         if (!file.channel.isEmpty() && file.channel != full && file.channel != plain) continue;
         Test &t = kv.second;
+        const auto channel = channels_.find(k.ch);
         // align the file's cycle numbers and times with the network's where both hold a record
         QVector<int> dc;
         QVector<double> dt;
@@ -709,17 +738,26 @@ bool BtsListener::merge(const CyclerData &file, BtsTestKey *matched) {
             r.ed = file.eDischarge[j];
             r.fromFile = true;
             t.rows[s] = r;
+            if (channel != channels_.end() && channel->second.testId == k.testId)
+                observeVoltage(channel->second.observedVoltage, r.v);
         }
         if (!file.path.isEmpty() && !t.files.contains(file.path)) t.files << file.path;
         if (!file.instrument.isEmpty()) t.instrument = file.instrument;
         if (file.activeMassG > 0) t.activeMassG = file.activeMassG;
         if (!file.barcode.isEmpty()) t.barcode = file.barcode;
         if (file.started.isValid()) t.fileStarted = file.started;
+        if (!file.voltageLimits.isEmpty()) setVoltageLimits(k, file.voltageLimits);
         ++t.version;
         if (matched) *matched = k;
         return true;
     }
     return false;
+}
+
+void BtsListener::setVoltageLimits(const BtsTestKey &key, const StepVoltageLimits &limits) {
+    tests_[key].voltageLimits = limits;
+    const auto it = channels_.find(key.ch);
+    if (it != channels_.end() && it->second.testId == key.testId) it->second.voltageLimits = limits;
 }
 
 BtsStats BtsListener::stats() const {
@@ -731,7 +769,11 @@ BtsStats BtsListener::stats() const {
 // =====================================================================================================================
 // the simulated cycler
 
-QByteArray simulatedBtsCapture(const BtsSimOptions &o) {
+BtsTestKey BtsSimOptions::testKey(int channel) const {
+    return {{unitIp, (channel - 1) / 8 + 1, (channel - 1) % 8 + 1}, quint32(200 + channel)};
+}
+
+QByteArray simulatedBtsCapture(const BtsSimOptions &o, StepVoltageLimits *limits) {
     struct Event {
         double t;     // capture time offset (s)
         int kind;     // 0 record, 1 status
@@ -742,11 +784,21 @@ QByteArray simulatedBtsCapture(const BtsSimOptions &o) {
     QVector<double> phase(o.channels + 1);
     double span = 0;
     std::atomic_bool stop{false};
+    if (limits) limits->clear();
     for (int c = 1; c <= o.channels; ++c) {
         if (c == o.stopChannel) continue;
         const double cap = 0.0015 + 0.00025 * (c % 5);
         SimCycler sim(cap, 0);
         CycleSchedule s = CycleSchedule::standard(cap, 0.5, o.cycles);
+        if (limits && limits->isEmpty()) {
+            VoltageRange range;
+            for (const auto &step : s.steps) {
+                if (isCharge(step.kind)) range.upper = step.vLimit;
+                if (isDischarge(step.kind)) range.lower = step.vLimit;
+            }
+            for (int j = 0; j < s.steps.size(); ++j)
+                if (isCharge(s.steps[j].kind) || isDischarge(s.steps[j].kind)) limits->insert(j + 1, range);
+        }
         s.recordEvery = o.recordEvery;
         sim.run(s, &runs[c], stop);
         if (!runs[c].isEmpty()) {
@@ -757,9 +809,11 @@ QByteArray simulatedBtsCapture(const BtsSimOptions &o) {
     }
     const double t0 = o.start > 0 ? o.start : double(QDateTime::currentMSecsSinceEpoch()) / 1000 - span;
     QVector<Event> ev;
+    constexpr double exampleDuration = 3600;
     for (int c = 1; c <= o.channels; ++c)
         for (int k = 0; k < runs[c].size(); ++k) {
             const double at = runs[c].t[k] - phase[c];
+            if (at >= exampleDuration && (c == o.protectionChannel || c == o.silentChannel)) break;
             if (at >= 0) ev << Event{at, 0, c, k};
         }
     for (double t = 0; t <= span + o.statusEvery; t += o.statusEvery) ev << Event{t + 0.5, 1, 0, 0};
@@ -791,9 +845,10 @@ QByteArray simulatedBtsCapture(const BtsSimOptions &o) {
             const int k = e.idx;
             last[e.ch] = k;
             BtsRecord r;
-            r.unit = (e.ch - 1) / 8 + 1;
-            r.channel = (e.ch - 1) % 8 + 1;
-            r.testId = quint32(200 + e.ch);
+            const auto key = o.testKey(e.ch);
+            r.unit = key.ch.unit;
+            r.channel = key.ch.channel;
+            r.testId = key.testId;
             r.seq = quint32(k + 1);
             r.cycle = d.cycle[k];
             r.step = d.step[k];
@@ -824,32 +879,35 @@ QByteArray simulatedBtsCapture(const BtsSimOptions &o) {
                 const int count = std::min(8, o.channels - first + 1);
                 QByteArray pl(6, '\0');
                 pl[1] = 1;
-                pl[5] = char(count);
+                int reported = 0;
                 for (int c = first; c < first + count; ++c) {
+                    if (c == o.silentChannel && e.t >= exampleDuration) continue;
                     BtsStatus s;
+                    const auto key = o.testKey(c);
                     s.unit = unit;
-                    s.channel = (c - 1) % 8 + 1;
+                    s.channel = key.ch.channel;
+                    s.testId = key.testId;
                     const CyclerData &d = runs[c];
                     const int k = last[c];
                     if (c == o.stopChannel || d.isEmpty()) {
                         s.state = BtsUserStop;
-                        s.testId = quint32(200 + c);
                         s.cycle = 2, s.step = 2, s.stepCode = 7;
                         s.v = 3.95;
                     } else if (k < 0) {   // not started yet in this simulated capture: its test is earlier
                         s.state = BtsRunning;
-                        s.testId = quint32(200 + c);
                     } else {
                         const bool finished = k == d.size() - 1;
-                        s.state = finished ? 0 : BtsRunning;
-                        s.testId = quint32(200 + c);
+                        const bool protectedChannel = c == o.protectionChannel && e.t >= exampleDuration;
+                        s.state = protectedChannel ? BtsProtection : finished ? 0 : BtsRunning;
                         s.cycle = d.cycle[k], s.step = d.step[k], s.stepCode = finished ? kNewareEndStep : newareCode(d.kind[k]);
                         s.stepTime = d.stepT[k], s.testTime = d.t[k], s.v = d.v[k], s.i = s.state == BtsRunning ? d.i[k] : 0;
                         s.qCharge = d.qCharge[k], s.qDischarge = d.qDischarge[k], s.eCharge = d.eCharge[k], s.eDischarge = d.eDischarge[k];
                     }
                     pl += encodeStatusA(s);
+                    ++reported;
                 }
-                send(e.t, true, TcpAck | TcpPsh, makeBtsFrame(0x25, quint8(unit), BtsStatusA, pl));
+                pl[5] = char(reported);
+                if (reported) send(e.t, true, TcpAck | TcpPsh, makeBtsFrame(0x25, quint8(unit), BtsStatusA, pl));
             }
             send(e.t + 0.1, true, TcpAck | TcpPsh, makeBtsFrame(0x25, 0xfe, BtsHeartbeat, QByteArray::fromHex("000101010100")));
         }
