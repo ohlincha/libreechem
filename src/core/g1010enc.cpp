@@ -218,6 +218,16 @@ bool fitIeRange(const std::vector<double> &f, const std::vector<std::complex<dou
     // first and second order terms that matter, write the correction K = R/Z ≈ (1 - c2 w^2 + j c1 w)/(1 - d2 w^2 + j d1 w)
     // and fit K's real and imaginary parts linearly: K (1 - d2 w^2 + j d1 w) = 1 - c2 w^2 + j c1 w
     if (range < 0 || range >= 16 || f.size() != z.size() || f.size() < 3 || !(r > 0)) return false;
+    // the points must span the band: at least five distinct frequencies over a factor 20 (the calibration's sweep
+    // gives eight to sixteen over 1.5 to 3 decades); repeats of one frequency say nothing about the response's shape
+    {
+        std::vector<double> fs(f);
+        std::sort(fs.begin(), fs.end());
+        int distinct = 0;
+        for (size_t i = 0; i < fs.size(); ++i)
+            if (i == 0 || fs[i] > fs[i - 1] * 1.01) ++distinct;
+        if (distinct < 5 || !(fs.front() > 0) || fs.back() / fs.front() < 20) return false;
+    }
     // unknowns x = (c1, c2, d1, d2): per frequency two equations
     //   Re: Kr - d2 w^2 Kr - d1 w Ki = 1 - c2 w^2   ->  c2 w^2 - d2 w^2 Kr - d1 w Ki = 1 - Kr
     //   Im: Ki - d2 w^2 Ki + d1 w Kr = c1 w        ->  -c1 w - d2 w^2 Ki + d1 w Kr = -Ki
@@ -848,7 +858,7 @@ bool parseDataPoint(const QByteArray &b, DataPoint *p) {
         p->vf = getFloat(b, 0x1c);
         p->vu = getFloat(b, 0x20);
         p->ach = getFloat(b, 0x24);
-        p->overload = getShort(b, 0x28);
+        p->overload = uint16_t(~getShort(b, 0x28) & 0x1fff);   // active low: 0x1fff on clean points (12-18)
         p->stopTest = getShort(b, 0x2a);
         p->temp = getFloat(b, 0x2c);
         return true;
@@ -862,7 +872,7 @@ bool parseDataPoint(const QByteArray &b, DataPoint *p) {
     p->vf = getFloat(b, 0x1c);
     p->vu = getFloat(b, 0x20);
     p->ach = getFloat(b, 0x24);
-    p->overload = getShort(b, 0x28);
+    p->overload = uint16_t(~getShort(b, 0x28) & 0x1fff);   // active low (12-18: 0x1fff on clean points)
     p->stopTest = getShort(b, 0x2a);
     p->temp = getFloat(b, 0x2c);
     p->q = b.size() >= 0x34 ? getFloat(b, 0x30) : 0.0f;
@@ -968,7 +978,7 @@ namespace {
 
 // the chronoamperometry acquisition's settings as Framework sends them: cleared, the configuration request, then
 // its stop tests one by one (the values are the same in every CA of the recording, whatever the current range)
-QVector<QByteArray> caDtaqSettings(uint8_t tag) {
+QVector<QByteArray> caDtaqSettings(uint8_t tag, float currentLimit) {
     QByteArray cfg = fields(12);
     putInt(cfg, 0, 1);
     putInt(cfg, 8, 1);
@@ -980,10 +990,10 @@ QVector<QByteArray> caDtaqSettings(uint8_t tag) {
     putInt(f, 56, 50);
     v << order(tag, 0x0902, f);
     putInt(f, 4, 1);
-    putFloat(f, 32, -0.00153f);
+    putFloat(f, 32, -currentLimit);
     v << order(tag, 0x0902, f);
     putInt(f, 4, 3);
-    putFloat(f, 36, 0.00153f);
+    putFloat(f, 36, currentLimit);
     v << order(tag, 0x0902, f);
     return v;
 }
@@ -1034,7 +1044,7 @@ bool caPlan(const Calibration &c, const float v[3], const float t[3], float peri
     s += objectReads();
     s << create(MakeDstep, p.signalTag) << sig << attachSignal(p.signalTag);
     s << create(MakeChrono, p.dtaqTag, ChronoAmp);
-    s += caDtaqSettings(p.dtaqTag);
+    s += caDtaqSettings(p.dtaqTag, o.caCurrentLimit);
     s << initSignal() << withDuty(sig, lineDuty(tb.duty, tb.period, o.lineHz)) << pstatInt(Cell, CellOn);
     p.start = startDtaq(p.dtaqTag);
     p.period = tb.period;
@@ -1193,6 +1203,7 @@ bool planStep(const Step &s, double ocp, const Calibration &c, const PlanOptions
         }
         plan.vdc = s.vdc;
         plan.vsOcp = s.vsOcp;
+        plan.zGuess = std::isfinite(s.zGuess) && s.zGuess > 0 ? s.zGuess : 100;
         if (!withinLimits(c.model, float(s.vdc - 1.414 * plan.vac), float(s.vdc + 1.414 * plan.vac), error))
             return false;
         if (s.fStart > kEisMaxFrequency * 1.000001 || s.fEnd > kEisMaxFrequency * 1.000001) {
@@ -1208,6 +1219,11 @@ bool planStep(const Step &s, double ocp, const Calibration &c, const PlanOptions
         const int n = int(std::lround(std::fabs(std::log10(s.fStart / s.fEnd)) * s.perDecade)) + 1;
         const double dir = s.fEnd < s.fStart ? -1.0 : 1.0;
         for (int k = 0; k < n; ++k) plan.frequencies << std::pow(10.0, std::log10(s.fStart) + k * dir / s.perDecade);
+        for (double fk : plan.frequencies)
+            if (fk > kEisMaxFrequency * 1.000001) {   // a point past the end of the range (rounded point count)
+                if (error) *error = QStringLiteral("The highest frequency on this instrument is 100 kHz.");
+                return false;
+            }
         plan.frequencies.prepend(plan.frequencies.first());
         EisPhases ph;
         if (!eisOpenCircuitPhase(c, plan.signalTag, plan.preTag, 10.0f, 1e-4f, o.lineHz, &ph, error)) return false;

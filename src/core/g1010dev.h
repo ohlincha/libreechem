@@ -54,6 +54,7 @@ public:
     bool poll(int timeoutMs, QString *error);
     // messages that came without being asked for (points, status), oldest first
     QVector<g1010::Message> takeUnsolicited();
+    void setDiscardUnsolicited(bool on) { discard_ = on; }
 
 private:
     bool exchange(const QByteArray &frame, uint8_t tag, uint16_t code, uint32_t id, bool wait, g1010::Message *answer,
@@ -66,6 +67,7 @@ private:
     QHash<uint8_t, uint32_t> nextId_;
     int step_ = 0;   // messages of connectSequence() sent
     QVector<g1010::Message> unsolicited_;
+    bool discard_ = false;
 };
 
 class G1010Instrument : public Instrument {
@@ -115,6 +117,8 @@ private:
     g1010::Calibration cal_;
     g1010::AcCalibration ac_;
     void loadIeTable();
+    QString cellStateKey() const;
+    void rememberCellState(bool unknown);   // kept in the settings: survives a reconnect or a restart
     int32_t calibratingRange_ = -1;
     int pauseMs_ = 1000;
     g1010::IeTable ie_;   // the current ranges as calibrated on this instrument (Calibrate current ranges)

@@ -221,9 +221,15 @@ void CalibrationDialog::start() {
         QString error;
         QVector<int> done;
         auto *d = device(inst);
-        const bool ok = d && d->calibrateCurrentRanges(ohms, farads, [this](int r, double f) {
-            QMetaObject::invokeMethod(this, [this, r, f] { progress(r, f); }, Qt::QueuedConnection);
-        }, stopFlag_, &done, &error);
+        bool ok = false;
+        try {   // nothing may escape the thread (that would end the program); the run itself switched the cell off
+            ok = d && d->calibrateCurrentRanges(ohms, farads, [this](int r, double f) {
+                QMetaObject::invokeMethod(this, [this, r, f] { progress(r, f); }, Qt::QueuedConnection);
+            }, stopFlag_, &done, &error);
+        } catch (...) {
+            ok = false;
+            error = QStringLiteral("The calibration failed.");
+        }
         QMetaObject::invokeMethod(this, [this, ok, error, done] { finished(ok, error, done); }, Qt::QueuedConnection);
     });
 }

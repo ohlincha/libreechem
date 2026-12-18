@@ -277,7 +277,7 @@ int main(int argc, char **argv) {
         for (uint16_t c : echem::g1010::planCodes()) std::printf("%04x\n", c);
         return 0;
     }
-    if (a.contains(QStringLiteral("--connect"))) {   // the connect frames with their ids as the link numbers them
+    if (a.contains(QStringLiteral("--connect-frames"))) {   // the connect frames with their ids as the link numbers them
         QMap<int, uint32_t> next;
         for (QByteArray f : g1010::connectFrames()) {
             if (g1010::isRequest(f)) g1010::setRequestId(f, next[uint8_t(f[2])]++);

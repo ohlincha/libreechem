@@ -238,6 +238,7 @@ bool G1010Link::exchange(const QByteArray &frame, uint8_t tag, uint16_t code, ui
                 if (answer) *answer = m;
                 return true;
             }
+            if (discard_) continue;   // switching the cell off: the data still streaming in is not wanted
             if (unsolicited_.size() >= 8192) {
                 *error = QStringLiteral("Too many pending instrument messages.");
                 return true;
@@ -302,12 +303,26 @@ bool G1010Instrument::connectOver(std::unique_ptr<G1010Link::Transport> t, QStri
     id_ = {};
     if (!handshake(error)) return false;
     loadIeTable();
-    // after a run whose cell-off was not confirmed: switch it off again; runs stay blocked until that is confirmed
+    // after a run whose cell-off was not confirmed (also in an earlier session, or before the program was closed):
+    // switch it off again; runs stay blocked until that is confirmed
+    cellOffUnconfirmed_ |= QSettings().value(cellStateKey(), false).toBool();
     if (cellOffUnconfirmed_ && experimentsEnabled()) {
         QString why;
         cellOffUnconfirmed_ = !switchCellOff(&why);
+        rememberCellState(cellOffUnconfirmed_);
     }
     return true;
+}
+
+QString G1010Instrument::cellStateKey() const {
+    return QStringLiteral("g1010/%1/cellOffUnconfirmed").arg(id_.serial.isEmpty() ? QStringLiteral("unknown") : id_.serial);
+}
+
+void G1010Instrument::rememberCellState(bool unknown) {
+    QSettings st;
+    if (unknown) st.setValue(cellStateKey(), true);
+    else st.remove(cellStateKey());
+    st.sync();
 }
 
 // the connect sequence, message for message as Framework sends it on finding the instrument (12-18 recording)
@@ -416,12 +431,15 @@ bool G1010Instrument::run(const Step &s, double ocp, const std::function<void(co
         *error = QStringLiteral("This technique is not yet available on the Interface 1010E.");
         return false;
     }
-    bool ok = true;
-    for (const QByteArray &f : p.setup)
-        if (!(ok = link_->send(f, nullptr, 5000, error))) break;
-    bool done = false;
+    if (stop) return false;
+    // from here on every path ends with the cell off: the setup (which may switch the cell on) is inside the guard
+    cellOffUnconfirmed_ = true;
+    rememberCellState(true);
+    bool ok = true, done = false;
     try {
-        if (ok) ok = p.eis ? runEis(&p, s, onPoint, stop, error) : runDtaq(p, s, onPoint, stop, &done, error);
+        for (const QByteArray &f : p.setup)
+            if (stop || !(ok = link_->send(f, nullptr, 5000, error))) break;
+        if (ok && !stop) ok = p.eis ? runEis(&p, s, onPoint, stop, error) : runDtaq(p, s, onPoint, stop, &done, error);
     } catch (...) {   // whatever happened while measuring, the cell is switched off below
         ok = false;
         *error = QStringLiteral("The run failed.");
@@ -429,8 +447,14 @@ bool G1010Instrument::run(const Step &s, double ocp, const std::function<void(co
     // the cell off first, on every path (also after a fault or a lost USB link), and confirmed; then the vendor's stop
     // and teardown without their own cell-off. An unconfirmed cell-off blocks every further run until reconnected
     QString offError;
-    const bool off = switchCellOff(&offError);
+    bool off = false;
+    try {
+        off = switchCellOff(&offError);
+    } catch (...) {
+        offError = QStringLiteral("no answer");
+    }
     cellOffUnconfirmed_ = !off;
+    rememberCellState(!off);
     QString e2;
     for (const QByteArray &f : done ? p.stopDone : p.stop)
         if (getShort(f, 4) != Cell && !link_->send(f, nullptr, 1000, &e2)) break;
@@ -456,7 +480,13 @@ bool G1010Instrument::switchCellOff(QString *why) {
         return false;
     }
     Message a;
-    return link_->send(pstatInt(Cell, CellOff), nullptr, 1000, why) && link_->request(TagPstat, 0x049c, {}, &a, 2000, why);
+    // data still streaming in (a fast acquisition not yet stopped) is dropped while waiting, so it cannot fill the
+    // queue and make a confirmed cell-off look unconfirmed
+    link_->takeUnsolicited();
+    link_->setDiscardUnsolicited(true);
+    const bool ok = link_->send(pstatInt(Cell, CellOff), nullptr, 1000, why) && link_->request(TagPstat, 0x049c, {}, &a, 2000, why);
+    link_->setDiscardUnsolicited(false);
+    return ok;
 }
 
 bool G1010Instrument::runDtaq(const Plan &p, const Step &s, const std::function<void(const Point &)> &onPoint,
@@ -573,7 +603,7 @@ bool G1010Instrument::eisAcquisition(const QVector<QByteArray> &frames, uint8_t 
     int filled = 0, cycle = 0, counted = 0;
     uint16_t status = 0;
     bool stopping = false, ended = false;
-    QElapsedTimer clock, quiet;
+    QElapsedTimer clock, quiet, sinceStop;
     clock.start();
     quiet.start();
     const double cycleS = 1.0 / e.frequency;
@@ -587,6 +617,10 @@ bool G1010Instrument::eisAcquisition(const QVector<QByteArray> &frames, uint8_t 
             }
             EisSample x;
             if (stopping || !parseEisSample(m.bytes, &x) || x.index >= n || x.index != filled) continue;
+            if (!std::isfinite(x.v) || !std::isfinite(x.i)) {   // a damaged sample: this frequency is not trusted
+                *error = QStringLiteral("The instrument sent an invalid sample at %1 Hz.").arg(f, 0, 'g', 4);
+                return false;
+            }
             quiet.restart();
             status |= getShort(m.bytes, 10);
             vc[x.index] = x.v;
@@ -606,12 +640,24 @@ bool G1010Instrument::eisAcquisition(const QVector<QByteArray> &frames, uint8_t 
             }
             if (done && !stopping) {
                 stopping = true;
+                sinceStop.start();
                 if (!link_->send(dtaqStop(tag), nullptr, 1000, error)) return false;
             }
         }
         if (stop && !stopping) {
             stopping = true;
+            sinceStop.start();
             if (!link_->send(dtaqStop(tag), nullptr, 1000, error)) return false;
+        }
+        // after the stop the instrument ends the acquisition at once; a user's stop never waits long for that (the
+        // cell is switched off next), and a missing end is an error, not minutes of waiting at a low frequency
+        if (!ended && stopping && sinceStop.elapsed() > 3000) {
+            if (stop) {
+                r->valid = false;
+                return true;
+            }
+            *error = QStringLiteral("The instrument did not end the acquisition at %1 Hz.").arg(f, 0, 'g', 4);
+            return false;
         }
         if (!ended && (quiet.elapsed() / 1e3 > 5 + 3 * cycleS || clock.elapsed() / 1e3 > 30 + (maxC + 3) * rep * cycleS)) {
             *error = QStringLiteral("The instrument stopped sending at %1 Hz.").arg(f, 0, 'g', 4);
@@ -638,6 +684,9 @@ bool G1010Instrument::eisAcquisition(const QVector<QByteArray> &frames, uint8_t 
     r->overVac = (status & 0xc) == 0xc;
     r->overrun = status & 0x20;
     r->frequency = e.frequency;
+    // no current through the cell (an open lead) or a broken result: not a point, and nothing to choose ranges from
+    if (!std::isfinite(std::abs(r->z)) || !(std::abs(r->z) > 0) || !std::isfinite(r->vmod) || !std::isfinite(r->idc))
+        r->valid = false;
     return true;
 }
 
@@ -739,9 +788,9 @@ bool G1010Instrument::runEis(Plan *pp, const Step &s, const std::function<void(c
                     ++gainIncreases;
                     continue;
                 }
+                // Framework would step the amplifier speed next, which was never recorded: stop trying here
                 st.gain = originalGain;
-                gainIncreases = 0;
-                continue;
+                break;
             }
             if (r.overVac) {
                 st.gain = st.gain <= 0.75 ? std::sqrt(st.gain) : st.gain * 1.5;
@@ -797,12 +846,21 @@ namespace echem {
 
 void G1010Instrument::loadIeTable() {
     ie_ = g1010::IeTable();
+    if (id_.serial.isEmpty()) return;   // a calibration belongs to one instrument
     QSettings st;
     st.beginGroup(QStringLiteral("g1010/%1/currentRanges").arg(id_.serial));
     for (int r = 4; r <= 12; ++r) {
         const QStringList v = st.value(QString::number(r)).toStringList();
         if (v.size() != 4) continue;
-        ie_.c1[r] = v[0].toDouble(), ie_.c2[r] = v[1].toDouble(), ie_.d1[r] = v[2].toDouble(), ie_.d2[r] = v[3].toDouble();
+        double x[4];
+        bool good = true;
+        for (int j = 0; j < 4; ++j) {
+            bool okj = false;
+            x[j] = v[j].toDouble(&okj);
+            good &= okj && std::isfinite(x[j]);
+        }
+        if (!good) continue;   // a damaged entry: the range stays uncalibrated
+        ie_.c1[r] = x[0], ie_.c2[r] = x[1], ie_.d1[r] = x[2], ie_.d2[r] = x[3];
         ie_.measured[r] = true;
     }
 }
@@ -819,6 +877,10 @@ bool G1010Instrument::calibrateCurrentRanges(double ohms, double farads, const s
     QString local;
     if (!error) error = &local;
     if (done) done->clear();
+    if (id_.serial.isEmpty()) {
+        *error = QStringLiteral("The instrument's serial number is not known: a calibration could not be kept for it.");
+        return false;
+    }
     const g1010::EisRangeLimits lim = g1010::defaultEisRangeLimits();
     bool any = false;
     for (int r = 4; r <= 12 && !stop; ++r) {
@@ -833,17 +895,19 @@ bool G1010Instrument::calibrateCurrentRanges(double ohms, double farads, const s
         s.vacMv = a * 1000;
         s.vdc = 0;
         s.vsOcp = false;
+        s.zGuess = ohms;   // the known load, as an estimate entered in Framework would be
         std::vector<double> fs;
         std::vector<std::complex<double>> zs;
         calibratingRange_ = r;
+        struct Reset { int &x; ~Reset() { x = -1; } } reset{calibratingRange_};   // also when an exception passes
         const bool ok = run(s, 0, [&](const Point &p) {
             fs.push_back(p.f);
             zs.push_back(p.z);
             if (progress) progress(r, p.f);
         }, stop, error);
         calibratingRange_ = -1;
+        if (stop) break;   // the ranges finished before the stop are kept
         if (!ok) return false;
-        if (stop) break;
         if (!g1010::fitIeRange(fs, zs, ohms, &ie_, r, farads)) {
             *error = QStringLiteral("Current range %1 could not be calibrated: check the resistor and its value.").arg(r);
             return false;

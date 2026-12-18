@@ -49,6 +49,7 @@ public:
         int recentHours = 6;   // at the first look, files changed this recently; older ones later, a few per look,
                                // while a test heard still lacks its start (a long step leaves its file untouched)
         int oldPerPoll = 4;
+        qint64 oldBytesPerPoll = 64LL << 20;
         int retrySeconds = 120;   // a file not matched yet is read again after this long if new records were heard
     };
     explicit BtsFileHistory(const QString &root) : BtsFileHistory(root, Options()) {}
