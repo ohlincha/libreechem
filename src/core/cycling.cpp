@@ -197,9 +197,25 @@ Result cycling(const CyclingInput &in, CyclingDetail *detail) {
     }
 
     // the capacity that counts: what comes back out (the second half of each cycle)
-    auto cap = [&](const CycleRow &row) { return row.chargeFirst ? row.qDischarge : row.qCharge; };
-    auto firstHalfI = [&](const CycleRow &row) { return row.chargeFirst ? row.iDischarge : row.iCharge; };
+    // one quantity for the whole test, in the test's direction (a cycle that runs the other way, after a pause or a
+    // changed schedule, still reports the same half: retention and fade never mix charge with discharge)
+    auto cap = [&](const CycleRow &row) { return det.chargeFirst ? row.qDischarge : row.qCharge; };
+    auto firstHalfI = [&](const CycleRow &row) { return det.chargeFirst ? row.iDischarge : row.iCharge; };
     const QString outName = det.chargeFirst ? QStringLiteral("discharge") : QStringLiteral("charge");
+    {
+        QStringList other;
+        for (const CycleRow &row : det.rows)
+            if (row.complete && row.chargeFirst != det.chargeFirst) other << QString::number(row.cycle);
+        if (!other.isEmpty())
+            r.findings << make(Finding::Note,
+                               QStringLiteral("%1 %2 the other way round (%3 first); capacities are the %4 capacity "
+                                              "throughout, the coulombic efficiency follows each cycle's own order.")
+                                   .arg(other.size() == 1 ? QStringLiteral("Cycle") : QStringLiteral("Cycles"),
+                                        (other.size() > 8 ? other.mid(0, 8).join(QStringLiteral(", ")) + QStringLiteral(", …")
+                                                          : other.join(QStringLiteral(", "))) +
+                                            (other.size() == 1 ? QStringLiteral(" runs") : QStringLiteral(" run")),
+                                        det.chargeFirst ? QStringLiteral("discharge") : QStringLiteral("charge"), outName));
+    }
 
     // ---- rate steps: the current changes by more than 15 % from one complete cycle to the next
     for (int j = 1; j < complete.size(); ++j) {
