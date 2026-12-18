@@ -56,7 +56,7 @@ struct IeTable {
     double c1[16] = {}, c2[16] = {}, d1[16] = {}, d2[16] = {};
     bool measured[16] = {};
 };
-// fits one range's response from Z measured on a resistor of r ohm (the true value) at frequencies f; false if the data
+// fits one range's response from Z measured on a resistor of r ohm (the true value, with parallelF across it) at frequencies f; false if the data
 // cannot hold it (fewer than three frequencies, or a fit that does not reproduce them within 0.1 %)
 // the largest EIS amplitude (V rms): the vendor software's DDS range 0, the only one it was seen to use
 constexpr float kEisMaxAmplitude = 0.1266f;
@@ -67,7 +67,7 @@ constexpr double kEisMaxFrequency = 1e5;
 // largest amplitude): suitable from 0.01414/FS to 3.58/FS ohm, e.g. the 2 kOhm cell for ranges 7 to 9
 double ieCalibrationAmplitude(double ohms, int32_t range);
 bool fitIeRange(const std::vector<double> &f, const std::vector<std::complex<double>> &z, double r, IeTable *t,
-                int range);
+                int range, double parallelF = 0);   // parallelF: capacitance across the resistor (F)
 // the connect sequence on the real instrument (12-18 recording), message for message; ids are filled in when sent
 QVector<QByteArray> connectFrames();
 // a 0x0485 key read: name, index
