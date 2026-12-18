@@ -235,6 +235,12 @@ private:
         QStringList files;
         QString metadataSource;
         quint32 firstHeard = 0;   // the first sequence number heard on the network
+        // once BTS's own file is merged: cycles counted as in the file (a new cycle at a charge after a discharge),
+        // not the unit's loop counter, for every row; the counting state at the last row for records heard after it
+        bool fileCycles = false;
+        int chgCycle = 1;
+        bool chgFlag = false, chgPrevInc = false;
+        quint32 chgLast = 0;
         quint64 heard = 0;            // records heard on the network (not from a file)
         bool finished = false, windowed = false;
         double last = 0;
@@ -245,6 +251,8 @@ private:
         QDateTime fileStarted;
         StepVoltageLimits voltageLimits;
     };
+    static void renumberCycles(Test &t);
+    static void chgNext(Test &t, quint32 seq, Row &row);
     struct Conn {
         TcpStream tcp;
         BtsFramer framer;

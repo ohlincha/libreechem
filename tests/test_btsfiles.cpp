@@ -5,8 +5,10 @@
 #include "core/btslive.h"
 #include "core/inflate.h"
 #include "core/neware.h"
+#include "core/pcapfile.h"
 
 #include <QDir>
+#include <QDirIterator>
 #include <QFile>
 #include <QTemporaryDir>
 #include <QtEndian>
@@ -14,6 +16,7 @@
 #include <atomic>
 #include <cstring>
 #include <thread>
+#include <mutex>
 
 using namespace echem;
 
@@ -351,6 +354,109 @@ private slots:
         QCOMPARE(l.data(k).size(), 19);
         QVERIFY(!l.historyMissing());
         QCOMPARE(h.notes(k), QStringList{QStringLiteral("History from BTS's file a.ndc: records 1–19.")});
+    }
+
+    // the unit counts its schedule's loops, BTS's file counts a cycle from each charge after a discharge (12-18, test
+    // 255: the file's cycle went 206 -> 207 at a charge while the unit stayed at 200): the file still merges, and the
+    // whole test, records heard after it included, is counted the file's way
+    void cycleCountsDiffer() {
+        auto at = [](quint32 seq, int code, int cycle) {
+            BtsRecord r = rec(2, 101, seq);
+            r.stepCode = code;   // 2 CC discharge, 4 rest, 1 CC charge
+            r.step = code;
+            r.cycle = cycle;
+            r.i = code == 2 ? -0.0013 : code == 4 ? 0 : 0.0013;
+            return r;
+        };
+        // the file's view: discharge 1-6, rest 7, charge 8-10 (cycle 2 from 8)
+        QVector<BtsRecord> file;
+        for (quint32 q = 1; q <= 10; ++q) file << at(q, q <= 6 ? 2 : q == 7 ? 4 : 1, q <= 7 ? 1 : 2);
+        // the unit's view of the same records 5-10: its loop counter 7 throughout
+        QVector<BtsRecord> heard;
+        for (quint32 q = 5; q <= 10; ++q) heard << at(q, q <= 6 ? 2 : q == 7 ? 4 : 1, 7);
+        BtsListener l;
+        hear(l, heard);
+        const BtsTestKey k{{0xC0A80125, 1, 2}, 101};
+        CyclerData d = btsRecordsToData(file);
+        d.path = QStringLiteral("a.ndc");
+        QVERIFY(l.mergeInto(k, d));
+        // heard after the file: discharge 11-12, charge 13 (a new cycle, 3)
+        hear(l, {at(11, 2, 7), at(12, 2, 7), at(13, 1, 8)});
+        const CyclerData m = l.data(k);
+        QCOMPARE(m.size(), 13);
+        QCOMPARE(m.cycle[0], 1);
+        QCOMPARE(m.cycle[7], 2);    // record 8: the charge after the first discharge
+        QCOMPARE(m.cycle[11], 2);   // record 12: a discharge heard, still cycle 2
+        QCOMPARE(m.cycle[12], 3);   // record 13: the next charge
+    }
+
+    // BTS_DIR=BTSServer80 folder + BTS_CAPTURE=a.pcapng (private): the capture heard, then BTS's own files read as
+    // LibreCycler does on the BTS PC; prints what each test got
+    void realFolder() {
+        const QString dir = qEnvironmentVariable("BTS_DIR"), cap = qEnvironmentVariable("BTS_CAPTURE");
+        if (dir.isEmpty() || cap.isEmpty()) QSKIP("BTS_DIR and BTS_CAPTURE not set");
+        BtsListener l;
+        std::mutex mx;
+        for (const QString &path : cap.split(QLatin1Char(','))) {
+            PcapReader r;
+            QString err;
+            QVERIFY2(r.open(path, &err), qPrintable(err));
+            CapturedPacket p;
+            while (r.next(&p)) l.add(p);
+        }
+        // each data file on its own: what it holds, and how it compares with the records heard
+        QDirIterator di(dir, {QStringLiteral("*.ndc")}, QDir::Files, QDirIterator::Subdirectories);
+        while (di.hasNext()) {
+            const QString f = di.next();
+            QByteArray b, run, step;
+            QString err;
+            int type = 0, version = 0;
+            QVERIFY(readFileShared(f, &b, &err));
+            if (!ndcFileInfo(b, &type, &version) || type != 1) continue;
+            const QString stem = f.left(f.size() - 4);
+            readFileShared(stem + QStringLiteral("_runInfo.ndc"), &run, &err);
+            readFileShared(stem + QStringLiteral("_step.ndc"), &step, &err);
+            CyclerData d;
+            NdcIdentity id;
+            const bool ok = readNdcData(b, run.isEmpty() ? nullptr : &run, step.isEmpty() ? nullptr : &step, &d, &err, &id);
+            qInfo().noquote() << QFileInfo(f).fileName() << "version" << version << "read" << ok << err << "records" << d.size()
+                              << (d.isEmpty() ? QString() : QStringLiteral("seq %1-%2 last %3 V %4 mA t %5").arg(d.seq.first()).arg(d.seq.last())
+                                                                    .arg(d.v.last()).arg(d.i.last() * 1e3).arg(d.t.last()));
+            if (!d.isEmpty()) {
+                const auto byId = id.testId ? l.matchById(id.unit, id.channel, id.testId) : std::optional<BtsTestKey>();
+                const auto byContent = l.matchByContent(d);
+                qInfo().noquote() << "  identity" << id.unit << id.channel << id.testId << "by id" << bool(byId) << "by content"
+                                  << (byContent ? btsChannelName(byContent->ch) : QStringLiteral("none"));
+                if (byContent && qEnvironmentVariableIsSet("BTS_TRYMERGE")) {
+                    CyclerData copy = d;
+                    copy.path = f;
+                    qInfo() << "  mergeInto" << l.mergeInto(*byContent, copy);
+                }
+            }
+            for (const BtsChannelInfo &c : l.channels()) {
+                const CyclerData h = l.data(BtsTestKey{c.key, c.testId});
+                if (h.isEmpty() || d.isEmpty() || c.testId != 255) continue;
+                for (int j = 0; j < d.size(); ++j)
+                    if (d.seq[j] == h.seq.first()) {
+                        qInfo().noquote() << "  heard" << btsChannelName(c.key) << "seq" << h.seq.first() << "V" << h.v.first()
+                                          << "I" << h.i.first() << "t" << h.t.first() << "| file V" << d.v[j] << "I" << d.i[j] << "t" << d.t[j];
+                        break;
+                    }
+            }
+        }
+        BtsFileHistory::Options o;
+        o.recentHours = 0;
+        BtsFileHistory h(dir, o);
+        const qint64 now = QDateTime::currentMSecsSinceEpoch() + 3600000;
+        for (int k = 0; k < 3; ++k) h.poll(l, mx, now + k * 200000);
+        for (const QString &pr : h.problems()) qInfo().noquote() << "problem:" << pr;
+        for (const BtsChannelInfo &c : l.channels()) {
+            const BtsTestKey key{c.key, c.testId};
+            const CyclerData d = l.data(key);
+            qInfo().noquote() << btsChannelName(c.key) << "test" << c.testId << "records" << d.size()
+                              << (d.isEmpty() ? QString() : QStringLiteral("seq %1-%2").arg(d.seq.first()).arg(d.seq.last()))
+                              << "missing from" << l.historyMissingFrom() << h.notes(key).join(QStringLiteral("; "));
+        }
     }
 
     // BTS_NDAX=a.ndax,b.ndax (private, beryllium (private)): each .ndax's parts laid out as BTSServer keeps
