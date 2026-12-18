@@ -814,7 +814,7 @@ QVector<int> G1010Instrument::calibratedRanges() const {
     return v;
 }
 
-bool G1010Instrument::calibrateCurrentRanges(double ohms, const std::function<void(int range, double f)> &progress,
+bool G1010Instrument::calibrateCurrentRanges(double ohms, double farads, const std::function<void(int range, double f)> &progress,
                                              const std::atomic_bool &stop, QVector<int> *done, QString *error) {
     QString local;
     if (!error) error = &local;
@@ -844,7 +844,7 @@ bool G1010Instrument::calibrateCurrentRanges(double ohms, const std::function<vo
         calibratingRange_ = -1;
         if (!ok) return false;
         if (stop) break;
-        if (!g1010::fitIeRange(fs, zs, ohms, &ie_, r)) {
+        if (!g1010::fitIeRange(fs, zs, ohms, &ie_, r, farads)) {
             *error = QStringLiteral("Current range %1 could not be calibrated: check the resistor and its value.").arg(r);
             return false;
         }

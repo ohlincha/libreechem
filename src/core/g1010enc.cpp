@@ -209,7 +209,11 @@ void keepCalibKey(const QByteArray &q, const QByteArray &a, AcCalibration *ac) {
 }
 
 bool fitIeRange(const std::vector<double> &f, const std::vector<std::complex<double>> &z, double r, IeTable *t,
-                int range) {
+                int range, double parallelF) {
+    // the cell's true impedance: r with parallelF across it
+    auto truth = [&](double fr) {
+        return r / std::complex<double>(1, 2 * 3.14159265358979323846 * fr * r * parallelF);
+    };
     // the measured response H = Z/R must be undone: 1/H = (1 - d2 w^2 + j d1 w)/(1 - c2 w^2 + j c1 w); with only the
     // first and second order terms that matter, write the correction K = R/Z ≈ (1 - c2 w^2 + j c1 w)/(1 - d2 w^2 + j d1 w)
     // and fit K's real and imaginary parts linearly: K (1 - d2 w^2 + j d1 w) = 1 - c2 w^2 + j c1 w
@@ -222,7 +226,7 @@ bool fitIeRange(const std::vector<double> &f, const std::vector<std::complex<dou
     for (size_t i = 0; i < f.size(); ++i) {
         if (!(f[i] > 0) || !(std::abs(z[i]) > 0)) return false;
         const double w = 2 * 3.14159265358979323846 * f[i];
-        const std::complex<double> K = r / z[i];
+        const std::complex<double> K = truth(f[i]) / z[i];
         const double rows[2][5] = {{0, w * w, -w * K.imag(), -w * w * K.real(), 1 - K.real()},
                                    {-w, 0, w * K.real(), -w * w * K.imag(), -K.imag()}};
         // scale each equation so that all frequencies weigh alike
@@ -262,7 +266,7 @@ bool fitIeRange(const std::vector<double> &f, const std::vector<std::complex<dou
             const double w = 2 * 3.14159265358979323846 * f[i];
             const std::complex<double> k = std::complex<double>(1 - y[1] * w * w, y[0] * w) /
                                            std::complex<double>(1 - y[3] * w * w, y[2] * w);
-            if (!std::isfinite(std::abs(k)) || std::abs(z[i] * k / r - 1.0) > 1e-3) return false;
+            if (!std::isfinite(std::abs(k)) || std::abs(z[i] * k / truth(f[i]) - 1.0) > 1e-3) return false;
         }
         return true;
     };
@@ -272,7 +276,7 @@ bool fitIeRange(const std::vector<double> &f, const std::vector<std::complex<dou
         double sw2 = 0, sw4 = 0, s1 = 0, s2 = 0;
         for (size_t i = 0; i < f.size(); ++i) {
             const double w = 2 * 3.14159265358979323846 * f[i];
-            const std::complex<double> K = r / z[i];
+            const std::complex<double> K = truth(f[i]) / z[i];
             sw2 += w * w, sw4 += w * w * w * w, s1 += w * K.imag(), s2 += w * w * (1 - K.real());
         }
         x[0] = s1 / sw2, x[1] = s2 / sw4, x[2] = x[3] = 0;

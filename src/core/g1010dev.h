@@ -81,9 +81,10 @@ public:
 
     QString name() const override;
     bool simulated() const override { return false; }
-    // calibrates every current range the resistor (ohm, e.g. the 2 kOhm calibration cell) suits, by EIS with the range
-    // fixed, and keeps the result for this instrument; done: the ranges calibrated
-    bool calibrateCurrentRanges(double ohms, const std::function<void(int range, double f)> &progress,
+    // calibrates every current range the resistor (ohm, with farads across it; e.g. the 2 kOhm calibration cell, about
+    // 2.5 pF by the vendor software's own corrected EIS of it) suits, by EIS with the range fixed, and keeps the result
+    // for this instrument; done: the ranges calibrated
+    bool calibrateCurrentRanges(double ohms, double farads, const std::function<void(int range, double f)> &progress,
                                 const std::atomic_bool &stop, QVector<int> *done, QString *error);
     QVector<int> calibratedRanges() const;
     void setFrequencyPause(int ms) { pauseMs_ = ms; }   // Framework's 1 s between frequencies (tests: shorter)

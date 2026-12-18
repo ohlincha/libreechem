@@ -70,6 +70,12 @@ CalibrationDialog::CalibrationDialog(std::shared_ptr<echem::Instrument> inst, QW
     ohms_->setSuffix(QStringLiteral(" Ω"));
     ohms_->setValue(2000);
     form->addRow(QStringLiteral("Resistor"), ohms_);
+    farads_ = new QDoubleSpinBox(cell);
+    farads_->setRange(0, 1000);
+    farads_->setDecimals(1);
+    farads_->setSuffix(QStringLiteral(" pF"));
+    farads_->setValue(2.5);   // the 2 kOhm calibration cell's capacitor, from its EIS
+    form->addRow(QStringLiteral("In parallel"), farads_);
     form->addRow(QString(), new QLabel(QStringLiteral("Calibration cell in the shielded box, lid closed."), cell));
     cellL->addLayout(form, 1);
     root->addWidget(cell);
@@ -169,6 +175,7 @@ void CalibrationDialog::refresh() {
     else if (!any) why = QStringLiteral("This resistor suits no current range.");
     calibrate_->setEnabled(!running_ && why.isEmpty());
     ohms_->setEnabled(!running_);
+    farads_->setEnabled(!running_);
     close_->setEnabled(!running_);
     if (!running_) status_->setText(why);
 }
@@ -209,11 +216,12 @@ void CalibrationDialog::start() {
         return;
     }
     auto inst = inst_;
-    worker_ = std::thread([this, inst, ohms] {
+    const double farads = farads_->value() * 1e-12;
+    worker_ = std::thread([this, inst, ohms, farads] {
         QString error;
         QVector<int> done;
         auto *d = device(inst);
-        const bool ok = d && d->calibrateCurrentRanges(ohms, [this](int r, double f) {
+        const bool ok = d && d->calibrateCurrentRanges(ohms, farads, [this](int r, double f) {
             QMetaObject::invokeMethod(this, [this, r, f] { progress(r, f); }, Qt::QueuedConnection);
         }, stopFlag_, &done, &error);
         QMetaObject::invokeMethod(this, [this, ok, error, done] { finished(ok, error, done); }, Qt::QueuedConnection);

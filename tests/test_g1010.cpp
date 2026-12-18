@@ -216,6 +216,12 @@ private slots:
         echem::g1010::eisCorrection(ac, ie, st, 25195.312, &known);
         QVERIFY(!known);
         QVERIFY(!fitIeRange({1, 2}, {R, R}, R, &ie, 8));   // too few frequencies
+        // the calibration cell's own capacitor is the cell's, not the range's: an ideal range fits to no correction
+        std::vector<std::complex<double>> zc;
+        for (double f : fs) zc.push_back(R / std::complex<double>(1, 2 * M_PI * f * R * 2.5e-12));
+        IeTable ic;
+        QVERIFY(fitIeRange(fs, zc, R, &ic, 8, 2.5e-12));
+        QVERIFY(std::abs(ic.c1[8]) < 1e-12 && std::abs(ic.d1[8]) < 1e-12);
     }
 
     // while experiments are off, only the connect sequence goes out, message by message; anything else is refused
@@ -697,7 +703,7 @@ private slots:
         std::atomic_bool stop{false};
         QVector<int> done;
         int points = 0;
-        QVERIFY2(inst.calibrateCurrentRanges(2000, [&](int, double) { ++points; }, stop, &done, &e), qPrintable(e));
+        QVERIFY2(inst.calibrateCurrentRanges(2000, 0, [&](int, double) { ++points; }, stop, &done, &e), qPrintable(e));
         QCOMPARE(done, QVector<int>({7, 8, 9}));
         QVERIFY(points > 40);
         echem::Step s;

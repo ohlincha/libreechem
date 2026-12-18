@@ -35,7 +35,7 @@ private:
     int pointsFor(double ohms) const;
 
     std::shared_ptr<echem::Instrument> inst_;
-    QDoubleSpinBox *ohms_ = nullptr;
+    QDoubleSpinBox *ohms_ = nullptr, *farads_ = nullptr;
     QTableWidget *ranges_ = nullptr;
     QPushButton *calibrate_ = nullptr, *stop_ = nullptr, *close_ = nullptr;
     QProgressBar *bar_ = nullptr;
