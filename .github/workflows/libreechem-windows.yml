@@ -36,32 +36,37 @@ jobs:
       - run: ctest --test-dir build --output-on-failure
       - name: Deploy Qt and the VC++ runtime
         run: |
-          $d = "dist\LibreEchem"
-          New-Item -ItemType Directory -Force $d | Out-Null
-          Copy-Item build\LibreEchem.exe, build\echemcheck.exe, build\LibreCycler.exe $d
-          Copy-Item LICENSE "$d\LICENSE.txt"
-          foreach ($exe in "LibreEchem.exe", "echemcheck.exe", "LibreCycler.exe") {
-            windeployqt --release --no-compiler-runtime --no-translations --no-system-d3d-compiler --no-opengl-sw "$d\$exe"
-            if ($LASTEXITCODE -ne 0) { throw "windeployqt $exe failed" }
-          }
-          Copy-Item "$env:QT_ROOT_DIR\plugins\platforms\qoffscreen.dll" "$d\platforms\"
+          # two folders, two installers: dist\LibreEchem (LibreEchem, echemcheck) and dist\LibreCycler
           if ("${{ matrix.win7 }}" -eq "true") {
             Invoke-WebRequest $env:QT7_URL -OutFile qt7.7z
             $h = (Get-FileHash qt7.7z -Algorithm SHA256).Hash
             if ($h -ne $env:QT7_SHA256) { throw "qt6windows7 checksum mismatch: $h" }
             7z x -y -oqt7 qt7.7z | Out-Null
-            $q7 = (Resolve-Path qt7).Path
-            Get-ChildItem -Recurse -File "$d" -Filter *.dll | ForEach-Object {
-              $rel = $_.FullName.Substring((Resolve-Path $d).Path.Length + 1)
-              if (Test-Path "$q7\$rel") { Copy-Item "$q7\$rel" $_.FullName -Force; "patched  $rel" } else { "official $rel" }
-            }
           }
           $crt = Get-ChildItem "$env:VCToolsRedistDir\x64\Microsoft.VC14*.CRT" | Select-Object -First 1
           $v = (Get-Item "$($crt.FullName)\msvcp140.dll").VersionInfo.FileVersion
           "VC++ runtime $v from $($crt.FullName)"
           if ("${{ matrix.win7 }}" -eq "true" -and [version]$v -ge [version]"14.50") { throw "VC++ runtime $v no longer supports Windows 7" }
-          Copy-Item "$($crt.FullName)\msvcp140*.dll", "$($crt.FullName)\vcruntime140*.dll", "$($crt.FullName)\concrt140.dll" $d
-          Get-ChildItem -Recurse -File $d | ForEach-Object { $_.FullName.Substring((Resolve-Path $d).Path.Length + 1) }
+          foreach ($pair in @(@("LibreEchem", @("LibreEchem.exe", "echemcheck.exe")), @("LibreCycler", @("LibreCycler.exe")))) {
+            $d = "dist\$($pair[0])"
+            New-Item -ItemType Directory -Force $d | Out-Null
+            Copy-Item LICENSE "$d\LICENSE.txt"
+            foreach ($exe in $pair[1]) {
+              Copy-Item "build\$exe" $d
+              windeployqt --release --no-compiler-runtime --no-translations --no-system-d3d-compiler --no-opengl-sw "$d\$exe"
+              if ($LASTEXITCODE -ne 0) { throw "windeployqt $exe failed" }
+            }
+            Copy-Item "$env:QT_ROOT_DIR\plugins\platforms\qoffscreen.dll" "$d\platforms\"
+            if ("${{ matrix.win7 }}" -eq "true") {
+              $q7 = (Resolve-Path qt7).Path
+              Get-ChildItem -Recurse -File "$d" -Filter *.dll | ForEach-Object {
+                $rel = $_.FullName.Substring((Resolve-Path $d).Path.Length + 1)
+                if (Test-Path "$q7\$rel") { Copy-Item "$q7\$rel" $_.FullName -Force; "patched  $rel" } else { "official $rel" }
+              }
+            }
+            Copy-Item "$($crt.FullName)\msvcp140*.dll", "$($crt.FullName)\vcruntime140*.dll", "$($crt.FullName)\concrt140.dll" $d
+            Get-ChildItem -Recurse -File $d | ForEach-Object { "$($pair[0]): " + $_.FullName.Substring((Resolve-Path $d).Path.Length + 1) }
+          }
       - name: Test the deployed folder (clean PATH, no Qt environment)
         env: { QT_QPA_PLATFORM: offscreen }
         run: |
@@ -74,7 +79,7 @@ jobs:
           if (-not (Test-Path shot.png)) { throw "GUI did not run ($($p.ExitCode))" }
           Get-ChildItem -Recurse le-data -Filter *.DTA | ForEach-Object { $_.Name }
           $env:LIBRECYCLER_RUN = "1"; $env:LIBRECYCLER_SIM_SPEED = "200000"; $env:LIBRECYCLER_SHOT = "$PWD\shot3.png,8"
-          $p = Start-Process dist\LibreEchem\LibreCycler.exe -Wait -PassThru -NoNewWindow
+          $p = Start-Process dist\LibreCycler\LibreCycler.exe -Wait -PassThru -NoNewWindow
           if (-not (Test-Path shot3.png)) { throw "LibreCycler did not run ($($p.ExitCode))" }
       - name: Installer (Inno Setup)
         run: |
@@ -84,8 +89,10 @@ jobs:
             $env:PATH += ";${env:ProgramFiles(x86)}\Inno Setup 6"
           }
           $w7 = if ("${{ matrix.win7 }}" -eq "true") { "/DWin7" } else { "/DNotWin7" }
-          iscc /Qp "/DAppVersion=$env:LE_VERSION" $w7 packaging\windows\libreechem.iss
-          if ($LASTEXITCODE -ne 0) { throw "iscc failed" }
+          foreach ($iss in "libreechem.iss", "librecycler.iss") {
+            iscc /Qp "/DAppVersion=$env:LE_VERSION" $w7 "packaging\windows\$iss"
+            if ($LASTEXITCODE -ne 0) { throw "iscc $iss failed" }
+          }
       - name: Install silently and test the installed program
         env: { QT_QPA_PLATFORM: offscreen }
         run: |
@@ -109,6 +116,14 @@ jobs:
             else { throw "installed LibreEchem did not quit in 2 min" }
           }
           if (-not $w7 -and -not (Test-Path shot2.png)) { throw "installed GUI did not run ($($g.ExitCode))" }
+          if (Test-Path "$app\LibreCycler.exe") { throw "the LibreEchem installer still carries LibreCycler" }
+          $app = "C:\LibreCycler-test"
+          $p = Start-Process "dist\LibreCycler-$env:LE_VERSION-${{ matrix.suffix }}-x64-Setup.exe" -PassThru -ArgumentList `
+                 "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CURRENTUSER", "/DIR=$app", "/LOG=setup-lc.log"
+          if (-not $p.WaitForExit(300000)) { $p.Kill(); Get-Content setup-lc.log -ErrorAction SilentlyContinue; throw "LibreCycler setup did not finish in 5 min" }
+          if ($p.ExitCode -ne 0) { Get-Content setup-lc.log; throw "LibreCycler setup failed ($($p.ExitCode))" }
+          Get-ChildItem $app | ForEach-Object { $_.Name }
+          if (Test-Path "$app\LibreEchem.exe") { throw "the LibreCycler installer carries LibreEchem" }
           $env:LIBRECYCLER_SHOT = "$PWD\shot4.png,4"
           $c = Start-Process "$app\LibreCycler.exe" -PassThru -NoNewWindow
           if (-not $c.WaitForExit(120000)) {
@@ -117,7 +132,7 @@ jobs:
           }
           if (-not $w7 -and -not (Test-Path shot4.png)) { throw "installed LibreCycler did not run ($($c.ExitCode))" }
       - uses: actions/upload-artifact@v4
-        with: { name: "libreechem-${{ matrix.suffix }}", path: "dist/LibreEchem-*-Setup.exe", if-no-files-found: error }
+        with: { name: "libreechem-${{ matrix.suffix }}", path: "dist/Libre*-Setup.exe", if-no-files-found: error }
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: "shots-${{ matrix.suffix }}", path: "shot*.png", retention-days: 7 }

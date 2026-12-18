@@ -8,8 +8,8 @@ battery cycler possibly later). C++17/Qt6 (like LibreDrop); installers by GitHub
   model, SI units), `neware.*` (.nda v29/v130, .ndax ndc 2/5/11/14/16/17; own inflate+zip in `inflate.*`; checked
   against NewareNDA's reference outputs: `NEWARE_SAMPLES=... NEWARE_REFS=... build/test_neware`), `cycling.*`
   (analysis + findings), `cyclesim.*` (simulated cell), `cycfile.*` (our CSV record, xlsx export). Screenshots:
-  `LIBRECYCLER_SHOT=out.png,SECONDS[,VIEW]`, `LIBRECYCLER_RUN=1`, `LIBRECYCLER_SIM_SPEED`. Packaged as its own .deb and
-  .dmg; on Windows inside the LibreEchem installer. Live: "Listen" (passive capture, sends nothing; default) and "Drive" (control, later); every live session asks first which mode, so running jobs are never disturbed. Drive must resume interrupted runs.
+  `LIBRECYCLER_SHOT=out.png,SECONDS[,VIEW]`, `LIBRECYCLER_RUN=1`, `LIBRECYCLER_SIM_SPEED`. Packaged as its own .deb,
+  .dmg and Windows installer (`packaging/windows/librecycler.iss`; until 0.7.1 it was inside LibreEchem's). Live: "Listen" (passive capture, sends nothing; default) and "Drive" (control, later); every live session asks first which mode, so running jobs are never disturbed. Drive must resume interrupted runs.
   Listen: `core/btslive.*` (TCP reassembly, frames, records/status layouts A and B, per-test CyclerData, gaps, .ndax
   merge by record number; simulated unit), `core/pcapfile.*` (pcap/pcapng read+write by hand, recording ring),
   `core/pcaplive.*` (libpcap/Npcap dlopen'd at run time, receive only, no promiscuous mode), `cycler/livesession.*`,
