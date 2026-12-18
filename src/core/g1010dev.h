@@ -86,13 +86,21 @@ public:
 
 private:
     bool handshake(QString *error);
-    bool runEis(const g1010::Plan &p, const Step &s, const std::function<void(const Point &)> &onPoint,
+    struct EisResult {
+        bool valid = false, overIac = false, overIdc = false, overVac = false, overrun = false;
+        std::complex<double> z;
+        double vmod = 0, idc = 0, frequency = 0;
+    };
+    bool eisAcquisition(const QVector<QByteArray> &frames, uint8_t tag, double f, const g1010::EisChoice &ch,
+                        const std::atomic_bool &stop, EisResult *r, QString *error);
+    bool runEis(g1010::Plan *p, const Step &s, const std::function<void(const Point &)> &onPoint,
                 const std::atomic_bool &stop, QString *error);
     // *done: the instrument ended the acquisition itself (0x050a)
     bool runDtaq(const g1010::Plan &p, const Step &s, const std::function<void(const Point &)> &onPoint,
                  const std::atomic_bool &stop, bool *done, QString *error);
     g1010::Calibration cal_;
     g1010::AcCalibration ac_;
+    g1010::IeTable ie_;   // the current ranges as calibrated on this instrument (Calibrate current ranges)
     std::unique_ptr<G1010Link> link_;
     G1010Identity id_;
     bool switchCellOff(QString *why);

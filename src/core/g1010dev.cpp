@@ -379,7 +379,7 @@ bool G1010Instrument::run(const Step &s, double ocp, const std::function<void(co
         if (!(ok = link_->send(f, nullptr, 5000, error))) break;
     bool done = false;
     try {
-        if (ok) ok = p.eis ? runEis(p, s, onPoint, stop, error) : runDtaq(p, s, onPoint, stop, &done, error);
+        if (ok) ok = p.eis ? runEis(&p, s, onPoint, stop, error) : runDtaq(p, s, onPoint, stop, &done, error);
     } catch (...) {   // whatever happened while measuring, the cell is switched off below
         ok = false;
         *error = QStringLiteral("The run failed.");
@@ -511,71 +511,237 @@ bool G1010Instrument::runDtaq(const Plan &p, const Step &s, const std::function<
     return result;
 }
 
-bool G1010Instrument::runEis(const Plan &p, const Step &s, const std::function<void(const Point &)> &onPoint,
-                             const std::atomic_bool &stop, QString *error) {
-    (void)s;
-    const float amplitude = p.amplitude;
-    for (int fi = 0; fi < p.frequencies.size(); ++fi) {
-        const double f = p.frequencies[fi];
-        if (stop) return true;
-        const EisTiming e = eisTiming(f);
-        const int cycles = std::max(2, std::min(e.cycleMax, f > 1000 ? 12 : (f > 30 ? 8 : (f > 1 ? 6 : 3))));
-        if (fi > 0) {   // the previous frequency's acquisition released
-            for (const QByteArray &m : eisNext(p.dtaqTag))
-                if (!link_->send(m, nullptr, 1000, error)) return false;
+// one acquisition: send it, average the samples per index over the counted cycles (the first discarded), stop when
+// Framework would (precision met after the minimum, or the maximum, or an over-range), then wait for its end
+bool G1010Instrument::eisAcquisition(const QVector<QByteArray> &frames, uint8_t tag, double f, const EisChoice &ch,
+                                     const std::atomic_bool &stop, EisResult *r, QString *error) {
+    *r = EisResult();
+    link_->takeUnsolicited();
+    for (const QByteArray &m : frames)
+        if (!link_->send(m, nullptr, 5000, error)) return false;
+    const EisTiming e = eisTiming(f);
+    const int n = e.perCycle;
+    if (n <= 0) {
+        *error = QStringLiteral("Invalid frequency.");
+        return false;
+    }
+    const int rep = std::max(1, int(e.repeat));
+    const int minC = (ch.cycMin + rep - 1) / rep, maxC = (ch.cycMax + rep - 1) / rep;
+    std::vector<double> vs(n), is(n), vc(n), ic(n);
+    int filled = 0, cycle = 0, counted = 0;
+    uint16_t status = 0;
+    bool stopping = false, ended = false;
+    QElapsedTimer clock, quiet;
+    clock.start();
+    quiet.start();
+    const double cycleS = 1.0 / e.frequency;
+    while (!ended) {
+        if (!link_->poll(50, error)) return false;
+        for (const Message &m : link_->takeUnsolicited()) {
+            if (m.tag != tag) continue;
+            if (m.code == 0x050a) {
+                ended = true;
+                continue;
+            }
+            EisSample x;
+            if (stopping || !parseEisSample(m.bytes, &x) || x.index >= n || x.index != filled) continue;
+            quiet.restart();
+            status |= getShort(m.bytes, 10);
+            vc[x.index] = x.v;
+            ic[x.index] = x.i;
+            if (++filled < n) continue;
+            filled = 0;
+            if (cycle++ >= 1) {   // the first cycle settles
+                for (int j = 0; j < n; ++j) vs[j] += vc[j], is[j] += ic[j];
+                ++counted;
+            }
+            bool done = (status & 0x20) || (status & 0x0f);
+            if (!done && counted >= maxC) done = true;
+            if (!done && counted >= minC && counted > 0) {
+                std::vector<double> vm(n), im(n);
+                for (int j = 0; j < n; ++j) vm[j] = vs[j] / counted, im[j] = is[j] / counted;
+                done = eisPrecise(vm, im, e, 0.001);
+            }
+            if (done && !stopping) {
+                stopping = true;
+                if (!link_->send(dtaqStop(tag), nullptr, 1000, error)) return false;
+            }
         }
-        link_->takeUnsolicited();
-        bool ok = true;
-        for (const QByteArray &m : eisStart(p.dtaqTag, f, amplitude))
-            if (!(ok = link_->send(m, nullptr, 5000, error))) break;
-        // one-bin Fourier transform of current and potential over the whole cycles after the first (settling)
-        int done = 0;
-        const int n = e.perCycle;
-        QElapsedTimer clock, quiet;
-        clock.start();
-        quiet.start();
-        const double cycleS = 1.0 / e.frequency;
-        std::vector<double> iv(n), vv(n), vSum(n), iSum(n);
-        int filled = 0;
-        while (ok && !stop && done < cycles) {
-            if (!link_->poll(50, error)) {
-                ok = false;
-                break;
-            }
-            for (const Message &m : link_->takeUnsolicited()) {
-                EisSample x;
-                if (m.tag != p.dtaqTag || !parseEisSample(m.bytes, &x) || x.index >= n || x.index != filled ||
-                    !std::isfinite(x.i) || !std::isfinite(x.v)) continue;
-                quiet.restart();
-                iv[x.index] = x.i;
-                vv[x.index] = x.v;
-                ++filled;
-                if (x.index + 1 == n && filled == n) {
-                    if (done >= 1)   // the first cycle settles
-                        for (int j = 0; j < n; ++j) vSum[j] += vv[j], iSum[j] += iv[j];
-                    filled = 0;
-                    if (++done == cycles) break;
-                }
-            }
-            if (done < cycles && (quiet.elapsed() / 1e3 > 5 + 3 * cycleS ||
-                                  clock.elapsed() / 1e3 > 10 + (cycles + 3) * cycleS)) {
-                *error = QStringLiteral("The instrument stopped sending at %1 Hz.").arg(f, 0, 'g', 4);
-                ok = false;
-            }
+        if (stop && !stopping) {
+            stopping = true;
+            if (!link_->send(dtaqStop(tag), nullptr, 1000, error)) return false;
         }
-        if (!ok) return false;   // the plan's stop and teardown release the last one
-        if (stop) return true;
-        const std::complex<double> z = eisImpedance(vSum, iSum, e);
-        if (!(std::abs(z) > 0)) {
-            *error = QStringLiteral("No measurable AC current.");
+        if (!ended && (quiet.elapsed() / 1e3 > 5 + 3 * cycleS || clock.elapsed() / 1e3 > 30 + (maxC + 3) * rep * cycleS)) {
+            *error = QStringLiteral("The instrument stopped sending at %1 Hz.").arg(f, 0, 'g', 4);
             return false;
         }
-        {
-            Point pt;
-            pt.f = e.frequency;
-            pt.z = z;
-            pt.t = clock.elapsed() / 1e3;
-            onPoint(pt);
+    }
+    if (stop || counted == 0) {
+        r->valid = false;
+        return true;
+    }
+    std::vector<double> vm(n), im(n);
+    double idc = 0;
+    for (int j = 0; j < n; ++j) {
+        vm[j] = vs[j] / counted;
+        im[j] = is[j] / counted;
+        idc += im[j] / n;
+    }
+    r->valid = true;
+    r->z = eisImpedance(vm, im, e);
+    r->vmod = eisRms(vm, e);
+    r->idc = idc;
+    r->overIac = (status & 0x3) == 0x3;
+    r->overIdc = (status & 0x3) == 0x1 || (status & 0x3) == 0x2;
+    r->overVac = (status & 0xc) == 0xc;
+    r->overrun = status & 0x20;
+    r->frequency = e.frequency;
+    return true;
+}
+
+bool G1010Instrument::runEis(Plan *pp, const Step &s, const std::function<void(const Point &)> &onPoint,
+                             const std::atomic_bool &stop, QString *error) {
+    (void)s;
+    Plan &p = *pp;
+    // 1. open circuit: the range check run to its end, then the open-circuit acquisition run to its end
+    link_->takeUnsolicited();
+    for (const QByteArray &f : p.preStart)
+        if (!link_->send(f, nullptr, 2000, error)) return false;
+    auto waitEnd = [&](uint8_t tag, double seconds, const std::function<void(const Message &)> &each) {
+        QElapsedTimer t;
+        t.start();
+        while (!stop) {
+            if (!link_->poll(50, error)) return false;
+            bool ended = false;
+            for (const Message &m : link_->takeUnsolicited()) {
+                if (m.tag != tag) continue;
+                if (m.code == 0x050a) ended = true;
+                else if (each) each(m);
+            }
+            if (ended) return true;
+            if (t.elapsed() / 1e3 > seconds) {
+                *error = QStringLiteral("The instrument did not finish the open-circuit measurement.");
+                return false;
+            }
+        }
+        return true;
+    };
+    if (!waitEnd(p.preTag, 30, nullptr)) return false;
+    if (stop) return true;
+    for (const QByteArray &f : p.preAfter)
+        if (!link_->send(f, nullptr, 2000, error)) return false;
+    double eoc = qQNaN();
+    if (!waitEnd(p.preTag, 40, [&](const Message &m) {
+            DataPoint d;
+            if (parseDataPoint(m.bytes, &d) && std::isfinite(d.vf)) eoc = d.vf;
+        }))
+        return false;
+    if (stop) return true;
+    for (const QByteArray &f : p.eocEnd)
+        if (!link_->send(f, nullptr, 2000, error)) return false;
+    p.stop = p.stopDone = {};
+    p.teardown = p.teardownDone = eisEnd(0, p.preTag);
+    if (p.vsOcp && !std::isfinite(eoc)) {
+        *error = QStringLiteral("No open-circuit potential was measured.");
+        return false;
+    }
+    // 2. the potentiostat at the DC potential, MeasureI for the DC current
+    const float vdc = float(p.vdc + (p.vsOcp ? eoc : 0.0));
+    if (!potentialsWithin(cal_.model, float(vdc - 1.414 * p.vac), float(vdc + 1.414 * p.vac), error)) return false;
+    for (const QByteArray &f : eisMainBlock(vdc, p.zGuess))
+        if (!link_->send(f, nullptr, 5000, error)) return false;
+    const uint8_t mi = p.eisTags[0];
+    for (const QByteArray &f : eisMeasureI(mi, p.preTag))
+        if (!link_->send(f, nullptr, 5000, error)) return false;
+    double idc = qQNaN(), vdcMeasured = 0;
+    if (!waitEnd(mi, 30, [&](const Message &m) { parseReadzPoint(m.bytes, &idc, &vdcMeasured); })) return false;
+    for (const QByteArray &f : eisMeasureIDone(mi))
+        if (!link_->send(f, nullptr, 2000, error)) return false;
+    if (stop) return true;
+    if (!std::isfinite(idc)) {
+        *error = QStringLiteral("The instrument did not report the DC current.");
+        return false;
+    }
+    // 3. one acquisition per frequency, Framework's choices carried from point to point
+    EisState st;
+    st.zmod = p.zGuess;
+    st.idc = idc;
+    st.gain = 1;
+    st.vdc = vdc;
+    const EisRangeLimits lim = defaultEisRangeLimits();
+    uint8_t previous = 0;
+    int which = 0;
+    for (int k = 0; k < p.frequencies.size() && !stop; ++k) {
+        const double f = p.frequencies[k];
+        if (k > 0) QThread::msleep(1000);   // Framework's pause between frequencies (Normal speed)
+        bool good = false;
+        int gainIncreases = 0;
+        double originalGain = st.gain;
+        for (int tries = 0; tries < 10 && !good && !stop; ++tries) {
+            const EisChoice ch = eisChoose(st, f, p.vac, lim, ac_);
+            const uint8_t tag = p.eisTags[which];
+            which ^= 1;
+            EisResult r;
+            const QVector<QByteArray> frames = eisAcquire(ch, f, tag, previous);
+            previous = tag;
+            p.stop = p.stopDone = {dtaqStop(tag)};
+            p.teardown = p.teardownDone = eisEnd(tag, p.preTag);
+            if (!eisAcquisition(frames, tag, f, ch, stop, &r, error)) return false;
+            if (stop || !r.valid) break;
+            if (r.overrun) continue;
+            // Framework's retries (classReadZ): amplitude too small, too large, current over range
+            if (r.vmod < 0.5 * p.vac) {
+                if (gainIncreases < 3) {
+                    if (gainIncreases == 0) originalGain = st.gain;
+                    st.gain = r.vmod / std::max(double(ch.amplitude), 1e-12);
+                    ++gainIncreases;
+                    continue;
+                }
+                st.gain = originalGain;
+                gainIncreases = 0;
+                continue;
+            }
+            if (r.overVac) {
+                st.gain = st.gain <= 0.75 ? std::sqrt(st.gain) : st.gain * 1.5;
+                continue;
+            }
+            if (r.overIac) {
+                st.zmod /= 10;
+                continue;
+            }
+            if (r.overIdc) {
+                if (r.vmod > 1.1 * p.vac) {
+                    st.gain = r.vmod / std::max(double(ch.amplitude), 1e-12);
+                    continue;
+                }
+                st.idc = r.idc;
+                st.zmod /= 3;
+                continue;
+            }
+            good = true;
+            EisSettings es;
+            es.filter = ch.ichFilter, es.ieRange = ch.ieRange, es.ichRange = ch.ichRange, es.vchRange = ch.vchRange;
+            bool known = false;
+            const std::complex<double> z = r.z * eisCorrection(ac_, ie_, es, r.frequency, &known);
+            if (!known) {
+                *error = QStringLiteral("Current range %1 has not been calibrated on this instrument: run Calibrate "
+                                        "current ranges first.").arg(ch.ieRange);
+                return false;
+            }
+            st.zmod = std::abs(z);
+            st.idc = r.idc;
+            st.gain = r.vmod / std::max(double(ch.amplitude), 1e-12);
+            if (k > 0) {   // the first frequency is Framework's check, measured again
+                Point pt;
+                pt.f = r.frequency;
+                pt.z = z;
+                pt.t = 0;
+                onPoint(pt);
+            }
+        }
+        if (!good && !stop) {
+            *error = QStringLiteral("No stable measurement at %1 Hz.").arg(f, 0, 'g', 4);
+            return false;
         }
     }
     return true;

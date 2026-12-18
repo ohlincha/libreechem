@@ -451,6 +451,52 @@ private slots:
         QCOMPARE(getInt(m, 52), 1);
     }
 
+    // Framework's per-frequency choices (its ReadZ): ranges from the last |Z| and DC current, filters, cycle limits
+    void eisDecisions() {
+        QCOMPARE(ieRangeForCurrent(5e-5), 8);
+        QCOMPARE(ieRangeForCurrent(1e-9), 4);
+        QCOMPARE(ieRangeForCurrent(1.0), 12);
+        QVERIFY(std::fabs(ieNominalOhm(8) - 3e4) < 1e-9);
+        AcCalibration ac;
+        EisState st;
+        st.zmod = 2000;
+        st.vdc = 0.1;
+        const EisRangeLimits lim = defaultEisRangeLimits();
+        EisChoice c = eisChoose(st, 1e5, 0.01, lim, ac);
+        QCOMPARE(c.ieRange, 8);    // the lowest range fast enough for 100 kHz holds 7 uA
+        QCOMPARE(c.ichRange, 1);   // 1.414 * 5 uA * 30 kohm = 0.21 V
+        QCOMPARE(c.vchRange, 0);   // 1.414 * 10 mV
+        QCOMPARE(c.cycMin, 10);
+        QCOMPARE(c.cycMax, 50);
+        QCOMPARE(c.ichFilter, ichFilterIndex(1e5));
+        QCOMPARE(c.amplitude, 0.01f);
+        QCOMPARE(c.vchOffset, 0.1f);
+        st.idc = 1e-4;   // a DC current moves the range up and is offset
+        c = eisChoose(st, 1e5, 0.01, lim, ac);
+        QCOMPARE(c.ieRange, 9);
+        QVERIFY(std::fabs(c.ichOffset - 0.3f) < 1e-6f);
+        st.idc = 0;
+        st.zmod = 1e7;   // high impedance at low frequency: the most sensitive range
+        c = eisChoose(st, 1.0, 0.01, lim, ac);
+        QCOMPARE(c.ieRange, 4);
+        QCOMPARE(c.cycMax, 3);
+        st.gain = 0.5;   // the control amplifier delivers half: twice the amplitude asked
+        c = eisChoose(st, 1.0, 0.01, lim, ac);
+        QCOMPARE(c.amplitude, 0.02f);
+        // precision: a clean sine passes, a noisy one does not
+        const EisTiming t = eisTiming(1000.0);
+        std::vector<double> v(t.perCycle), i(t.perCycle), noisy(t.perCycle);
+        for (int j = 0; j < t.perCycle; ++j) {
+            const double ph = 2 * M_PI * double((int64_t(j) * t.stride) % t.perCycle) / t.perCycle;
+            v[j] = 0.01 * std::sin(ph);
+            i[j] = 1e-5 * std::sin(ph + 0.3);
+            noisy[j] = v[j] + ((j * 7919) % 13 - 6) * 0.002;
+        }
+        QVERIFY(eisPrecise(v, i, t, 0.001));
+        QVERIFY(!eisPrecise(noisy, i, t, 0.001));
+        QVERIFY(std::fabs(eisRms(v, t) - 0.01 / std::sqrt(2.0)) < 1e-9);
+    }
+
     void plans() {
         echem::Step s;
         s.kind = echem::Technique::Hold;
@@ -467,11 +513,24 @@ private slots:
         QCOMPARE(p.signalKind, MakeDstep);   // the vendor's chronoamperometry signal
         const QVector<uint16_t> codes = planCodes();
         for (const QByteArray &m : p.setup + p.start + p.stop + p.teardown) QVERIFY(codes.contains(getShort(m, 4)));
-        s.kind = echem::Technique::Eis;   // no signal: the potential set directly
+        s.kind = echem::Technique::Eis;   // Framework's: open circuit first, then one acquisition per frequency
+        s.fStart = 1e5;
+        s.fEnd = 0.1;
+        s.perDecade = 10;
         QVERIFY2(planStep(s, 0, cal(), PlanOptions(), &p, &e), qPrintable(e));
         QVERIFY(p.eis);
-        for (const QByteArray &m : p.setup + p.stop + p.teardown + eisStart(p.dtaqTag, 1000, 0.01f) + eisNext(p.dtaqTag))
-            QVERIFY(codes.contains(getShort(m, 4)));
+        QCOMPARE(p.frequencies.size(), 62);   // 61, the first twice
+        QCOMPARE(p.frequencies[0], p.frequencies[1]);
+        QVERIFY(std::fabs(p.frequencies.last() - 0.1) < 1e-9);
+        EisChoice ch;
+        ch.cycMax = 50;
+        ch.amplitude = 0.01f;
+        const QVector<QVector<QByteArray>> parts = {p.setup, p.preStart, p.preAfter, p.eocEnd, p.stop, p.teardown};
+        for (int k = 0; k < parts.size(); ++k)
+            for (const QByteArray &m : parts[k]) QVERIFY2(!m.isEmpty(), qPrintable(QString::number(k)));
+        for (const QByteArray &m : p.setup + p.preStart + p.preAfter + p.eocEnd + p.stop + p.teardown + eisMainBlock(0.1f, 2000) +
+                                       eisMeasureI(3, 4) + eisMeasureIDone(3) + eisAcquire(ch, 1e5, 5, 3) + eisEnd(5, 4))
+            QVERIFY2(codes.contains(getShort(m, 4)), qPrintable(QString::number(getShort(m, 4), 16)));
         s.kind = echem::Technique::Ocp;
         QVERIFY2(planStep(s, 0, cal(), PlanOptions(), &p, &e), qPrintable(e));
         QCOMPARE(p.dtaqKind, MakeOcv);

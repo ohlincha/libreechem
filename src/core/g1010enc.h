@@ -45,6 +45,8 @@ struct AcCalibration {
     float ichFilter[5][7] = {};  // the current channel's filters (in Hz)
     float ichRange[3][7] = {};   // the current channel's gain ranges (in Hz)
     float vchRange[4][7] = {};   // the voltage channel's gain ranges (in Hz)
+    float ieRes[16] = {};        // each current range's resistor against its nominal value (IERANGERES)
+    bool ieResRead = false;
     bool read[1 + 5 + 3 + 4] = {};
     bool valid() const { for (bool b : read) if (!b) return false; return true; }
 };
@@ -72,6 +74,53 @@ struct EisSettings {
 };
 std::complex<double> eisCorrection(const AcCalibration &ac, const IeTable &ie, const EisSettings &s, double f,
                                    bool *known = nullptr);
+
+struct EisTiming;
+// ---- EIS as Framework's Potentiostatic EIS runs it (per frequency: one acquisition, the first frequency twice) ----
+// the current ranges' nominal resistors (ohm) and full scale (A); ranges 4 (most sensitive) to 12
+double ieNominalOhm(int32_t range);
+float ieFullScale(int32_t range);
+// the lowest range from 4 whose full scale holds |amps| (12 if none)
+int32_t ieRangeForCurrent(double amps);
+// the highest frequency each current range is used for (Hz); ours, not the vendor's: 30 Hz × 10^(r-4) up to range 8
+struct EisRangeLimits {
+    double fmax[16] = {};
+};
+EisRangeLimits defaultEisRangeLimits();
+// what is carried from one frequency to the next: |Z| measured (the first estimate: zGuess), the DC current, the
+// control amplifier's gain (applied/measured amplitude), the DC potential (V vs reference)
+struct EisState {
+    double zmod = 100, idc = 0, gain = 1, vdc = 0;
+};
+struct EisChoice {
+    int32_t ieRange = 0, ichRange = 0, vchRange = 0, ichFilter = 0, vchFilter = 0;
+    float ichOffset = 0, vchOffset = 0, amplitude = 0;   // V, V, V rms
+    int32_t cycMin = 0, cycMax = 0;
+};
+// the settings for one acquisition at the requested frequency f with vacRms requested
+EisChoice eisChoose(const EisState &st, double f, double vacRms, const EisRangeLimits &lim, const AcCalibration &ac);
+// one acquisition: the settings, the acquisition (0x0335 on tag), the previous one released (previous: 0 = none),
+// its cycle limit, filters and start
+QVector<QByteArray> eisAcquire(const EisChoice &c, double f, uint8_t tag, uint8_t previous);
+// the open-circuit phase before an EIS (signal tag a, range check and open-circuit acquisition on tag b): setup to
+// the cell in monitor mode; the range check run to its end; then its release and the open-circuit acquisition
+// (seconds long at 0.25 s, ending at stability V/s if > 0); then the signal's end
+struct EisPhases {
+    QVector<QByteArray> setup, check, checkDone, eocEnd;
+};
+bool eisOpenCircuitPhase(const Calibration &c, uint8_t a, uint8_t b, float seconds, float stability, double lineHz,
+                         EisPhases *out, QString *error);
+// the potentiostat as Framework sets it for EIS at vdc (V vs reference), the first current range for zGuess, the
+// reads, the cell on; then MeasureI (range check acquisition on tag a, mode 5; releases b) and its release
+QVector<QByteArray> eisMainBlock(float vdc, double zGuess);
+QVector<QByteArray> eisMeasureI(uint8_t a, uint8_t releasePrevious);
+QVector<QByteArray> eisMeasureIDone(uint8_t a);
+// the range check's point (0x0801): DC current (A); false if it is not one
+bool parseReadzPoint(const QByteArray &frame, double *amps, double *volts);
+// per cycle: whether the averaged waveform (per sample index) meets the precision on both channels
+bool eisPrecise(const std::vector<double> &vMean, const std::vector<double> &iMean, const EisTiming &e, double precision);
+// the rms of the fundamental of an averaged waveform (Framework's measured amplitude)
+double eisRms(const std::vector<double> &mean, const EisTiming &e);
 
 // the sample period as the instrument's timer runs it
 struct Timebase {
@@ -210,7 +259,18 @@ struct Plan {
     QVector<QByteArray> preStart, preAfter;
     uint8_t preTag = 0;
     float period = 0;                 // s between points as the instrument runs it
+    // EIS (Framework's Potentiostatic EIS): open circuit first (preStart: range check on preTag, preAfter: its release
+    // and the open-circuit acquisition on preTag, eocEnd after it), then the potentiostat block at vdc (+ Eoc if
+    // vsOcp), MeasureI, and one acquisition per requested frequency (the first twice), on two alternating tags
+    QVector<QByteArray> eocEnd;
+    double vac = 0, vdc = 0, zGuess = 100;
+    bool vsOcp = true;
+    uint8_t eisTags[2] = {0, 0};
 };
+// whether the potentials lo..hi (V vs reference) are within the instrument's range
+bool potentialsWithin(uint16_t model, float lo, float hi, QString *error);
+// closing an EIS as Framework does, then (ours) the last acquisition and the open-circuit object released
+QVector<QByteArray> eisEnd(uint8_t current, uint8_t ocvTag);
 // EIS, per frequency: make the acquisition (0x0335 on tag 1), 04c6 (DDS range), then startDtaq
 QVector<QByteArray> eisStart(uint8_t tag, double frequency, float amplitude);
 // EIS, between two frequencies: stop, detach, release (the next frequency makes its acquisition again)
