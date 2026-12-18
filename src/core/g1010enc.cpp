@@ -309,6 +309,13 @@ int32_t ieRangeForCurrent(double amps) {
     return 12;
 }
 
+double ieCalibrationAmplitude(double ohms, int32_t range) {
+    if (!(ohms > 0) || range < 4 || range > 12) return 0;
+    const double fs = double(ieFullScale(range));
+    const double a = std::min(1.0, 0.5 * fs * ohms / 1.414);
+    return a >= 0.005 && 1.414 * a / ohms >= 0.05 * fs ? a : 0;
+}
+
 EisRangeLimits defaultEisRangeLimits() {
     EisRangeLimits l;
     for (int r = 4; r < 16; ++r) l.fmax[r] = r <= 8 ? 30.0 * std::pow(10.0, r - 4) : 2e6;
@@ -322,7 +329,8 @@ int32_t gainRange(double x, bool vch) {
 }
 }   // namespace
 
-EisChoice eisChoose(const EisState &st, double f, double vacRms, const EisRangeLimits &lim, const AcCalibration &ac) {
+EisChoice eisChoose(const EisState &st, double f, double vacRms, const EisRangeLimits &lim, const AcCalibration &ac,
+                    int32_t forceRange) {
     EisChoice c;
     const double gain = st.gain > 0 ? st.gain : 1;
     c.amplitude = float(std::min(vacRms / gain, 2.82));
@@ -333,6 +341,7 @@ EisChoice eisChoose(const EisState &st, double f, double vacRms, const EisRangeL
     while (r < 12 && !(lim.fmax[r] * 1.001 >= f)) ++r;
     const float need = float(std::abs(iac)) * 1.414f + float(std::abs(st.idc));
     while (r < 12 && !(ieFullScale(r) >= need)) ++r;
+    if (forceRange >= 4 && forceRange <= 12) r = forceRange;
     c.ieRange = r;
     const double R = ieNominalOhm(r) * (ac.ieResRead ? double(ac.ieRes[r]) : 1.0);
     c.ichOffset = float(st.idc * R);

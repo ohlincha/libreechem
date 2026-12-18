@@ -76,6 +76,11 @@ public:
 
     QString name() const override;
     bool simulated() const override { return false; }
+    // calibrates every current range the resistor (ohm, e.g. the 2 kOhm calibration cell) suits, by EIS with the range
+    // fixed, and keeps the result for this instrument; done: the ranges calibrated
+    bool calibrateCurrentRanges(double ohms, const std::function<void(int range, double f)> &progress,
+                                const std::atomic_bool &stop, QVector<int> *done, QString *error);
+    QVector<int> calibratedRanges() const;
     bool run(const Step &s, double ocp, const std::function<void(const Point &)> &onPoint, const std::atomic_bool &stop,
              QString *error) override;
     // false until the experiment messages are confirmed on the instrument: then measuring is switched on by the one
@@ -100,6 +105,8 @@ private:
                  const std::atomic_bool &stop, bool *done, QString *error);
     g1010::Calibration cal_;
     g1010::AcCalibration ac_;
+    void loadIeTable();
+    int32_t calibratingRange_ = -1;
     g1010::IeTable ie_;   // the current ranges as calibrated on this instrument (Calibrate current ranges)
     std::unique_ptr<G1010Link> link_;
     G1010Identity id_;

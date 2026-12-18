@@ -5,6 +5,7 @@
 //   LIBREECHEM_HELP=topic                   open that help page; the screenshot is of the help
 //   LIBREECHEM_MAXIMISE=1                   fill the screen
 //   LIBREECHEM_OPEN=FILE|FILE               open as File > Open does
+//   LIBREECHEM_CALIBRATE=idle|run|none      open the current-range calibration (screenshot of it)
 #include "circuitview.h"
 #include "app/helpwindow.h"
 #include "app/mainwindow.h"
@@ -61,6 +62,8 @@ int main(int argc, char **argv) {
         b->setAttribute(Qt::WA_DeleteOnClose);
         b->show();
     }
+    // LIBREECHEM_CALIBRATE=idle|run|none opens Instrument > Calibrate current ranges (the screenshot is of it)
+    if (qEnvironmentVariableIsSet("LIBREECHEM_CALIBRATE")) w.showCalibration(qEnvironmentVariable("LIBREECHEM_CALIBRATE"));
     const QString shot = qEnvironmentVariable("LIBREECHEM_SHOT");
     if (!shot.isEmpty()) {
         const QString path = shot.section(',', 0, 0);
@@ -72,7 +75,8 @@ int main(int argc, char **argv) {
             if (!rep.isEmpty()) w.saveReportTo(rep);
             QWidget *shotOf = &w;
             for (QWidget *t : QApplication::topLevelWidgets())
-                if (t->isVisible() && (t->windowTitle() == QLatin1String("LibreEchem help") || t->windowTitle() == QLatin1String("Build a circuit"))) shotOf = t;
+                if (t->isVisible() && (t->windowTitle() == QLatin1String("LibreEchem help") || t->windowTitle() == QLatin1String("Build a circuit") ||
+                                        t->windowTitle() == QLatin1String("Calibrate current ranges"))) shotOf = t;
             shotOf->grab().save(path);
             QApplication::quit();
         });

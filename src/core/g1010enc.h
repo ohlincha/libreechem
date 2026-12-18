@@ -58,6 +58,10 @@ struct IeTable {
 };
 // fits one range's response from Z measured on a resistor of r ohm (the true value) at frequencies f; false if the data
 // cannot hold it (fewer than three frequencies, or a fit that does not reproduce them within 0.1 %)
+// the amplitude (V rms) for calibrating range r on ohms: the peak current at half the range's full scale, at most
+// 1 V rms; 0 if the resistor does not suit the range (under 5 mV rms needed, or under 5 % of full scale at 1 V):
+// suitable from 0.01414/FS to 28.3/FS ohm, e.g. the 2 kOhm cell for ranges 7 to 10
+double ieCalibrationAmplitude(double ohms, int32_t range);
 bool fitIeRange(const std::vector<double> &f, const std::vector<std::complex<double>> &z, double r, IeTable *t,
                 int range);
 // the connect sequence on the real instrument (12-18 recording), message for message; ids are filled in when sent
@@ -98,7 +102,8 @@ struct EisChoice {
     int32_t cycMin = 0, cycMax = 0;
 };
 // the settings for one acquisition at the requested frequency f with vacRms requested
-EisChoice eisChoose(const EisState &st, double f, double vacRms, const EisRangeLimits &lim, const AcCalibration &ac);
+EisChoice eisChoose(const EisState &st, double f, double vacRms, const EisRangeLimits &lim, const AcCalibration &ac,
+                    int32_t forceRange = -1);   // forceRange: that current range whatever |Z| (calibration)
 // one acquisition: the settings, the acquisition (0x0335 on tag), the previous one released (previous: 0 = none),
 // its cycle limit, filters and start
 QVector<QByteArray> eisAcquire(const EisChoice &c, double f, uint8_t tag, uint8_t previous);
@@ -266,6 +271,7 @@ struct Plan {
     double vac = 0, vdc = 0, zGuess = 100;
     bool vsOcp = true;
     uint8_t eisTags[2] = {0, 0};
+    int32_t eisForceRange = -1;   // calibrating this current range: fixed, its own correction left out
 };
 // whether the potentials lo..hi (V vs reference) are within the instrument's range
 bool potentialsWithin(uint16_t model, float lo, float hi, QString *error);

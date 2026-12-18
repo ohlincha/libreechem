@@ -2,6 +2,7 @@
 
 #include <QElapsedTimer>
 #include <QThread>
+#include <QSettings>
 #include <QtEndian>
 #include <cmath>
 #include <complex>
@@ -282,6 +283,7 @@ bool G1010Instrument::connectOver(std::unique_ptr<G1010Link::Transport> t, QStri
     link_ = std::make_unique<G1010Link>(std::move(t));
     id_ = {};
     if (!handshake(error)) return false;
+    loadIeTable();
     // after a run whose cell-off was not confirmed: switch it off again; runs stay blocked until that is confirmed
     if (cellOffUnconfirmed_ && experimentsEnabled()) {
         QString why;
@@ -374,6 +376,7 @@ bool G1010Instrument::run(const Step &s, double ocp, const std::function<void(co
     }
     Plan p;
     if (!planStep(s, ocp, cal_, PlanOptions(), &p, error)) return false;
+    p.eisForceRange = calibratingRange_;
     bool ok = true;
     for (const QByteArray &f : p.setup)
         if (!(ok = link_->send(f, nullptr, 5000, error))) break;
@@ -678,7 +681,7 @@ bool G1010Instrument::runEis(Plan *pp, const Step &s, const std::function<void(c
         int gainIncreases = 0;
         double originalGain = st.gain;
         for (int tries = 0; tries < 10 && !good && !stop; ++tries) {
-            const EisChoice ch = eisChoose(st, f, p.vac, lim, ac_);
+            const EisChoice ch = eisChoose(st, f, p.vac, lim, ac_, p.eisForceRange);
             const uint8_t tag = p.eisTags[which];
             which ^= 1;
             EisResult r;
@@ -722,7 +725,9 @@ bool G1010Instrument::runEis(Plan *pp, const Step &s, const std::function<void(c
             EisSettings es;
             es.filter = ch.ichFilter, es.ieRange = ch.ieRange, es.ichRange = ch.ichRange, es.vchRange = ch.vchRange;
             bool known = false;
-            const std::complex<double> z = r.z * eisCorrection(ac_, ie_, es, r.frequency, &known);
+            IeTable none;   // calibrating a range: everything corrected but the range itself
+            if (p.eisForceRange >= 0) none.measured[p.eisForceRange] = true;
+            const std::complex<double> z = r.z * eisCorrection(ac_, p.eisForceRange >= 0 ? none : ie_, es, r.frequency, &known);
             if (!known) {
                 *error = QStringLiteral("Current range %1 has not been calibrated on this instrument: run Calibrate "
                                         "current ranges first.").arg(ch.ieRange);
@@ -748,3 +753,73 @@ bool G1010Instrument::runEis(Plan *pp, const Step &s, const std::function<void(c
 }
 
 }  // namespace echem
+
+namespace echem {
+
+void G1010Instrument::loadIeTable() {
+    ie_ = g1010::IeTable();
+    QSettings st;
+    st.beginGroup(QStringLiteral("g1010/%1/currentRanges").arg(id_.serial));
+    for (int r = 4; r <= 12; ++r) {
+        const QStringList v = st.value(QString::number(r)).toStringList();
+        if (v.size() != 4) continue;
+        ie_.c1[r] = v[0].toDouble(), ie_.c2[r] = v[1].toDouble(), ie_.d1[r] = v[2].toDouble(), ie_.d2[r] = v[3].toDouble();
+        ie_.measured[r] = true;
+    }
+}
+
+QVector<int> G1010Instrument::calibratedRanges() const {
+    QVector<int> v;
+    for (int r = 4; r <= 12; ++r)
+        if (ie_.measured[r]) v << r;
+    return v;
+}
+
+bool G1010Instrument::calibrateCurrentRanges(double ohms, const std::function<void(int range, double f)> &progress,
+                                             const std::atomic_bool &stop, QVector<int> *done, QString *error) {
+    QString local;
+    if (!error) error = &local;
+    if (done) done->clear();
+    const g1010::EisRangeLimits lim = g1010::defaultEisRangeLimits();
+    bool any = false;
+    for (int r = 4; r <= 12 && !stop; ++r) {
+        const double a = g1010::ieCalibrationAmplitude(ohms, r);
+        if (a <= 0) continue;
+        any = true;
+        Step s;
+        s.kind = Technique::Eis;
+        s.fStart = std::min(lim.fmax[r], 1e6);
+        s.fEnd = std::max(s.fStart / 1000, 1.0);
+        s.perDecade = 5;
+        s.vacMv = a * 1000;
+        s.vdc = 0;
+        s.vsOcp = false;
+        std::vector<double> fs;
+        std::vector<std::complex<double>> zs;
+        calibratingRange_ = r;
+        const bool ok = run(s, 0, [&](const Point &p) {
+            fs.push_back(p.f);
+            zs.push_back(p.z);
+            if (progress) progress(r, p.f);
+        }, stop, error);
+        calibratingRange_ = -1;
+        if (!ok) return false;
+        if (stop) break;
+        if (!g1010::fitIeRange(fs, zs, ohms, &ie_, r)) {
+            *error = QStringLiteral("Current range %1 could not be calibrated: check the resistor and its value.").arg(r);
+            return false;
+        }
+        QSettings st;
+        st.beginGroup(QStringLiteral("g1010/%1/currentRanges").arg(id_.serial));
+        st.setValue(QString::number(r), QStringList{QString::number(ie_.c1[r], 'g', 17), QString::number(ie_.c2[r], 'g', 17),
+                                                     QString::number(ie_.d1[r], 'g', 17), QString::number(ie_.d2[r], 'g', 17)});
+        if (done) *done << r;
+    }
+    if (!any) {
+        *error = QStringLiteral("This resistor suits no current range: use 2 ohm to 2 Mohm.");
+        return false;
+    }
+    return true;
+}
+
+}   // namespace echem

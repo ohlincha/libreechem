@@ -1,3 +1,4 @@
+#include "calibrationdialog.h"
 #include "app/mainwindow.h"
 
 #include "app/acqviews.h"
@@ -329,6 +330,12 @@ MainWindow::MainWindow() {
     file->addAction(QStringLiteral("Samples…"), this, &MainWindow::samplesDialog);
     file->addSeparator();
     file->addAction(QStringLiteral("Quit"), QKeySequence::Quit, this, &QWidget::close);   // through closeEvent: a run asks first
+    auto *instrument = menuBar()->addMenu(QStringLiteral("&Instrument"));
+    instrument->addAction(QStringLiteral("Calibrate current ranges…"), this, [this] {
+        if (runner_ && runner_->running()) return;
+        CalibrationDialog d(inst_, this);
+        d.exec();
+    });
     auto *help = menuBar()->addMenu(QStringLiteral("&Help"));
     QAction *h = help->addAction(QStringLiteral("Help for this method"), this, [this] { HelpWindow::show(page()->helpTopic(), this); });
     h->setShortcut(QKeySequence::HelpContents);
@@ -362,6 +369,16 @@ void MainWindow::showView(int v) {
     views_->setCurrentIndex(v);
     for (int k = 0; k < seg_.size(); ++k) seg_[k]->setChecked(k == v);
     updateHeader();
+}
+
+void MainWindow::showCalibration(const QString &mode) {
+    if (mode != QLatin1String("none")) connectSimulator();
+    auto *d = new CalibrationDialog(inst_, this);
+    d->setAttribute(Qt::WA_DeleteOnClose);
+    d->show();
+    if (mode == QLatin1String("run"))
+        for (QPushButton *b : d->findChildren<QPushButton *>())
+            if (b->text() == QLatin1String("Calibrate")) b->click();
 }
 
 void MainWindow::connectSimulator() {
