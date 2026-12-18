@@ -9,6 +9,8 @@
 #include <QStandardPaths>
 #include <cstring>
 #include <QtTest>
+#include <QElapsedTimer>
+#include <QThread>
 
 using namespace echem::g1010;
 
@@ -68,6 +70,8 @@ struct EisFake : Fake {
     QHash<uint8_t, int> perCycle, stride;   // from the acquisition's own message, as the instrument runs it
     uint8_t streaming = 0;
     int cycles = 0, acquisitions = 0;
+    int overloadAcquisitions = 0;   // the first N acquisitions report an AC current overload (status bits 0-1)
+    bool ignoreStop = false;        // the instrument never ends an acquisition (a stop must not wait for it)
     static QByteArray frame(uint8_t tag, uint16_t code, int size) {
         QByteArray a(size, '\0');
         a[2] = a[3] = char(tag);
@@ -129,7 +133,7 @@ struct EisFake : Fake {
                 ++acquisitions;
             }
         }
-        if (c == 0x0504 && tag == streaming) {
+        if (c == 0x0504 && tag == streaming && !ignoreStop) {
             streaming = 0;
             queue(frame(tag, 0x050a, 8));
         }
@@ -146,6 +150,7 @@ struct EisFake : Fake {
                 s[9] = char(j & 0xff);
                 putFloat(s, 12, float(v / ohms));
                 putFloat(s, 16, float(v));
+                if (acquisitions <= overloadAcquisitions) s[11] = 0x03;
                 queue(s);
             }
             ++cycles;
@@ -735,6 +740,54 @@ private slots:
         QCOMPARE(got.size(), 7);
         QCOMPARE(fake->acquisitions, 8);   // the first frequency twice
         for (const auto &p : got) QVERIFY2(std::abs(std::abs(p.z) / 2000 - 1) < 0.02, qPrintable(QString::number(std::abs(p.z))));
+        QSettings().remove(QStringLiteral("g1010"));
+        if (!was) qunsetenv("LIBREECHEM_1010E_TRIAL");
+    }
+
+    // an overload in the settling cycle leads to Framework's retry (|Z| estimate / 10), not a failed spectrum; a stop
+    // never waits for an instrument that does not end its acquisition
+    void eisOverloadAndStop() {
+        const bool was = qEnvironmentVariableIsSet("LIBREECHEM_1010E_TRIAL");
+        qputenv("LIBREECHEM_1010E_TRIAL", "1");
+        QStandardPaths::setTestModeEnabled(true);
+        QSettings().remove(QStringLiteral("g1010"));
+        auto *fake = new EisFake;
+        fake->filters = false;
+        echem::G1010Instrument inst;
+        inst.setFrequencyPause(0);
+        QString e;
+        QVERIFY2(inst.connectOver(std::unique_ptr<echem::G1010Link::Transport>(fake), &e), qPrintable(e));
+        std::atomic_bool stop{false};
+        QVector<int> done;
+        QVERIFY2(inst.calibrateCurrentRanges(2000, 0, nullptr, stop, &done, &e), qPrintable(e));
+        fake->ohms = 200;   // the retry's lower estimate lands on range 10
+        QVERIFY2(inst.calibrateCurrentRanges(200, 0, nullptr, stop, &done, &e), qPrintable(e));
+        fake->ohms = 2000;
+        echem::Step s;
+        s.kind = echem::Technique::Eis;
+        s.fStart = 1e4;
+        s.fEnd = 1e3;
+        s.perDecade = 2;
+        s.vacMv = 10;
+        s.vsOcp = true;
+        QVector<echem::Point> got;
+        fake->acquisitions = 0;
+        fake->overloadAcquisitions = 1;
+        QVERIFY2(inst.run(s, 0, [&](const echem::Point &p) { got << p; }, stop, &e), qPrintable(e));
+        QCOMPARE(got.size(), 3);
+        QCOMPARE(fake->acquisitions, 5);   // the first frequency twice, one retry after the overload
+        fake->overloadAcquisitions = 0;
+        fake->ignoreStop = true;
+        s.fStart = 1, s.fEnd = 0.1;
+        QElapsedTimer t;
+        t.start();
+        stop = false;
+        QThread *stopper = QThread::create([&] { QThread::msleep(300); stop = true; });
+        stopper->start();
+        inst.run(s, 0, [](const echem::Point &) {}, stop, &e);
+        stopper->wait();
+        delete stopper;
+        QVERIFY2(t.elapsed() < 8000, qPrintable(QString::number(t.elapsed())));
         QSettings().remove(QStringLiteral("g1010"));
         if (!was) qunsetenv("LIBREECHEM_1010E_TRIAL");
     }

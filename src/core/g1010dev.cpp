@@ -455,12 +455,15 @@ bool G1010Instrument::run(const Step &s, double ocp, const std::function<void(co
     }
     cellOffUnconfirmed_ = !off;
     rememberCellState(!off);
+    // every stop and release is tried (one refused, e.g. an object never created, does not keep the others from
+    // being released); two failures in a row mean the link is gone
     QString e2;
-    for (const QByteArray &f : done ? p.stopDone : p.stop)
-        if (getShort(f, 4) != Cell && !link_->send(f, nullptr, 1000, &e2)) break;
-    if (e2.isEmpty())
-        for (const QByteArray &f : done ? p.teardownDone : p.teardown)
-            if (!link_->send(f, nullptr, 1000, &e2)) break;
+    int failures = 0;
+    for (const QByteArray &f : (done ? p.stopDone : p.stop) + (done ? p.teardownDone : p.teardown)) {
+        if (getShort(f, 4) == Cell) continue;
+        if (link_->send(f, nullptr, 1000, &e2) || e2.startsWith(QLatin1String("Instrument rejected"))) failures = 0;
+        else if (++failures >= 2) break;
+    }
     if (!off) {
         *error = (error->isEmpty() ? QString() : *error + QLatin1Char(' ')) +
                  QStringLiteral("The cell could not be confirmed off (%1): switch it off at the instrument and reconnect.").arg(offError);
@@ -489,13 +492,17 @@ bool G1010Instrument::switchCellOff(QString *why) {
     return ok;
 }
 
-bool G1010Instrument::runDtaq(const Plan &p, const Step &s, const std::function<void(const Point &)> &onPoint,
+bool G1010Instrument::runDtaq(Plan &p, const Step &s, const std::function<void(const Point &)> &onPoint,
                               const std::atomic_bool &stop, bool *done, QString *error) {
     *done = false;
     link_->takeUnsolicited();
     if (!p.preStart.isEmpty()) {
         // Framework's autorange acquisition first (ten points), ended by the instrument; then its release and the
         // cell for the main acquisition
+        // while the range check runs, a stop or fault also stops and releases it (after the cell-off, in run())
+        const QVector<QByteArray> stopWas = p.stop, teardownWas = p.teardown;
+        p.stop = QVector<QByteArray>{dtaqStop(p.preTag)} + stopWas;
+        p.teardown = QVector<QByteArray>{order(TagPstat, 0x0471), detachDtaq(p.preTag), destroy(MakeReadz, p.preTag)} + teardownWas;
         for (const QByteArray &f : p.preStart)
             if (!link_->send(f, nullptr, 2000, error)) return false;
         QElapsedTimer pre;
@@ -513,6 +520,7 @@ bool G1010Instrument::runDtaq(const Plan &p, const Step &s, const std::function<
         if (stop) return true;
         for (const QByteArray &f : p.preAfter)
             if (!link_->send(f, nullptr, 2000, error)) return false;
+        p.stop = stopWas, p.teardown = teardownWas;   // released: the main acquisition's own stop from here on
     }
     for (const QByteArray &f : p.start)
         if (!link_->send(f, nullptr, 2000, error)) return false;
@@ -664,9 +672,27 @@ bool G1010Instrument::eisAcquisition(const QVector<QByteArray> &frames, uint8_t 
             return false;
         }
     }
-    if (stop || counted == 0) {
+    // the status of the whole run (the OR of the samples' words): current bits 0-1 (both: AC over range, one: DC),
+    // voltage bits 2-3 likewise (Framework's reading, READZ-LOGIC §5); set also when no cycle was counted, so an
+    // overload in the settling cycle leads to Framework's retry instead of a failed spectrum
+    r->overIac = (status & 0x3) == 0x3;
+    r->overIdc = (status & 0x3) == 0x1 || (status & 0x3) == 0x2;
+    r->overVac = (status & 0xc) == 0xc;
+    r->overVdc = (status & 0xc) == 0x4 || (status & 0xc) == 0x8;
+    r->overrun = status & 0x20;
+    r->frequency = e.frequency;
+    if (stop) {
         r->valid = false;
         return true;
+    }
+    if (counted == 0) {
+        if (cycle == 0) {   // not even the settling cycle complete
+            r->valid = false;
+            return true;
+        }
+        for (int j = 0; j < n; ++j) vs[j] = vc[j], is[j] = ic[j];   // the settling cycle, for the retry's estimates
+        counted = 1;
+        r->settlingOnly = true;
     }
     std::vector<double> vm(n), im(n);
     double idc = 0;
@@ -679,11 +705,6 @@ bool G1010Instrument::eisAcquisition(const QVector<QByteArray> &frames, uint8_t 
     r->z = eisImpedance(vm, im, e);
     r->vmod = eisRms(vm, e);
     r->idc = idc;
-    r->overIac = (status & 0x3) == 0x3;
-    r->overIdc = (status & 0x3) == 0x1 || (status & 0x3) == 0x2;
-    r->overVac = (status & 0xc) == 0xc;
-    r->overrun = status & 0x20;
-    r->frequency = e.frequency;
     // no current through the cell (an open lead) or a broken result: not a point, and nothing to choose ranges from
     if (!std::isfinite(std::abs(r->z)) || !(std::abs(r->z) > 0) || !std::isfinite(r->vmod) || !std::isfinite(r->idc))
         r->valid = false;
@@ -694,6 +715,16 @@ bool G1010Instrument::runEis(Plan *pp, const Step &s, const std::function<void(c
                              const std::atomic_bool &stop, QString *error) {
     (void)s;
     Plan &p = *pp;
+    // what a stop or fault must stop and release at each phase (run() sends it after switching the cell off): the
+    // object running then, and every object created so far
+    const uint8_t sig = p.signalTag, oc = p.preTag;
+    const auto phase = [&](QVector<QByteArray> stopFrames, QVector<QByteArray> teardown) {
+        p.stop = p.stopDone = stopFrames;
+        p.teardown = p.teardownDone = teardown;
+    };
+    // the range check (a ReadZ on oc) with the constant signal attached
+    phase({dtaqStop(oc)}, QVector<QByteArray>{order(TagPstat, 0x0471), detachDtaq(oc), destroy(MakeReadz, oc)} +
+                              releaseRun(sig) + QVector<QByteArray>{destroy(MakeConst, sig)});
     // 1. open circuit: the range check run to its end, then the open-circuit acquisition run to its end
     link_->takeUnsolicited();
     for (const QByteArray &f : p.preStart)
@@ -719,6 +750,9 @@ bool G1010Instrument::runEis(Plan *pp, const Step &s, const std::function<void(c
     };
     if (!waitEnd(p.preTag, 30, nullptr)) return false;
     if (stop) return true;
+    // the open-circuit acquisition (an Ocv on oc)
+    phase({dtaqStop(oc)}, QVector<QByteArray>{order(TagPstat, 0x0471), detachDtaq(oc), destroy(MakeOcv, oc)} +
+                              releaseRun(sig) + QVector<QByteArray>{destroy(MakeConst, sig)});
     for (const QByteArray &f : p.preAfter)
         if (!link_->send(f, nullptr, 2000, error)) return false;
     double eoc = qQNaN();
@@ -730,8 +764,8 @@ bool G1010Instrument::runEis(Plan *pp, const Step &s, const std::function<void(c
     if (stop) return true;
     for (const QByteArray &f : p.eocEnd)
         if (!link_->send(f, nullptr, 2000, error)) return false;
-    p.stop = p.stopDone = {};
-    p.teardown = p.teardownDone = eisEnd(0, p.preTag);
+    // the signal released; the ended Ocv still attached
+    phase({}, releaseRun(0) + QVector<QByteArray>{detachDtaq(oc), destroy(MakeOcv, oc)});
     if (p.vsOcp && !std::isfinite(eoc)) {
         *error = QStringLiteral("No open-circuit potential was measured.");
         return false;
@@ -742,13 +776,17 @@ bool G1010Instrument::runEis(Plan *pp, const Step &s, const std::function<void(c
     for (const QByteArray &f : eisMainBlock(vdc, p.zGuess))
         if (!link_->send(f, nullptr, 5000, error)) return false;
     const uint8_t mi = p.eisTags[0];
+    // MeasureI (a ReadZ on mi; the Ocv is detached as it starts)
+    phase({dtaqStop(mi)}, releaseRun(0) + QVector<QByteArray>{detachDtaq(mi), destroy(MakeReadz, mi), detachDtaq(oc),
+                                                            destroy(MakeOcv, oc)});
     for (const QByteArray &f : eisMeasureI(mi, p.preTag))
         if (!link_->send(f, nullptr, 5000, error)) return false;
     double idc = qQNaN(), vdcMeasured = 0;
     if (!waitEnd(mi, 30, [&](const Message &m) { parseReadzPoint(m.bytes, &idc, &vdcMeasured); })) return false;
+    if (stop) return true;   // still running: run() stops and releases it
     for (const QByteArray &f : eisMeasureIDone(mi))
         if (!link_->send(f, nullptr, 2000, error)) return false;
-    if (stop) return true;
+    phase({}, eisEnd(0, p.preTag));
     if (!std::isfinite(idc)) {
         *error = QStringLiteral("The instrument did not report the DC current.");
         return false;
@@ -774,14 +812,22 @@ bool G1010Instrument::runEis(Plan *pp, const Step &s, const std::function<void(c
             which ^= 1;
             EisResult r;
             const QVector<QByteArray> frames = eisAcquire(ch, f, tag, previous);
-            previous = tag;
             p.stop = p.stopDone = {dtaqStop(tag)};
+            // until the frames are through, the previous acquisition may still exist: release both
             p.teardown = p.teardownDone = eisEnd(tag, p.preTag);
-            if (!eisAcquisition(frames, tag, f, ch, stop, &r, error)) return false;
-            if (stop || !r.valid) break;
+            if (previous) p.teardown = p.teardownDone = p.teardown + QVector<QByteArray>{detachDtaq(previous), destroy(MakeEis, previous)};
+            const bool sent = eisAcquisition(frames, tag, f, ch, stop, &r, error);
+            previous = tag;
+            if (!sent) return false;
+            p.stop = p.stopDone = {};   // its stop was sent already (once is what Framework sends)
+            p.teardown = p.teardownDone = eisEnd(tag, p.preTag);
+            if (stop) break;
             if (r.overrun) continue;
+            const bool data = r.valid;   // measured values (perhaps only the settling cycle's)
+            const bool overload = r.overIac || r.overIdc || r.overVac || r.overVdc;
+            if (!data && !overload) break;
             // Framework's retries (classReadZ): amplitude too small, too large, current over range
-            if (r.vmod < 0.5 * p.vac) {
+            if (data && r.vmod < 0.5 * p.vac) {
                 if (gainIncreases < 3) {
                     if (gainIncreases == 0) originalGain = st.gain;
                     st.gain = r.vmod / std::max(double(ch.amplitude), 1e-12);
@@ -797,18 +843,24 @@ bool G1010Instrument::runEis(Plan *pp, const Step &s, const std::function<void(c
                 continue;
             }
             if (r.overIac) {
-                st.zmod /= 10;
+                // floored where the largest current range's full scale would be needed (Framework: the compliance)
+                st.zmod = std::max(st.zmod / 10, p.vac / double(ieFullScale(12)));
                 continue;
             }
             if (r.overIdc) {
-                if (r.vmod > 1.1 * p.vac) {
+                if (data && r.vmod > 1.1 * p.vac) {
                     st.gain = r.vmod / std::max(double(ch.amplitude), 1e-12);
                     continue;
                 }
-                st.idc = r.idc;
+                if (data) st.idc = r.idc;
                 st.zmod /= 3;
                 continue;
             }
+            if (r.overVdc) {   // Framework has no retry for it; a clipped voltage channel gives no impedance
+                *error = QStringLiteral("The DC potential is outside the voltage channel's range at %1 Hz.").arg(f, 0, 'g', 4);
+                return false;
+            }
+            if (!data || r.settlingOnly) break;
             good = true;
             EisSettings es;
             es.filter = ch.ichFilter, es.ieRange = ch.ieRange, es.ichRange = ch.ichRange, es.vchRange = ch.vchRange;

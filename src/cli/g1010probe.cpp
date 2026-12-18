@@ -149,6 +149,7 @@ int encodeOnly(const QString &json) {
         PlanOptions po;
         po.firstTag = sigTag;
         po.lineHz = num("lineHz", 50);
+        po.caCurrentLimit = float(num("caLimitA", 1.0));   // the recording: Framework's Limit I × area
         po.ieRange = o.value(QStringLiteral("ieRange")).toInt(-1);
         Plan p;
         ok = caPlan(c, v, tt, float(num("interval", 0.1)), po, &p, &error);
@@ -175,6 +176,7 @@ int encodeOnly(const QString &json) {
             ac.ieResRead = res.size() == 16;
             const EisChoice ch = eisChoose(st, f, double(float(num("vacMv", 10)) * 0.001f), defaultEisRangeLimits(), ac);
             out += eisAcquire(ch, f, a, 0);   // Framework's first frequency, measured twice
+            out << dtaqStop(a);   // the host's stop once the first acquisition is done (its moment depends on the samples)
             out += eisAcquire(ch, f, a2, a);
         }
     } else if (t == QLatin1String("ramp")) {
@@ -224,6 +226,7 @@ int encodeOnly(const QString &json) {
         PlanOptions po;
         po.firstTag = sigTag;
         po.lineHz = num("lineHz", 50);
+        po.caCurrentLimit = float(num("caLimitA", 1.0));   // the recording: Framework's Limit I × area
         Plan p;
         ok = planStep(s, num("ocp", 0), c, po, &p, &error);
         if (ok) {

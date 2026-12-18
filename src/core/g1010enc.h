@@ -280,6 +280,8 @@ struct Plan {
 // whether the potentials lo..hi (V vs reference) are within the instrument's range
 bool potentialsWithin(uint16_t model, float lo, float hi, QString *error);
 // closing an EIS as Framework does, then (ours) the last acquisition and the open-circuit object released
+// Framework's close after a run, with the signal's release when signalTag is set
+QVector<QByteArray> releaseRun(uint8_t signalTag);
 QVector<QByteArray> eisEnd(uint8_t current, uint8_t ocvTag);
 // EIS, per frequency: make the acquisition (0x0335 on tag 1), 04c6 (DDS range), then startDtaq
 QVector<QByteArray> eisStart(uint8_t tag, double frequency, float amplitude);

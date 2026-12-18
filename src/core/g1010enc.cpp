@@ -233,9 +233,11 @@ bool fitIeRange(const std::vector<double> &f, const std::vector<std::complex<dou
     //   Im: Ki - d2 w^2 Ki + d1 w Kr = c1 w        ->  -c1 w - d2 w^2 Ki + d1 w Kr = -Ki
     double A[4][4] = {}, B[4] = {};
     std::vector<double> ws(f.size());
+    // solved in w / wmax (the unknowns then of order one; the pivot test below means something), scaled back after
+    const double wmax = 2 * 3.14159265358979323846 * *std::max_element(f.begin(), f.end());
     for (size_t i = 0; i < f.size(); ++i) {
         if (!(f[i] > 0) || !(std::abs(z[i]) > 0)) return false;
-        const double w = 2 * 3.14159265358979323846 * f[i];
+        const double w = 2 * 3.14159265358979323846 * f[i] / wmax;
         const std::complex<double> K = truth(f[i]) / z[i];
         const double rows[2][5] = {{0, w * w, -w * K.imag(), -w * w * K.real(), 1 - K.real()},
                                    {-w, 0, w * K.real(), -w * w * K.imag(), -K.imag()}};
@@ -269,8 +271,10 @@ bool fitIeRange(const std::vector<double> &f, const std::vector<std::complex<dou
         }
     }
     (void)idx;
-    if (full)
+    if (full) {
         for (int c = 0; c < 4; ++c) x[c] = B[c] / A[c][c];
+        x[0] /= wmax, x[1] /= wmax * wmax, x[2] /= wmax, x[3] /= wmax * wmax;
+    }
     auto reproduces = [&](const double *y) {
         for (size_t i = 0; i < f.size(); ++i) {
             const double w = 2 * 3.14159265358979323846 * f[i];
@@ -291,6 +295,17 @@ bool fitIeRange(const std::vector<double> &f, const std::vector<std::complex<dou
         }
         x[0] = s1 / sw2, x[1] = s2 / sw4, x[2] = x[3] = 0;
         if (!reproduces(x)) return false;
+    }
+    // the correction must stay modest and smooth over the whole band, not only at the points measured: no pole (a
+    // denominator near zero) between them, and nowhere more than a factor two
+    {
+        const double lo = std::log10(*std::min_element(f.begin(), f.end())), hi = std::log10(*std::max_element(f.begin(), f.end()));
+        for (int i = 0; i <= 200; ++i) {
+            const double w = 2 * 3.14159265358979323846 * std::pow(10.0, lo + (hi - lo) * i / 200);
+            const std::complex<double> num(1 - x[1] * w * w, x[0] * w), den(1 - x[3] * w * w, x[2] * w);
+            const double k = std::abs(num / den);
+            if (!(std::abs(den) > 0.2) || !(std::abs(num) > 0.2) || !(k > 0.5 && k < 2)) return false;
+        }
     }
     IeTable u = *t;
     u.c1[range] = x[0], u.c2[range] = x[1], u.d1[range] = x[2], u.d2[range] = x[3];
@@ -352,7 +367,9 @@ double ieCalibrationAmplitude(double ohms, int32_t range) {
 
 EisRangeLimits defaultEisRangeLimits() {
     EisRangeLimits l;
-    for (int r = 4; r < 16; ++r) l.fmax[r] = r <= 8 ? 30.0 * std::pow(10.0, r - 4) : 2e6;
+    // just below each range's own bandwidth on the 1010E (the instrument's tables are not copied here): between this and
+    // the true limit the next, faster range is chosen, never a slower one
+    for (int r = 4; r < 16; ++r) l.fmax[r] = r <= 8 ? 28.0 * std::pow(10.0, r - 4) : 2e6;
     return l;
 }
 
@@ -377,11 +394,17 @@ EisChoice eisChoose(const EisState &st, double f, double vacRms, const EisRangeL
     while (r < 12 && !(ieFullScale(r) >= need)) ++r;
     if (forceRange >= 4 && forceRange <= 12) r = forceRange;
     c.ieRange = r;
-    const double R = ieNominalOhm(r) * (ac.ieResRead ? double(ac.ieRes[r]) : 1.0);
+    // the range's resistor as Framework works it out, in single precision: (factor × 3e8) / 10^(r-4) (EIS-2's offset to
+    // the bit; the nominal value times the factor is one ulp off)
+    const double R = ac.ieResRead ? double(float(ac.ieRes[r] * 3e8f) / float(std::pow(10.0, r - 4))) : ieNominalOhm(r);
     c.ichOffset = float(st.idc * R);
     c.ichRange = gainRange(1.414 * iac * R, false);
     c.vchOffset = float(st.vdc);
-    c.vchRange = gainRange(1.414 * applied, true);
+    // the voltage range holds the AC peak and what the offset converter cannot take off the DC: it steps by 0.1 mV and
+    // ends at -32714 / +32715 steps (±3.27 V), so a cell above that leaves the rest on the channel (READZ-LOGIC §0, §2)
+    const double vStep = 1e-4;
+    const double vQuant = std::clamp(std::nearbyint(st.vdc / vStep), -32714.0, 32715.0) * vStep;
+    c.vchRange = gainRange(std::abs(1.414 * applied + (st.vdc - vQuant)), true);
     c.ichFilter = ichFilterIndex(f);
     c.vchFilter = vchFilterIndex(f);
     // cycle limits (Normal speed): requested frequency, strictly greater
@@ -1008,6 +1031,9 @@ QVector<QByteArray> closeRun(uint8_t signalTag) {
 }
 
 }  // namespace
+
+// Framework's close after a run (public for the driver's shutdown)
+QVector<QByteArray> releaseRun(uint8_t signalTag) { return closeRun(signalTag); }
 
 bool caPlan(const Calibration &c, const float v[3], const float t[3], float period, const PlanOptions &o, Plan *out,
             QString *error) {

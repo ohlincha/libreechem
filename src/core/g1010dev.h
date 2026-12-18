@@ -103,7 +103,8 @@ public:
 private:
     bool handshake(QString *error);
     struct EisResult {
-        bool valid = false, overIac = false, overIdc = false, overVac = false, overrun = false;
+        bool valid = false, overIac = false, overIdc = false, overVac = false, overVdc = false, overrun = false;
+        bool settlingOnly = false;   // stopped by an overload in the first (settling) cycle: its values are an estimate
         std::complex<double> z;
         double vmod = 0, idc = 0, frequency = 0;
     };
@@ -112,7 +113,7 @@ private:
     bool runEis(g1010::Plan *p, const Step &s, const std::function<void(const Point &)> &onPoint,
                 const std::atomic_bool &stop, QString *error);
     // *done: the instrument ended the acquisition itself (0x050a)
-    bool runDtaq(const g1010::Plan &p, const Step &s, const std::function<void(const Point &)> &onPoint,
+    bool runDtaq(g1010::Plan &p, const Step &s, const std::function<void(const Point &)> &onPoint,
                  const std::atomic_bool &stop, bool *done, QString *error);
     g1010::Calibration cal_;
     g1010::AcCalibration ac_;
