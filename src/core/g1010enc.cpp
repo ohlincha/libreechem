@@ -236,11 +236,15 @@ bool fitIeRange(const std::vector<double> &f, const std::vector<std::complex<dou
     double x[4] = {};
     for (int i = 0; i < 4; ++i) A[i][i] *= 1 + 1e-12;
     int idx[4] = {0, 1, 2, 3};
+    bool full = true;
     for (int c = 0; c < 4; ++c) {   // Gauss-Jordan with pivoting
         int p = c;
         for (int k = c + 1; k < 4; ++k)
             if (std::abs(A[k][c]) > std::abs(A[p][c])) p = k;
-        if (!(std::abs(A[p][c]) > 0)) return false;
+        if (!(std::abs(A[p][c]) > 1e-12 * std::abs(A[c][c] == 0 ? 1.0 : A[c][c]))) {
+            full = false;
+            break;
+        }
         std::swap(A[p], A[c]);
         std::swap(B[p], B[c]);
         for (int k = 0; k < 4; ++k) {
@@ -251,16 +255,32 @@ bool fitIeRange(const std::vector<double> &f, const std::vector<std::complex<dou
         }
     }
     (void)idx;
-    for (int c = 0; c < 4; ++c) x[c] = B[c] / A[c][c];
+    if (full)
+        for (int c = 0; c < 4; ++c) x[c] = B[c] / A[c][c];
+    auto reproduces = [&](const double *y) {
+        for (size_t i = 0; i < f.size(); ++i) {
+            const double w = 2 * 3.14159265358979323846 * f[i];
+            const std::complex<double> k = std::complex<double>(1 - y[1] * w * w, y[0] * w) /
+                                           std::complex<double>(1 - y[3] * w * w, y[2] * w);
+            if (!std::isfinite(std::abs(k)) || std::abs(z[i] * k / r - 1.0) > 1e-3) return false;
+        }
+        return true;
+    };
+    if (!full || !reproduces(x)) {
+        // a range that barely departs from ideal leaves the full model undetermined (any c = d fits): the numerator
+        // alone, K = 1 - c2 w^2 + j c1 w, least squares
+        double sw2 = 0, sw4 = 0, s1 = 0, s2 = 0;
+        for (size_t i = 0; i < f.size(); ++i) {
+            const double w = 2 * 3.14159265358979323846 * f[i];
+            const std::complex<double> K = r / z[i];
+            sw2 += w * w, sw4 += w * w * w * w, s1 += w * K.imag(), s2 += w * w * (1 - K.real());
+        }
+        x[0] = s1 / sw2, x[1] = s2 / sw4, x[2] = x[3] = 0;
+        if (!reproduces(x)) return false;
+    }
     IeTable u = *t;
     u.c1[range] = x[0], u.c2[range] = x[1], u.d1[range] = x[2], u.d2[range] = x[3];
     u.measured[range] = true;
-    for (size_t i = 0; i < f.size(); ++i) {
-        const double w = 2 * 3.14159265358979323846 * f[i];
-        const std::complex<double> k = std::complex<double>(1 - x[1] * w * w, x[0] * w) /
-                                       std::complex<double>(1 - x[3] * w * w, x[2] * w);
-        if (std::abs(z[i] * k / r - 1.0) > 1e-3) return false;
-    }
     *t = u;
     return true;
 }
@@ -312,7 +332,7 @@ int32_t ieRangeForCurrent(double amps) {
 double ieCalibrationAmplitude(double ohms, int32_t range) {
     if (!(ohms > 0) || range < 4 || range > 12) return 0;
     const double fs = double(ieFullScale(range));
-    const double a = std::min(1.0, 0.5 * fs * ohms / 1.414);
+    const double a = std::min(0.125, 0.5 * fs * ohms / 1.414);   // under kEisMaxAmplitude after mV rounding
     return a >= 0.005 && 1.414 * a / ohms >= 0.05 * fs ? a : 0;
 }
 
@@ -333,7 +353,7 @@ EisChoice eisChoose(const EisState &st, double f, double vacRms, const EisRangeL
                     int32_t forceRange) {
     EisChoice c;
     const double gain = st.gain > 0 ? st.gain : 1;
-    c.amplitude = float(std::min(vacRms / gain, 2.82));
+    c.amplitude = std::min(float(vacRms / gain), kEisMaxAmplitude);   // Framework: 2.82 V; we use DDS range 0 only
     const double applied = double(c.amplitude) * gain;
     const double iac = applied / std::max(st.zmod, 1e-6);
     // the lowest range fast enough for f, then the first from there whose full scale holds the AC peak and the DC
@@ -751,7 +771,7 @@ EisTiming eisTiming(double f) {
 
 QByteArray eisCreate(uint8_t tag, double frequency, float amplitude, int32_t cyclesDelay, int32_t continuous) {
     const EisTiming e = eisTiming(frequency);
-    if (e.perCycle == 0 || !(amplitude > 0 && amplitude <= 0.1266f)) return {};
+    if (e.perCycle == 0 || !(amplitude > 0 && amplitude <= kEisMaxAmplitude)) return {};
     QByteArray f = fields(48);   // from byte 12
     f[0] = char(tag);
     f[1] = char(TagPstat);
@@ -1163,14 +1183,18 @@ bool planStep(const Step &s, double ocp, const Calibration &c, const PlanOptions
         plan.dtaqTag = o.firstTag;
         plan.vac = double(float(s.vacMv) * 0.001f);   // as Framework rounds it
         plan.amplitude = float(plan.vac);
-        if (!(plan.vac > 0) || plan.vac > 2.82 / 1.414) {
-            if (error) *error = QStringLiteral("The AC amplitude must be above 0 and at most 2 V rms.");
+        if (!(plan.vac > 0) || plan.vac > double(kEisMaxAmplitude)) {
+            if (error) *error = QStringLiteral("The AC amplitude must be above 0 and at most 126 mV rms.");
             return false;
         }
         plan.vdc = s.vdc;
         plan.vsOcp = s.vsOcp;
         if (!withinLimits(c.model, float(s.vdc - 1.414 * plan.vac), float(s.vdc + 1.414 * plan.vac), error))
             return false;
+        if (s.fStart > kEisMaxFrequency * 1.000001 || s.fEnd > kEisMaxFrequency * 1.000001) {
+            if (error) *error = QStringLiteral("The highest frequency on this instrument is 100 kHz.");
+            return false;
+        }
         if (eisTiming(s.fStart).perCycle == 0 || eisTiming(s.fEnd).perCycle == 0 ||
             !(s.perDecade >= 1 && s.perDecade <= 100)) {
             if (error) *error = QStringLiteral("Invalid frequency range or point density.");

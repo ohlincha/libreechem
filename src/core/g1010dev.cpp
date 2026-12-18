@@ -15,7 +15,8 @@ using namespace g1010;
 namespace {
 
 // Measuring on the 1010E. Switched on once a recording of the vendor software on the instrument matches our encoder
-// (tests/test_g1010.cpp: confirmed codes and the recorded test vectors).
+// (tests/test_g1010.cpp: confirmed codes and the recorded test vectors) and a supervised LibreEchem run on the dummy
+// cell has been checked. Until then only that trial switches it on: LIBREECHEM_1010E_TRIAL=1
 constexpr bool MeasuringConfirmed = false;
 
 // messages the vendor software was seen to send: the connect sequence, and the experiment messages once confirmed
@@ -45,7 +46,21 @@ private:
 
 }  // namespace
 
-G1010Link::G1010Link(std::unique_ptr<Transport> t) : t_(std::move(t)) {}
+G1010Link::G1010Link(std::unique_ptr<Transport> t) : t_(std::move(t)) {
+    const QString path = qEnvironmentVariable("LIBREECHEM_1010E_LOG");
+    if (!path.isEmpty()) {
+        log_ = std::make_unique<QFile>(path);
+        if (!log_->open(QIODevice::Append | QIODevice::Text)) log_.reset();
+        logClock_.start();
+    }
+}
+
+void G1010Link::logBytes(char dir, const QByteArray &b) {
+    if (!log_ || b.isEmpty()) return;
+    log_->write(QStringLiteral("%1 %2 %3\n").arg(logClock_.elapsed() / 1000.0, 0, 'f', 3).arg(QLatin1Char(dir))
+                    .arg(QString::fromLatin1(b.toHex())).toLatin1());
+    log_->flush();
+}
 
 bool G1010Link::allowed(uint16_t code) {
     return connectCodes().contains(code) ||
@@ -205,6 +220,7 @@ bool G1010Link::exchange(const QByteArray &frame, uint8_t tag, uint16_t code, ui
             return false;
         }
     }
+    logBytes('>', frame);
     if (!t_->write(frame, timeoutMs, error)) return false;
     if (wait) nextId_[tag] = id + 1;
     ++step_;
@@ -236,6 +252,7 @@ bool G1010Link::exchange(const QByteArray &frame, uint8_t tag, uint16_t code, ui
     while (clock.elapsed() < timeoutMs) {
         const QByteArray b = t_->read(50, error);
         if (!error->isEmpty()) return false;
+        logBytes('<', b);
         reader_.feed(b);
         if (drain()) return error->isEmpty();   // before the clock is checked: an answer on the last read still counts
     }
@@ -249,6 +266,7 @@ bool G1010Link::poll(int timeoutMs, QString *error) {
     error->clear();
     const QByteArray b = t_->read(timeoutMs, error);
     if (!error->isEmpty()) return false;
+    logBytes('<', b);
     reader_.feed(b);
     Message m;
     while (reader_.next(&m)) {
@@ -349,11 +367,28 @@ QString G1010Instrument::name() const {
     return n;
 }
 
-bool G1010Instrument::experimentsEnabled() { return MeasuringConfirmed; }
+bool G1010Instrument::experimentsEnabled() {
+    return MeasuringConfirmed || qEnvironmentVariable("LIBREECHEM_1010E_TRIAL") == QLatin1String("1");
+}
+
+bool G1010Instrument::planConfirmed(const Plan &p) {
+    const QSet<uint16_t> &ok = confirmedCodes();
+    for (const auto *v : {&p.setup, &p.start, &p.stop, &p.teardown, &p.stopDone, &p.teardownDone, &p.preStart, &p.preAfter,
+                          &p.eocEnd})
+        for (const QByteArray &f : *v)
+            if (f.size() < 6 || !ok.contains(getShort(f, 4))) return false;
+    return true;
+}
 
 const QSet<uint16_t> &G1010Instrument::confirmedCodes() {
-    // filled from the recording on the instrument: only these experiment messages are ever sent
-    static const QSet<uint16_t> s = {};
+    // the experiment messages Framework sent to the real instrument (12-18 recording: CA, open circuit, EIS); the
+    // sweep and constant-current messages (0x0311/13, 0x0345/47, 0x034d/4f, 0x0b02, 0x1b01, 0x1d01) were not among them
+    static const QSet<uint16_t> s = {
+        0x0319, 0x031b, 0x0325, 0x0327, 0x032d, 0x032f, 0x0335, 0x0337, 0x0349, 0x034b, 0x0359, 0x035b, 0x03ad, 0x040d,
+        0x0411, 0x0415, 0x0419, 0x041b, 0x041d, 0x0421, 0x0423, 0x0425, 0x0427, 0x042b, 0x042d, 0x042f, 0x0431, 0x0433,
+        0x0437, 0x043b, 0x0442, 0x0444, 0x0446, 0x0448, 0x044a, 0x0450, 0x0454, 0x0456, 0x045a, 0x045e, 0x0469, 0x0471,
+        0x0477, 0x048b, 0x0499, 0x049c, 0x04a0, 0x04c2, 0x04c6, 0x0501, 0x0502, 0x0503, 0x0504, 0x050c, 0x0511, 0x0601,
+        0x0602, 0x0802, 0x0902, 0x0d02, 0x0d04, 0x1202, 0x1801, 0x1901};
     return s;
 }
 
@@ -377,6 +412,10 @@ bool G1010Instrument::run(const Step &s, double ocp, const std::function<void(co
     Plan p;
     if (!planStep(s, ocp, cal_, PlanOptions(), &p, error)) return false;
     p.eisForceRange = calibratingRange_;
+    if (!planConfirmed(p)) {
+        *error = QStringLiteral("This technique is not yet available on the Interface 1010E.");
+        return false;
+    }
     bool ok = true;
     for (const QByteArray &f : p.setup)
         if (!(ok = link_->send(f, nullptr, 5000, error))) break;
@@ -676,7 +715,7 @@ bool G1010Instrument::runEis(Plan *pp, const Step &s, const std::function<void(c
     int which = 0;
     for (int k = 0; k < p.frequencies.size() && !stop; ++k) {
         const double f = p.frequencies[k];
-        if (k > 0) QThread::msleep(1000);   // Framework's pause between frequencies (Normal speed)
+        if (k > 0) QThread::msleep(pauseMs_);   // Framework's pause between frequencies (Normal speed)
         bool good = false;
         int gainIncreases = 0;
         double originalGain = st.gain;
@@ -788,7 +827,7 @@ bool G1010Instrument::calibrateCurrentRanges(double ohms, const std::function<vo
         any = true;
         Step s;
         s.kind = Technique::Eis;
-        s.fStart = std::min(lim.fmax[r], 1e6);
+        s.fStart = std::min(lim.fmax[r], double(g1010::kEisMaxFrequency));
         s.fEnd = std::max(s.fStart / 1000, 1.0);
         s.perDecade = 5;
         s.vacMv = a * 1000;

@@ -58,9 +58,13 @@ struct IeTable {
 };
 // fits one range's response from Z measured on a resistor of r ohm (the true value) at frequencies f; false if the data
 // cannot hold it (fewer than three frequencies, or a fit that does not reproduce them within 0.1 %)
+// the largest EIS amplitude (V rms): the vendor software's DDS range 0, the only one it was seen to use
+constexpr float kEisMaxAmplitude = 0.1266f;
+// the highest EIS frequency (Hz): the highest recorded from the vendor software on the instrument
+constexpr double kEisMaxFrequency = 1e5;
 // the amplitude (V rms) for calibrating range r on ohms: the peak current at half the range's full scale, at most
-// 1 V rms; 0 if the resistor does not suit the range (under 5 mV rms needed, or under 5 % of full scale at 1 V):
-// suitable from 0.01414/FS to 28.3/FS ohm, e.g. the 2 kOhm cell for ranges 7 to 10
+// kEisMaxAmplitude; 0 if the resistor does not suit the range (under 5 mV rms needed, or under 5 % of full scale at the
+// largest amplitude): suitable from 0.01414/FS to 3.58/FS ohm, e.g. the 2 kOhm cell for ranges 7 to 9
 double ieCalibrationAmplitude(double ohms, int32_t range);
 bool fitIeRange(const std::vector<double> &f, const std::vector<std::complex<double>> &z, double r, IeTable *t,
                 int range);

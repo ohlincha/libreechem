@@ -5,6 +5,9 @@
 
 #include <cmath>
 
+#include <QSettings>
+#include <QStandardPaths>
+#include <cstring>
 #include <QtTest>
 
 using namespace echem::g1010;
@@ -16,6 +19,7 @@ struct Fake : echem::G1010Link::Transport {
     QList<QByteArray> sent;
     QByteArray pending;
     int idLength = 0x3e;
+    bool filters = true;   // the filter entries as the 1010E answers them (false: an ideal instrument)
     bool write(const QByteArray &b, int, QString *) override {
         sent << b;
         QByteArray a = b.left(12) + QByteArray(4, '\0');   // answer: code + 1, same tag and id
@@ -37,7 +41,7 @@ struct Fake : echem::G1010Link::Transport {
                                              {5e6f, 1, 0.001571f, 1.252e-06f, 1, 0.001596f, 1.271e-06f},
                                              {5e6f, 1, 0.2749f, 0.03818f, 1, 0.2793f, 0.03873f}};
             const int i = getInt(b, 28);
-            if (b.mid(12, 12) == "ICHFILTACCAL" && i >= 0 && i < 5)
+            if (filters && b.mid(12, 12) == "ICHFILTACCAL" && i >= 0 && i < 5)
                 for (int k = 0; k < 7; ++k) putFloat(a, 0x24 + 4 * k, filt[i][k]);
         }
         if (getShort(b, 4) == 0x0491) {
@@ -53,6 +57,100 @@ struct Fake : echem::G1010Link::Transport {
         QByteArray b;
         b.swap(pending);
         return b;
+    }
+};
+// the 1010E on a resistor, as far as EIS needs it: the range check's point, the open-circuit points, and per
+// acquisition one cycle of samples per read until the host stops it (then its end)
+struct EisFake : Fake {
+    double ohms = 2000;
+    QHash<uint8_t, int> kind;            // tag -> 0x0319 range check, 0x0325 open circuit, 0x0335 EIS
+    QHash<uint8_t, double> freq, amp;
+    QHash<uint8_t, int> perCycle, stride;   // from the acquisition's own message, as the instrument runs it
+    uint8_t streaming = 0;
+    int cycles = 0, acquisitions = 0;
+    static QByteArray frame(uint8_t tag, uint16_t code, int size) {
+        QByteArray a(size, '\0');
+        a[2] = a[3] = char(tag);
+        a[4] = char(code >> 8);
+        a[5] = char(code & 0xff);
+        return a;
+    }
+    void queue(QByteArray a) {
+        a[0] = char(a.size());
+        a[1] = char(checksum(a));
+        pending += a;
+    }
+    bool write(const QByteArray &b, int ms, QString *e) override {
+        Fake::write(b, ms, e);
+        if (qEnvironmentVariableIsSet("FAKE_TRACE")) fprintf(stderr, "> %s\n", b.toHex().constData());
+        const uint16_t c = getShort(b, 4);
+        const uint8_t tag = uint8_t(b[2]);
+        if ((c == 0x0319 || c == 0x0325 || c == 0x0335) && tag == 1) {
+            const uint8_t t = uint8_t(b[12]);
+            kind[t] = c;
+            if (c == 0x0335) {
+                double f;
+                const QByteArray d = b.mid(16, 8);
+                uint64_t u = 0;
+                for (char x : d) u = (u << 8) | uint8_t(x);
+                std::memcpy(&f, &u, 8);
+                freq[t] = f;
+                amp[t] = getFloat(b, 36);
+                auto dbl = [&](int at) {
+                    uint64_t v = 0;
+                    for (char x : b.mid(at, 8)) v = (v << 8) | uint8_t(x);
+                    double r;
+                    std::memcpy(&r, &v, 8);
+                    return r;
+                };
+                perCycle[t] = getShort(b, 14);
+                stride[t] = int(std::lround(perCycle[t] * f * dbl(24) * getInt(b, 32)));
+            }
+        }
+        if (c == 0x0503) {
+            const int k = kind.value(tag);
+            if (k == 0x0319) {
+                QByteArray p = frame(tag, 0x0801, 0x30);
+                putFloat(p, 0x18, 1e-9f);
+                putFloat(p, 0x1c, 0.0f);
+                queue(p);
+                queue(frame(tag, 0x050a, 8));
+            } else if (k == 0x0325) {
+                for (int i = 0; i < 3; ++i) {
+                    QByteArray p = frame(tag, 0x1201, 0x30);
+                    putInt(p, 0x08, i);
+                    putFloat(p, 0x1c, 2e-6f);
+                    queue(p);
+                }
+                queue(frame(tag, 0x050a, 8));
+            } else if (k == 0x0335) {
+                streaming = tag;
+                cycles = 0;
+                ++acquisitions;
+            }
+        }
+        if (c == 0x0504 && tag == streaming) {
+            streaming = 0;
+            queue(frame(tag, 0x050a, 8));
+        }
+        return true;
+    }
+    QByteArray read(int ms, QString *e) override {
+        if (streaming && cycles < 200) {
+            const int n = perCycle[streaming], S = stride[streaming];
+            for (int j = 0; j < n; ++j) {
+                const double ph = 2 * M_PI * double((int64_t(j) * S) % n) / n;
+                const double v = amp[streaming] * std::sqrt(2.0) * std::sin(ph);
+                QByteArray s = frame(streaming, 0x0d01, 26);
+                s[8] = char(j >> 8);
+                s[9] = char(j & 0xff);
+                putFloat(s, 12, float(v / ohms));
+                putFloat(s, 16, float(v));
+                queue(s);
+            }
+            ++cycles;
+        }
+        return Fake::read(ms, e);
     }
 };
 }  // namespace
@@ -495,9 +593,9 @@ private slots:
         QVERIFY(eisPrecise(v, i, t, 0.001));
         QVERIFY(!eisPrecise(noisy, i, t, 0.001));
         QVERIFY(std::fabs(eisRms(v, t) - 0.01 / std::sqrt(2.0)) < 1e-9);
-        // the 2 kOhm calibration cell calibrates the 8.9 uA to 8.9 mA ranges; a forced range is kept
-        for (int r = 4; r <= 12; ++r) QCOMPARE(ieCalibrationAmplitude(2000, r) > 0, r >= 7 && r <= 10);
-        QVERIFY(ieCalibrationAmplitude(2000, 9) <= 1.0);
+        // the 2 kOhm calibration cell calibrates the 8.9 uA to 887 uA ranges; a forced range is kept
+        for (int r = 4; r <= 12; ++r) QCOMPARE(ieCalibrationAmplitude(2000, r) > 0, r >= 7 && r <= 9);
+        QVERIFY(ieCalibrationAmplitude(2000, 9) <= kEisMaxAmplitude);
         st.gain = 1;
         QCOMPARE(eisChoose(st, 1.0, 0.01, lim, ac, 9).ieRange, 9);
     }
@@ -574,27 +672,76 @@ private slots:
         QVERIFY(constSignal(cal(), 3, 0.1f, 10.0f, 0.1f, &sig, &e));
         QVERIFY(!link.send(sig, nullptr, 100, &e));
         QVERIFY(!link.send(create(MakeConst, 3), nullptr, 100, &e));
-        QVERIFY(echem::G1010Instrument::confirmedCodes().isEmpty());
+        for (uint16_t c : {0x0311, 0x0313, 0x0345, 0x0347, 0x034d, 0x034f, 0x0b02, 0x1b01, 0x1d01})   // never seen on it
+            QVERIFY(!echem::G1010Instrument::confirmedCodes().contains(c));
         echem::G1010Instrument inst;
         echem::Step s;
         std::atomic_bool stop{false};
         QVERIFY(!inst.run(s, 0, [](const echem::Point &) {}, stop, &e));
     }
 
-    // once measuring is on: every message any plan makes must be one confirmed on the instrument
+
+    // the whole EIS path against a simulated resistor: calibration of the ranges the 2 kOhm cell suits, then an EIS
+    // whose points are the resistor
+    void eisRunOnResistor() {
+        const bool was = qEnvironmentVariableIsSet("LIBREECHEM_1010E_TRIAL");
+        qputenv("LIBREECHEM_1010E_TRIAL", "1");
+        QStandardPaths::setTestModeEnabled(true);
+        QSettings().remove(QStringLiteral("g1010"));
+        auto *fake = new EisFake;
+        fake->filters = false;
+        echem::G1010Instrument inst;
+        inst.setFrequencyPause(0);
+        QString e;
+        QVERIFY2(inst.connectOver(std::unique_ptr<echem::G1010Link::Transport>(fake), &e), qPrintable(e));
+        std::atomic_bool stop{false};
+        QVector<int> done;
+        int points = 0;
+        QVERIFY2(inst.calibrateCurrentRanges(2000, [&](int, double) { ++points; }, stop, &done, &e), qPrintable(e));
+        QCOMPARE(done, QVector<int>({7, 8, 9}));
+        QVERIFY(points > 40);
+        echem::Step s;
+        s.kind = echem::Technique::Eis;
+        s.fStart = 1e4;
+        s.fEnd = 10;
+        s.perDecade = 2;
+        s.vacMv = 10;
+        s.vsOcp = true;
+        QVector<echem::Point> got;
+        fake->acquisitions = 0;
+        QVERIFY2(inst.run(s, 0, [&](const echem::Point &p) { got << p; }, stop, &e), qPrintable(e));
+        QCOMPARE(got.size(), 7);
+        QCOMPARE(fake->acquisitions, 8);   // the first frequency twice
+        for (const auto &p : got) QVERIFY2(std::abs(std::abs(p.z) / 2000 - 1) < 0.02, qPrintable(QString::number(std::abs(p.z))));
+        QSettings().remove(QStringLiteral("g1010"));
+        if (!was) qunsetenv("LIBREECHEM_1010E_TRIAL");
+    }
+
+    // with the trial switch: CA, open circuit and EIS plans use confirmed messages only; sweeps are refused
     void plansUseConfirmedCodesOnly() {
-        if (!echem::G1010Instrument::experimentsEnabled()) QSKIP("measuring is off until the recording confirms it");
-        const QSet<uint16_t> &ok = echem::G1010Instrument::confirmedCodes();
+        const bool was = qEnvironmentVariableIsSet("LIBREECHEM_1010E_TRIAL");
+        qputenv("LIBREECHEM_1010E_TRIAL", "1");
+        QVERIFY(echem::G1010Instrument::experimentsEnabled());
         for (echem::Technique t : {echem::Technique::Ocp, echem::Technique::Hold, echem::Technique::Sweep, echem::Technique::Eis}) {
             echem::Step s;
             s.kind = t;
             s.vsOcp = false;
+            s.duration = 10;
+            s.interval = 0.1;
             Plan p;
             QString e;
-            if (!planStep(s, 0, cal(), PlanOptions(), &p, &e)) continue;
-            for (const QByteArray &m : p.setup + p.start + p.stop + p.teardown)
-                QVERIFY2(ok.contains(getShort(m, 4)), qPrintable(QString::number(getShort(m, 4), 16)));
+            QVERIFY2(planStep(s, 0, cal(), PlanOptions(), &p, &e), qPrintable(e));
+            QCOMPARE(echem::G1010Instrument::planConfirmed(p), t != echem::Technique::Sweep);
         }
+        const QSet<uint16_t> &ok = echem::G1010Instrument::confirmedCodes();
+        EisChoice ch;
+        ch.cycMax = 8;
+        ch.amplitude = 0.01f;
+        for (const QByteArray &m : eisMainBlock(0.1f, 2000) + eisMeasureI(3, 4) + eisMeasureIDone(3) + eisAcquire(ch, 100, 5, 3) +
+                                       eisEnd(5, 4))
+            QVERIFY2(ok.contains(getShort(m, 4)), qPrintable(QString::number(getShort(m, 4), 16)));
+        if (!was) qunsetenv("LIBREECHEM_1010E_TRIAL");
+        QVERIFY(was || !echem::G1010Instrument::experimentsEnabled());
     }
 
     // byte-for-byte vectors from the vendor software on the instrument: settings -> the message it sent
