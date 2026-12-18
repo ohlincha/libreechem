@@ -87,6 +87,27 @@ private slots:
         for (const Quantity &q : r.values) perRate |= q.name.contains(QStringLiteral(" mA"));
         QVERIFY(perRate);
     }
+    void loneFirstDischarge() {
+        // BTS's cycle 1 is often only the first discharge of a cell built charged; the cycles after it run charge ->
+        // discharge, so the capacity is the discharge's
+        const CyclerData full = cells({{1e-3, 0.99e-3, 5e-4}, {1e-3, 0.98e-3, 5e-4}, {1e-3, 0.97e-3, 5e-4},
+                                       {1e-3, 0.96e-3, 5e-4}, {1e-3, 0.95e-3, 5e-4}});
+        CyclerData d;
+        for (int k = 0; k < full.size(); ++k) {
+            if (full.cycle[k] == 1 && full.kind[k] == CycStep::CcCharge) continue;
+            d.cycle << full.cycle[k], d.step << full.step[k], d.stepCount << full.stepCount[k], d.kind << full.kind[k];
+            d.t << full.t[k], d.stepT << full.stepT[k], d.v << full.v[k], d.i << full.i[k];
+            d.qCharge << full.qCharge[k], d.qDischarge << full.qDischarge[k], d.eCharge << full.eCharge[k], d.eDischarge << full.eDischarge[k];
+        }
+        CyclingInput in;
+        in.data = d;
+        CyclingDetail det;
+        const Result r = cycling(in, &det);
+        QVERIFY(!det.rows.first().complete);
+        QVERIFY(det.chargeFirst);
+        QVERIFY(hasValue(r, "Discharge capacity, cycle 2"));
+        QVERIFY(!hasValue(r, "Charge capacity, cycle"));
+    }
     void stoppedEarly() {
         CyclerData d = sim(5, false, false);
         // cut part-way through the last discharge

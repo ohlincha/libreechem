@@ -76,7 +76,7 @@ Result cycling(const CyclingInput &in, CyclingDetail *detail) {
     for (const QString &a : d.assumptions) r.findings << make(Finding::Note, a);
     const int n = d.size();
     if (n < 2 || !hasCyclingColumns(d)) {
-        r.findings << make(Finding::Stop, QStringLiteral("No cycling data in this file."));
+        r.findings << make(Finding::Stop, in.running ? QStringLiteral("No cycling data yet.") : QStringLiteral("No cycling data in this file."));
         if (detail) *detail = det;
         return r;
     }
@@ -158,9 +158,13 @@ Result cycling(const CyclingInput &in, CyclingDetail *detail) {
             row.ce = qin > 0 ? qout / qin : kNaN;
             row.ee = ein > 0 && eout > 0 ? eout / ein : kNaN;
         }
-        if (!firstDone) det.chargeFirst = row.chargeFirst, firstDone = true;
         det.rows << row;
     }
+    // the test's direction: that of its first complete cycle (a lone discharge before it, as BTS's cycle 1 often is when
+    // the cell is first brought down, says nothing about how the cycles run); else that of the first cycle
+    for (const CycleRow &row : det.rows)
+        if (!firstDone && row.complete) det.chargeFirst = row.chargeFirst, firstDone = true;
+    if (!firstDone && !det.rows.isEmpty()) det.chargeFirst = det.rows.first().chargeFirst;
     // the last cycle: still running, or cut short (its second half far below the cycle before): not a cycle to report
     if (det.rows.size() >= 1 && det.rows.last().complete) {
         CycleRow &l = det.rows.last();
@@ -182,8 +186,12 @@ Result cycling(const CyclingInput &in, CyclingDetail *detail) {
     for (int k = 0; k < det.rows.size(); ++k)
         if (det.rows[k].complete) complete << k;
     if (complete.isEmpty()) {
-        r.findings << make(Finding::Stop, QStringLiteral("No complete cycle (a charge and a discharge) in this file."),
-                           QStringLiteral("Open a file with at least one full cycle."));
+        if (in.running)
+            r.findings << make(Finding::Stop, QStringLiteral("No complete cycle (a charge and a discharge) yet."),
+                               QStringLiteral("Results appear once a full cycle is in."));
+        else
+            r.findings << make(Finding::Stop, QStringLiteral("No complete cycle (a charge and a discharge) in this file."),
+                               QStringLiteral("Open a file with at least one full cycle."));
         if (detail) *detail = det;
         return r;
     }
@@ -477,7 +485,9 @@ Result cycling(const CyclingInput &in, CyclingDetail *detail) {
                 if (!det.outliers.isEmpty()) {
                     QStringList c;
                     for (int o : det.outliers) c << QString::number(o);
-                    r.findings << make(Finding::Warning, QStringLiteral("Cycle %1 lies far off the fade trend.").arg(c.join(QStringLiteral(", "))),
+                    r.findings << make(Finding::Warning, (c.size() == 1 ? QStringLiteral("Cycle %1 lies far off the fade trend.").arg(c.first())
+                                                     : QStringLiteral("Cycles %1 and %2 lie far off the fade trend.")
+                                                           .arg(c.mid(0, c.size() - 1).join(QStringLiteral(", ")), c.last())),
                                        QStringLiteral("Look at those cycles (pause, temperature, contact); they are kept in the fit."));
                 }
             }

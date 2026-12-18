@@ -213,6 +213,8 @@ public:
     void setVoltageLimits(const BtsTestKey &key, const StepVoltageLimits &limits);
     QStringList mergedFiles(const BtsTestKey &k) const;
     BtsStats stats() const;
+    // a test heard whose first records (from before listening began) are still missing
+    bool historyMissing() const;
     bool unknownChanged() { const bool c = unknownChanged_; unknownChanged_ = false; return c; }
 
 private:

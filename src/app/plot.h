@@ -50,6 +50,7 @@ protected:
 
 private:
     QRectF area() const;
+    int tickLabelWidth(double lo, double hi) const;   // px of the widest y tick label
     double tx(double v) const { return m_logX ? std::log10(v) : v; }
     double ty(double v) const { return m_logY ? std::log10(v) : v; }
     bool usable(const QPointF &p) const;

@@ -46,7 +46,9 @@ CyclerData btsRecordsToData(QVector<BtsRecord> records);
 class BtsFileHistory {
 public:
     struct Options {
-        int recentHours = 6;   // at the first look, only files changed this recently (0: all)
+        int recentHours = 6;   // at the first look, files changed this recently; older ones later, a few per look,
+                               // while a test heard still lacks its start (a long step leaves its file untouched)
+        int oldPerPoll = 4;
         int retrySeconds = 120;   // a file not matched yet is read again after this long if new records were heard
     };
     explicit BtsFileHistory(const QString &root) : BtsFileHistory(root, Options()) {}
@@ -69,6 +71,7 @@ private:
         qint64 recordsAtTry = -1;
         int failures = 0;
         bool ignore = false;     // not a data file (log, step or runInfo part), or a format not read
+        bool old = false;        // untouched for longer than recentHours at the first look: read only if a test lacks history
         bool pending = false;    // read, but no test heard fits yet
         std::optional<BtsTestKey> key;
         QMap<QString, QPair<qint64, qint64>> parts;

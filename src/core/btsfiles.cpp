@@ -493,7 +493,7 @@ void BtsFileHistory::poll(BtsListener &listener, std::mutex &mx, qint64 nowMs, c
             }
             if (!partsQuiet) continue;
             if (isNew && first && o_.recentHours > 0 && nowMs - mtime > qint64(o_.recentHours) * 3600000) {
-                s.size = size, s.mtime = mtime, s.ignore = true;   // old: a test that is not running
+                s.size = size, s.mtime = mtime, s.ignore = true, s.old = true;   // old: probably a test not running
                 continue;
             }
             bool due = changed;
@@ -503,6 +503,7 @@ void BtsFileHistory::poll(BtsListener &listener, std::mutex &mx, qint64 nowMs, c
             }
             if (changed) {
                 s.ignore = false;
+                s.old = false;
                 s.failures = 0;
                 if (s.key) {
                     {
@@ -523,6 +524,32 @@ void BtsFileHistory::poll(BtsListener &listener, std::mutex &mx, qint64 nowMs, c
             if (!due || s.ignore) continue;
             s.lastTry = nowMs;
             s.recordsAtTry = heard;
+            if (ext == QLatin1String("ndc")) handleNdc(path, s, listener, mx);
+            else if (ext == QLatin1String("ndax")) handleNdax(path, s, listener, mx);
+            else handleRaw(path, s, listener, mx);
+        }
+    }
+    // files left aside as old: a test in one long step has a file untouched for hours; read them, newest first, while a
+    // test heard still lacks its start
+    bool wanted = false;
+    {
+        std::lock_guard<std::mutex> g(mx);
+        wanted = listener.historyMissing();
+    }
+    if (wanted && !first) {
+        std::vector<std::pair<qint64, QString>> old;
+        for (const auto &e : seen_)
+            if (e.second.old && present.contains(e.first)) old.emplace_back(e.second.mtime, e.first);
+        std::sort(old.begin(), old.end(), std::greater<>());
+        for (size_t k = 0; k < old.size() && int(k) < o_.oldPerPoll; ++k) {
+            if (stop && *stop) return;
+            const QString &path = old[k].second;
+            Seen &s = seen_[path];
+            s.old = false;
+            s.ignore = false;
+            s.lastTry = nowMs;
+            s.recordsAtTry = heard;
+            const QString ext = QFileInfo(path).suffix().toLower();
             if (ext == QLatin1String("ndc")) handleNdc(path, s, listener, mx);
             else if (ext == QLatin1String("ndax")) handleNdax(path, s, listener, mx);
             else handleRaw(path, s, listener, mx);
