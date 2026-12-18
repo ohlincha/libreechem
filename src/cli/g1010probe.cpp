@@ -27,6 +27,40 @@ using namespace echem;
 
 namespace {
 
+// --eisz: hex 0x0d01 frames of one acquisition on stdin (after a line "f <Hz>"); prints |Z| and the phase as runEis
+// computes them (the first cycle skipped, whole cycles summed)
+int eisZ() {
+    using namespace g1010;
+    char line[512];
+    double f = 0;
+    std::vector<double> vs, is, vc, ic;
+    EisTiming e;
+    int filled = 0, cycles = 0;
+    while (std::fgets(line, sizeof line, stdin)) {
+        if (line[0] == 'f') {
+            f = std::atof(line + 1);
+            e = eisTiming(f);
+            vs.assign(e.perCycle, 0);
+            is.assign(e.perCycle, 0);
+            vc.assign(e.perCycle, 0);
+            ic.assign(e.perCycle, 0);
+            continue;
+        }
+        EisSample x;
+        if (!e.perCycle || !parseEisSample(QByteArray::fromHex(QByteArray(line).trimmed()), &x) || x.index != filled) continue;
+        vc[x.index] = x.v;
+        ic[x.index] = x.i;
+        if (++filled == e.perCycle) {
+            if (cycles++ >= 1)
+                for (int j = 0; j < e.perCycle; ++j) vs[j] += vc[j], is[j] += ic[j];
+            filled = 0;
+        }
+    }
+    const auto z = eisImpedance(vs, is, e);
+    std::printf("%.6g %.6g %d %.9g\n", std::abs(z), std::arg(z) * 180 / 3.14159265358979323846, cycles, e.frequency);
+    return 0;
+}
+
 int encodeOnly(const QString &json) {
     using namespace g1010;
     const QJsonObject o = QJsonDocument::fromJson(json.toUtf8()).object();
@@ -188,6 +222,7 @@ int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
     const QStringList a = app.arguments();
     if (int i = int(a.indexOf(QStringLiteral("--encode"))); i > 0 && i + 1 < a.size()) return encodeOnly(a[i + 1]);
+    if (a.contains(QStringLiteral("--eisz"))) return eisZ();
     double seconds = 5;
     if (int i = int(a.indexOf(QStringLiteral("--listen"))); i > 0 && i + 1 < a.size()) seconds = a[i + 1].toDouble();
     const QStringList found = UsbLink::find(0x0bd8, 0x0030);
