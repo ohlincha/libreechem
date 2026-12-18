@@ -50,7 +50,7 @@ public:
                                // while a test heard still lacks its start (a long step leaves its file untouched)
         int oldPerPoll = 4;
         qint64 oldBytesPerPoll = 64LL << 20;
-        int retrySeconds = 120;   // a file not matched yet is read again after this long if new records were heard
+        int retrySeconds = 30;    // a file not matched yet is read again after this long if new records were heard
     };
     explicit BtsFileHistory(const QString &root) : BtsFileHistory(root, Options()) {}
     BtsFileHistory(const QString &root, const Options &o);
