@@ -480,6 +480,19 @@ bool parseDataPoint(const QByteArray &b, DataPoint *p) {
     return true;
 }
 
+std::complex<double> eisImpedance(const std::vector<double> &vs, const std::vector<double> &is, const EisTiming &e) {
+    const int n = e.perCycle;
+    std::complex<double> sv, si;
+    if (n <= 0 || int(vs.size()) < n || int(is.size()) < n) return {};
+    for (int j = 0; j < n; ++j) {
+        const double ph = 2 * 3.14159265358979323846 * double((int64_t(j) * e.stride) % n) / n;
+        const std::complex<double> w(std::cos(ph), -std::sin(ph));
+        sv += vs[j] * w;
+        si += is[j] * w;
+    }
+    return std::abs(si) > 0 ? sv / si : std::complex<double>();
+}
+
 bool parseEisSample(const QByteArray &b, EisSample *s) {
     if (b.size() < 26 || getShort(b, 4) != 0x0d01) return false;
     s->index = getShort(b, 8);

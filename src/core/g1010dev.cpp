@@ -442,14 +442,13 @@ bool G1010Instrument::runEis(const Plan &p, const Step &s, const std::function<v
         for (const QByteArray &m : eisStart(p.dtaqTag, f, amplitude))
             if (!(ok = link_->send(m, nullptr, 5000, error))) break;
         // one-bin Fourier transform of current and potential over the whole cycles after the first (settling)
-        std::complex<double> sv, si;
         int done = 0;
         const int n = e.perCycle;
         QElapsedTimer clock, quiet;
         clock.start();
         quiet.start();
         const double cycleS = 1.0 / e.frequency;
-        std::vector<double> iv(n), vv(n);
+        std::vector<double> iv(n), vv(n), vSum(n), iSum(n);
         int filled = 0;
         while (ok && !stop && done < cycles) {
             if (!link_->poll(50, error)) {
@@ -465,14 +464,8 @@ bool G1010Instrument::runEis(const Plan &p, const Step &s, const std::function<v
                 vv[x.index] = x.v;
                 ++filled;
                 if (x.index + 1 == n && filled == n) {
-                    if (done >= 1) {   // the first cycle settles
-                        for (int j = 0; j < n; ++j) {
-                            const double ph = 2 * 3.14159265358979323846 * double((int64_t(j) * e.stride) % n) / n;
-                            const std::complex<double> w(std::cos(ph), -std::sin(ph));
-                            sv += vv[j] * w;
-                            si += iv[j] * w;
-                        }
-                    }
+                    if (done >= 1)   // the first cycle settles
+                        for (int j = 0; j < n; ++j) vSum[j] += vv[j], iSum[j] += iv[j];
                     filled = 0;
                     if (++done == cycles) break;
                 }
@@ -485,14 +478,15 @@ bool G1010Instrument::runEis(const Plan &p, const Step &s, const std::function<v
         }
         if (!ok) return false;   // the plan's stop and teardown release the last one
         if (stop) return true;
-        if (!(std::abs(si) > 0)) {
+        const std::complex<double> z = eisImpedance(vSum, iSum, e);
+        if (!(std::abs(z) > 0)) {
             *error = QStringLiteral("No measurable AC current.");
             return false;
         }
         {
             Point pt;
             pt.f = e.frequency;
-            pt.z = sv / si;
+            pt.z = z;
             pt.t = clock.elapsed() / 1e3;
             onPoint(pt);
         }

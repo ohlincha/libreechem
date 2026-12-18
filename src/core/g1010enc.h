@@ -1,5 +1,7 @@
 #pragma once
 #include <cmath>
+#include <complex>
+#include <vector>
 // Interface 1010E experiment messages: our own encoder for the potentiostat's signals (what it applies) and data
 // acquisitions (what it measures), and the plan of messages for each technique LibreEchem runs.
 //
@@ -149,6 +151,9 @@ struct EisSample {
     float i = 0, v = 0, third = 0;
 };
 bool parseEisSample(const QByteArray &frame, EisSample *s);
+// Z = V/I at the frequency from whole cycles of samples (v[j], i[j] for j = 0 .. perCycle-1, summed over cycles):
+// sample j sits at phase j × stride / perCycle of a cycle
+std::complex<double> eisImpedance(const std::vector<double> &vSum, const std::vector<double> &iSum, const EisTiming &e);
 
 // ---- plans ----------------------------------------------------------------------------------------------------
 // The messages for one step, in order, as the vendor software sends them for the same experiment: making the objects,
