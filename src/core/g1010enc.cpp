@@ -577,7 +577,7 @@ QVector<QByteArray> setVoltage(float volts) {
 }
 
 QByteArray create(Create kind, uint8_t tag, int32_t chronoType) {
-    const bool small = kind == MakeConst || kind == MakeRamp || kind == MakeUpdn || kind == MakeDstep;
+    const bool small = kind == MakeConst || kind == MakeRamp || kind == MakeUpdn || kind == MakeDstep || kind == MakeRupdn;
     static const auto codes = planCodes();
     if (!codes.contains(kind) || tag < 3) return {};
     QByteArray f = fields(small ? 2 : 8);
@@ -622,7 +622,7 @@ bool constSignal(const Calibration &c, uint8_t tag, float volts, float seconds, 
 }
 
 bool dstepSignal(const Calibration &c, uint8_t tag, const float v[3], const float t[3], float period, QByteArray *out,
-                 QString *error) {
+                 QString *error, int32_t gstatRange) {
     Timebase tb;
     if (!sampleOk(period, c, &tb, error)) return false;
     uint32_t n[3];
@@ -655,7 +655,7 @@ bool dstepSignal(const Calibration &c, uint8_t tag, const float v[3], const floa
     for (int k = 0; k < 3; ++k) putInt(f, 0x10 + 4 * k, int32_t(n[k]));
     putFloat(f, 0x1c, mid);
     putInt(f, 0x20, r);   // assumed next to the middle as in the other signals (0 in every VM run; CA-3/CA-5 tell)
-    // 0x24: current range (galvanostatic only)
+    if (gstatRange >= 0) putInt(f, 0x24, gstatRange);   // the current range (galvanostatic only; CP-1/CP-2)
     putTimebase(f, 0x28, tb);
     *out = order(tag, 0x1901, f);
     return true;
@@ -744,6 +744,109 @@ bool updnSignal(const Calibration &c, uint8_t tag, float vInit, float vApex, flo
     putInt(f, 0x48, range);
     putTimebase(f, 0x4c, tb);
     *out = order(tag, 0x1d01, f);
+    return true;
+}
+
+// galvanostatic control (CP-1, CP-2 of the 12-18 recording): the range's resistor R = cal × (1e7 / 10^(r-4)) × 30
+// in single precision, the signal's volts I / (1 / R)
+namespace {
+float gstatOhms(int32_t r, const float *ieRes) {
+    const float cal = ieRes ? ieRes[r] : 1.0f;
+    return float(cal * float(1e7 / std::pow(10.0, r - 4))) * 30.0f;
+}
+}  // namespace
+
+int32_t gstatRange(float amps, const float *ieRes) {
+    if (!std::isfinite(amps)) return -1;
+    for (int32_t r = 4; r <= 12; ++r) {
+        const float g = 1.0f / gstatOhms(r, ieRes);
+        if (std::fabs(amps) <= std::fabs(g) * float(r == 12 ? 30720u : 26624u) * 1e-4f) return r;
+    }
+    return -1;
+}
+
+float gstatVolts(float amps, int32_t range, const float *ieRes) {
+    const float ratio = 1.0f / gstatOhms(range, ieRes);
+    return amps / ratio;
+}
+
+bool rupdnSignal(const Calibration &c, uint8_t tag, const float vtx[4], const float rates[3], float period, int32_t cycles,
+                 QByteArray *out, QString *error) {
+    Timebase tb;
+    if (!sampleOk(period, c, &tb, error)) return false;
+    for (int k = 0; k < 4; ++k)
+        if (!std::isfinite(vtx[k])) {
+            if (error) *error = QStringLiteral("Invalid sweep settings.");
+            return false;
+        }
+    for (int k = 0; k < 3; ++k)
+        if (!std::isfinite(rates[k]) || rates[k] == 0) {
+            if (error) *error = QStringLiteral("Invalid sweep settings.");
+            return false;
+        }
+    if (cycles < 1 || cycles > 100000) {
+        if (error) *error = QStringLiteral("Invalid number of cycles.");
+        return false;
+    }
+    float L[4] = {vtx[0], vtx[1], vtx[2], vtx[3]};
+    float vmax = L[0], vmin = L[0];
+    for (int k = 1; k < 4; ++k) vmax = std::max(vmax, L[k]), vmin = std::min(vmin, L[k]);
+    if (!withinLimits(c.model, vmin, vmax, error)) return false;
+    const Split sp = splitQuantised(c, 0.5f * (vmin + vmax));
+    const int32_t range = scanRange(c, vmax - sp.coarse, vmin - sp.coarse);
+    if (range < 0) {
+        if (error) *error = QStringLiteral("The sweep's potentials are too far apart.");
+        return false;
+    }
+    // the three segments L[i] -> L[i+1]; the vendor's DLL swaps the two apexes once if the first two segments are not
+    // one up and one down
+    int32_t active[3];
+    float rate[3], step[3] = {0, 0, 0}, hi[3], lo[3];
+    auto segments = [&]() {
+        for (int i = 0; i < 3; ++i) {
+            if (L[i] == L[i + 1]) {
+                active[i] = 0, rate[i] = 0;
+            } else {
+                active[i] = 1;
+                rate[i] = float(std::fabs(double(rates[i])));
+                if (L[i + 1] - L[i] < 0) rate[i] = -rate[i];
+                step[i] = tb.period * rate[i];
+            }
+            const float a = float(std::fabs(double(step[i])));
+            hi[i] = a * 0.55f + L[i + 1];
+            lo[i] = L[i + 1] - a * 0.55f;
+        }
+        return active[0] && active[1] && !((rate[0] > 0 && rate[1] > 0) || (rate[0] < 0 && rate[1] < 0));
+    };
+    if (!segments()) {
+        std::swap(L[1], L[2]);
+        if (!segments()) {
+            if (error) *error = QStringLiteral("The sweep's vertices do not make a cycle.");
+            return false;
+        }
+    }
+    for (int i = 0; i < 3; ++i)
+        if (active[i] && (!std::isfinite(step[i]) || double(c.fine[range]) > std::fabs(double(step[i])))) {
+            if (error) *error = QStringLiteral("The potential step per point is smaller than the instrument can set.");
+            return false;
+        }
+    QByteArray f = fields(124);
+    for (int k = 0; k < 4; ++k) putFloat(f, 4 * k, L[k] - sp.coarse);
+    for (int i = 0; i < 3; ++i) {
+        putInt(f, 0x10 + 4 * i, 1);   // points held at the vertex: trunc(0 s / T) + 1
+        putInt(f, 0x1c + 4 * i, 1);   // hold flags
+        putInt(f, 0x28 + 4 * i, active[i]);
+        putFloat(f, 0x34 + 4 * i, step[i]);
+        putFloat(f, 0x40 + 8 * i, hi[i] - sp.coarse);
+        putFloat(f, 0x44 + 8 * i, lo[i] - sp.coarse);
+    }
+    putFloat(f, 0x58, L[0] - sp.coarse);
+    putInt(f, 0x5c, cycles);
+    // 0x60: current range (galvanostatic only)
+    putFloat(f, 0x64, sp.coarse);
+    putInt(f, 0x68, range);
+    putTimebase(f, 0x6c, tb);
+    *out = order(tag, 0x1e01, f);
     return true;
 }
 
@@ -886,7 +989,9 @@ bool parseDataPoint(const QByteArray &b, DataPoint *p) {
         p->temp = getFloat(b, 0x2c);
         return true;
     }
-    if (b.size() < 0x30 || getShort(b, 4) != PointCode) return false;
+    const bool cv = getShort(b, 4) == 0x1301;   // CV points: the chrono layout, the curve at 0x30 (12-18 CV-1/CV-2)
+    if (b.size() < 0x30 || (getShort(b, 4) != PointCode && !cv)) return false;
+    *p = DataPoint();
     p->index = getUInt(b, 0x08);
     p->ieRange = uint8_t(b[0x0c]);
     p->t = getFloat(b, 0x10);
@@ -898,7 +1003,8 @@ bool parseDataPoint(const QByteArray &b, DataPoint *p) {
     p->overload = uint16_t(~getShort(b, 0x28) & 0x1fff);   // active low (12-18: 0x1fff on clean points)
     p->stopTest = getShort(b, 0x2a);
     p->temp = getFloat(b, 0x2c);
-    p->q = b.size() >= 0x34 ? getFloat(b, 0x30) : 0.0f;
+    if (cv) p->segment = b.size() >= 0x34 ? int32_t(getUInt(b, 0x30)) : 0;
+    else p->q = b.size() >= 0x34 ? getFloat(b, 0x30) : 0.0f;
     return true;
 }
 
@@ -1001,7 +1107,7 @@ namespace {
 
 // the chronoamperometry acquisition's settings as Framework sends them: cleared, the configuration request, then
 // its stop tests one by one (the values are the same in every CA of the recording, whatever the current range)
-QVector<QByteArray> caDtaqSettings(uint8_t tag, float currentLimit) {
+QVector<QByteArray> caDtaqSettings(uint8_t tag, float lower, float upper) {
     QByteArray cfg = fields(12);
     putInt(cfg, 0, 1);
     putInt(cfg, 8, 1);
@@ -1013,10 +1119,10 @@ QVector<QByteArray> caDtaqSettings(uint8_t tag, float currentLimit) {
     putInt(f, 56, 50);
     v << order(tag, 0x0902, f);
     putInt(f, 4, 1);
-    putFloat(f, 32, -currentLimit);
+    putFloat(f, 32, lower);   // CA: current, CP: potential (CP-1: -1, +1 V)
     v << order(tag, 0x0902, f);
     putInt(f, 4, 3);
-    putFloat(f, 36, currentLimit);
+    putFloat(f, 36, upper);
     v << order(tag, 0x0902, f);
     return v;
 }
@@ -1070,7 +1176,7 @@ bool caPlan(const Calibration &c, const float v[3], const float t[3], float peri
     s += objectReads();
     s << create(MakeDstep, p.signalTag) << sig << attachSignal(p.signalTag);
     s << create(MakeChrono, p.dtaqTag, ChronoAmp);
-    s += caDtaqSettings(p.dtaqTag, o.caCurrentLimit);
+    s += caDtaqSettings(p.dtaqTag, -o.caCurrentLimit, o.caCurrentLimit);
     s << initSignal() << withDuty(sig, lineDuty(tb.duty, tb.period, o.lineHz)) << pstatInt(Cell, CellOn);
     p.start = startDtaq(p.dtaqTag);
     p.period = tb.period;
@@ -1088,6 +1194,7 @@ bool caPlan(const Calibration &c, const float v[3], const float t[3], float peri
     p.teardownDone = closeRun(p.signalTag);
     p.teardownDone << destroy(MakeDstep, p.signalTag);
     p.teardownDone += releaseDtaq(MakeChrono, p.dtaqTag, false);
+    applyCtrlMode(&p.setup, p.ctrlMode, o.ctrlModeNow);
     *out = p;
     return true;
 }
@@ -1143,12 +1250,153 @@ bool ocpPlan(const Calibration &c, float seconds, float period, const PlanOption
     p.teardown = {order(TagPstat, 0x0471), dtaqStop(p.dtaqTag), dtaqStop(p.dtaqTag), detachDtaq(p.dtaqTag),
                   destroy(MakeOcv, p.dtaqTag), detachSignal(p.signalTag), destroy(MakeConst, p.signalTag)};
     p.teardown += closeRun(0);
+    applyCtrlMode(&p.setup, p.ctrlMode, o.ctrlModeNow);
+    *out = p;
+    return true;
+}
+
+void applyCtrlMode(QVector<QByteArray> *setup, int32_t want, int32_t now) {
+    if (want == now) return;
+    int at = 0;
+    for (int k = 0; k < setup->size(); ++k)
+        if (setup->at(k).size() >= 6 && uint8_t(setup->at(k)[2]) == TagPstat && getShort(setup->at(k), 4) == ThermoSelect) {
+            at = k + 1;
+            break;
+        }
+    setup->insert(at, pstatInt(CtrlMode, want));
+}
+
+bool cpPlan(const Calibration &c, const float amps[3], const float t[3], float period, const PlanOptions &o, Plan *out,
+            QString *error) {
+    Plan p;
+    p.signalTag = o.firstTag;
+    p.dtaqTag = uint8_t(o.firstTag + 1);
+    p.signalKind = MakeDstep;
+    p.dtaqKind = MakeChrono;
+    p.ctrlMode = 0;
+    float imax = 0;
+    for (int k = 0; k < 3; ++k) {
+        if (!std::isfinite(amps[k])) {
+            if (error) *error = QStringLiteral("Invalid current.");
+            return false;
+        }
+        imax = std::max(imax, std::fabs(amps[k]));
+    }
+    const int32_t range = gstatRange(imax, o.ieRes);
+    if (range < 0) {
+        if (error) *error = QStringLiteral("The current is above the instrument's largest range.");
+        return false;
+    }
+    float v[3];
+    for (int k = 0; k < 3; ++k) v[k] = gstatVolts(amps[k], range, o.ieRes);
+    QByteArray sig;
+    if (!dstepSignal(c, p.signalTag, v, t, period, &sig, error, range)) return false;
+    if (!(o.cpVoltLimit > 0 && o.cpVoltLimit <= 12)) {
+        if (error) *error = QStringLiteral("Invalid potential limit.");
+        return false;
+    }
+    Timebase tb;
+    timebase(period, c.duty, &tb);
+    const double hz = 1.0 / double(tb.period);
+    PstatBlock b;
+    b.filter = ichFilterIndex(hz);
+    b.ieRange = 11;   // Framework's CP sets 11 whatever the current (CP-1, CP-2); the signal carries its own range
+    b.ieAuto = 0;
+    if (b.filter != vchFilterIndex(hz)) {
+        if (error) *error = QStringLiteral("This sample period sits on a filter limit; choose another.");
+        return false;
+    }
+    QVector<QByteArray> &s = p.setup;
+    s += preRunReads("PHE200");
+    s += pstatBlock(b);
+    s << create(MakeDstep, p.signalTag) << sig << attachSignal(p.signalTag);
+    s << create(MakeChrono, p.dtaqTag, ChronoPot);
+    s += caDtaqSettings(p.dtaqTag, -o.cpVoltLimit, o.cpVoltLimit);
+    s << initSignal() << withDuty(sig, lineDuty(tb.duty, tb.period, o.lineHz));
+    s += objectReads();
+    s << pstatInt(Cell, CellOn);
+    p.start = startDtaq(p.dtaqTag);
+    p.period = tb.period;
+    p.expectedPoints = uint32_t(getInt(sig, 0x14));
+    // stopped by the user or ended by the instrument: as chronoamperometry (the same objects)
+    p.stop = {dtaqStop(p.dtaqTag), pstatInt(Cell, CellOff), dtaqStop(p.dtaqTag)};
+    p.teardown = {order(TagPstat, 0x0471), dtaqStop(p.dtaqTag), dtaqStop(p.dtaqTag), detachDtaq(p.dtaqTag),
+                  destroy(MakeChrono, p.dtaqTag), detachSignal(p.signalTag), destroy(MakeDstep, p.signalTag)};
+    p.teardown += closeRun(0);
+    p.stopDone = stopDtaq(p.dtaqTag, false);
+    p.teardownDone = closeRun(p.signalTag);
+    p.teardownDone << destroy(MakeDstep, p.signalTag);
+    p.teardownDone += releaseDtaq(MakeChrono, p.dtaqTag, false);
+    applyCtrlMode(&p.setup, p.ctrlMode, o.ctrlModeNow);
+    *out = p;
+    return true;
+}
+
+bool cvPlan(const Calibration &c, const float v[4], float rate, float period, int32_t cycles, const PlanOptions &o,
+            Plan *out, QString *error) {
+    Plan p;
+    p.signalTag = o.firstTag;
+    p.dtaqTag = uint8_t(o.firstTag + 1);
+    p.signalKind = MakeRupdn;
+    p.dtaqKind = MakeCvDtaq;
+    const float rates[3] = {rate, rate, rate};
+    QByteArray sig;
+    if (!rupdnSignal(c, p.signalTag, v, rates, period, cycles, &sig, error)) return false;
+    Timebase tb;
+    timebase(period, c.duty, &tb);
+    const double hz = 1.0 / double(tb.period);
+    PstatBlock b;
+    b.stability = 1;
+    b.ichRangeMode = 0;
+    b.filter = ichFilterIndex(hz);
+    b.ieAuto = 0;
+    if (o.ieRange >= 0) {
+        if (o.ieRange > 15) {
+            if (error) *error = QStringLiteral("Invalid current range.");
+            return false;
+        }
+        b.ieRange = o.ieRange;   // Framework: the range for its "Max current" (CV-1: 1 mA -> 10), fixed
+    } else {
+        b.ieAuto = 1;            // ours without a stated current: automatic, from 3 mA (a setting Framework offers)
+    }
+    if (b.filter != vchFilterIndex(hz)) {
+        if (error) *error = QStringLiteral("This sample period sits on a filter limit; choose another.");
+        return false;
+    }
+    float vmax = 0;
+    for (int k = 0; k < 4; ++k) vmax = std::max(vmax, std::fabs(v[k]));
+    QVector<QByteArray> &s = p.setup;
+    // Framework's CV: no licence request; the sweep is made before the potentiostat block
+    s += preRunReads("PHE200").mid(1);
+    s << create(MakeRupdn, p.signalTag) << sig;
+    s += pstatBlock(b);
+    s << pstatInt(VchRangeMode, 0) << pstatInt(VchRange, vchRangeIndex(vmax));
+    s += objectReads();
+    QByteArray cfg = fields(12);
+    putInt(cfg, 0, 1);
+    putInt(cfg, 8, 1);
+    s << create(MakeCvDtaq, p.dtaqTag) << order(p.dtaqTag, 0x1302, fields(80)) << request(p.dtaqTag, 0x050c, cfg);
+    s << attachSignal(p.signalTag) << initSignal() << withDuty(sig, lineDuty(tb.duty, tb.period, o.lineHz))
+      << pstatInt(Cell, CellOn);
+    p.start = startDtaq(p.dtaqTag);
+    p.period = tb.period;
+    p.stop = {dtaqStop(p.dtaqTag), pstatInt(Cell, CellOff), dtaqStop(p.dtaqTag)};
+    p.teardown = {order(TagPstat, 0x0471), dtaqStop(p.dtaqTag), dtaqStop(p.dtaqTag), detachDtaq(p.dtaqTag),
+                  destroy(MakeCvDtaq, p.dtaqTag), detachSignal(p.signalTag), destroy(MakeRupdn, p.signalTag)};
+    p.teardown += closeRun(0);
+    // ended by the instrument: the cell off and Framework's close (CV-1); then our release of both objects (the
+    // messages Framework sends when its window closes: 0502 + 0323, 0353)
+    p.stopDone = stopDtaq(p.dtaqTag, false);
+    p.teardownDone = closeRun(p.signalTag);
+    p.teardownDone << destroy(MakeRupdn, p.signalTag);
+    p.teardownDone += releaseDtaq(MakeCvDtaq, p.dtaqTag, false);
+    applyCtrlMode(&p.setup, p.ctrlMode, o.ctrlModeNow);
     *out = p;
     return true;
 }
 
 bool planStep(const Step &s, double ocp, const Calibration &c, const PlanOptions &o, Plan *p, QString *error) {
-    if (o.firstTag < 3 || o.firstTag > 254 || (s.vsOcp && !std::isfinite(ocp))) {
+    if (o.firstTag < 3 || o.firstTag > 254 || (s.vsOcp && s.kind != Technique::Current && !std::isfinite(ocp))) {
         if (error) *error = QStringLiteral("Invalid acquisition settings.");
         return false;
     }
@@ -1161,13 +1409,14 @@ bool planStep(const Step &s, double ocp, const Calibration &c, const PlanOptions
         if (error) *error = QStringLiteral("The sample period must be above 0 and at most 600 s.");   // the vendor's limit
         return false;
     }
-    if (((s.kind == Technique::Ocp || s.kind == Technique::Hold) && !(s.duration > 0 && std::isfinite(s.duration))) ||
+    if (((s.kind == Technique::Ocp || s.kind == Technique::Hold || (s.kind == Technique::Current && s.reverseS <= 0)) &&
+         !(s.duration > 0 && std::isfinite(s.duration))) ||
         (s.kind == Technique::Sweep && !(s.rate > 0 && s.vStep > 0 && std::isfinite(s.rate) && std::isfinite(s.vStep)))) {
         if (error) *error = QStringLiteral("Invalid duration or sweep settings.");
         return false;
     }
     // levels vs Eoc: the vendor software rounds the open circuit to 2^-18 V (CA-4 of the 12-18 recording)
-    const float off = s.vsOcp ? float(std::nearbyint(ocp * 262144.0) / 262144.0) : 0.0f;
+    const float off = s.vsOcp && s.kind != Technique::Current ? float(std::nearbyint(ocp * 262144.0) / 262144.0) : 0.0f;
     plan.signalTag = o.firstTag;
     plan.dtaqTag = uint8_t(o.firstTag + 1);
     QVector<QByteArray> &v = plan.setup;
@@ -1194,19 +1443,16 @@ bool planStep(const Step &s, double ocp, const Calibration &c, const PlanOptions
     }
     case Technique::Sweep: {
         const float rate = float(s.rate), period = float(s.vStep / s.rate);
-        if (s.lsv) {
-            if (!rampSignal(c, plan.signalTag, float(s.vInit) + off, float(s.v1) + off, rate, period, &sig, error)) return false;
-            plan.signalKind = MakeRamp;
-        } else if (s.cycles == 1 && s.v2 == s.vFinal) {
-            // the vendor's single cycle: initial -> apex -> final
-            if (!updnSignal(c, plan.signalTag, float(s.vInit) + off, float(s.v1) + off, float(s.vFinal) + off, rate, rate,
-                            period, &sig, error))
-                return false;
-            plan.signalKind = MakeUpdn;
-        } else {
-            if (error) *error = QStringLiteral("Repeated cycles are not available on the Interface 1010E yet.");
+        if (s.pulse != Step::NoPulse || s.apexI > 0) {
+            if (error) *error = QStringLiteral("Pulse voltammetry and reversing at a current are not available on the Interface 1010E yet.");
             return false;
         }
+        if (!s.lsv) {   // Framework's cyclic voltammetry (a cyclic sweep even for one cycle)
+            const float v[4] = {float(s.vInit) + off, float(s.v1) + off, float(s.v2) + off, float(s.vFinal) + off};
+            return cvPlan(c, v, rate, period, s.cycles, o, p, error);
+        }
+        if (!rampSignal(c, plan.signalTag, float(s.vInit) + off, float(s.v1) + off, rate, period, &sig, error)) return false;
+        plan.signalKind = MakeRamp;
         plan.dtaqKind = MakeCpiv;
         timebase(period, c.duty, &tb);
         break;
@@ -1254,6 +1500,7 @@ bool planStep(const Step &s, double ocp, const Calibration &c, const PlanOptions
         EisPhases ph;
         if (!eisOpenCircuitPhase(c, plan.signalTag, plan.preTag, 10.0f, 1e-4f, o.lineHz, &ph, error)) return false;
         plan.setup = ph.setup;
+        applyCtrlMode(&plan.setup, 1, o.ctrlModeNow);
         plan.preStart = ph.check;
         plan.preAfter = ph.checkDone;
         plan.eocEnd = ph.eocEnd;
@@ -1263,9 +1510,34 @@ bool planStep(const Step &s, double ocp, const Calibration &c, const PlanOptions
         *p = plan;
         return true;
     }
-    case Technique::Current:
-        if (error) *error = QStringLiteral("Constant current is not available on the Interface 1010E yet.");
-        return false;
+    case Technique::Current: {
+        // Framework's Chronopotentiometry (three currents in turn): a steady current is one point, the rest, one point;
+        // one reversal is +I then -I
+        if (s.pulses > 0 || (s.reverseS > 0 && s.cycles > 1)) {
+            if (error) *error = QStringLiteral("Repeated current pulses or reversals are not available on the Interface 1010E yet.");
+            return false;
+        }
+        if (!sampleOk(float(s.interval), c, &tb, error)) return false;
+        const float i = float(s.value), T = tb.period;
+        const double whole = s.reverseS > 0 ? s.reverseS : s.duration;
+        if (!(whole > 0 && std::isfinite(whole))) {
+            if (error) *error = QStringLiteral("Invalid duration.");
+            return false;
+        }
+        const uint32_t n = countOf(float(whole) / T);
+        if (n < (s.reverseS > 0 ? 2u : 3u) || n > INT32_MAX / 2) {
+            if (error) *error = QStringLiteral("The step is shorter than three sample periods.");
+            return false;
+        }
+        if (s.reverseS > 0) {
+            const float lv[3] = {i, i, -i};
+            const float tt[3] = {T, float(double(n - 1) * double(T)), float(double(n) * double(T))};
+            return cpPlan(c, lv, tt, float(s.interval), o, p, error);
+        }
+        const float lv[3] = {i, i, i};
+        const float tt[3] = {T, float(double(n - 2) * double(T)), T};
+        return cpPlan(c, lv, tt, float(s.interval), o, p, error);
+    }
     }
     plan.period = tb.period;
     // the vendor's order: make the signal, set it up, attach, InitSignal (the settings again), make the acquisition
@@ -1292,8 +1564,10 @@ QVector<uint16_t> planCodes() {
                            IchRange, IchOffsetEnable, IchFilter, VchRange, VchOffsetEnable, VchFilter, AchRange, IERange,
                            CtrlMode, Cell, Stability, IERangeMode, VchRangeMode, IchRangeMode, IERangeLowerLimit, AnalogOut,
                            DDSRange, 0x044a, 0x0456, 0x045a, 0x045e, 0x0454, 0x0469, 0x0471, 0x04c2, 0x0477, 0x0501, 0x0502,
-                           0x0503, 0x0504, 0x0511, 0x0601, 0x0602, 0x0902, 0x1202, 0x0b02, 0x0427, 0x0433, 0x0d02, 0x0d04, 0x1801, 0x1901, 0x1b01, 0x1d01};
-    for (Create k : {MakeOcv, MakeChrono, MakeCpiv, MakeEis, MakeConst, MakeRamp, MakeUpdn, MakeDstep, MakeReadz})
+                           0x0503, 0x0504, 0x0511, 0x0601, 0x0602, 0x0902, 0x1202, 0x0b02, 0x0427, 0x0433, 0x0d02, 0x0d04, 0x1801, 0x1901, 0x1b01, 0x1d01,
+                           0x1302, 0x1e01};
+    for (Create k : {MakeOcv, MakeChrono, MakeCpiv, MakeEis, MakeConst, MakeRamp, MakeUpdn, MakeDstep, MakeReadz, MakeRupdn,
+                     MakeCvDtaq})
         c << uint16_t(k) << uint16_t(k + 2);
     return c;
 }

@@ -15,8 +15,8 @@ using namespace g1010;
 namespace {
 
 // Measuring on the 1010E: on, after the 12-18 recording of the vendor software on the instrument
-// matched our encoder (CA, open circuit, EIS identical message for message). Only the message types seen from the
-// vendor software are ever sent (confirmedCodes); sweeps and constant current stay refused until recorded.
+// matched our encoder (CA, open circuit, EIS, CV, constant current identical message for message). Only the message
+// types seen from the vendor software are ever sent (confirmedCodes); linear sweeps and pulses stay refused.
 constexpr bool MeasuringConfirmed = true;
 
 // messages the vendor software was seen to send: the connect sequence, and the experiment messages once confirmed
@@ -373,6 +373,7 @@ bool G1010Instrument::handshake(QString *error) {
     id_ = id;   // published only once the whole sequence has gone through
     cal_ = cal;
     ac_ = ac;
+    ctrlMode_ = -1;   // a new connection: the control mode is sent with the first run
     return true;
 }
 
@@ -396,14 +397,15 @@ bool G1010Instrument::planConfirmed(const Plan &p) {
 }
 
 const QSet<uint16_t> &G1010Instrument::confirmedCodes() {
-    // the experiment messages Framework sent to the real instrument (12-18 recording: CA, open circuit, EIS); the
-    // sweep and constant-current messages (0x0311/13, 0x0345/47, 0x034d/4f, 0x0b02, 0x1b01, 0x1d01) were not among them
+    // the experiment messages Framework sent to the real instrument (12-18 recording: CA, open circuit, EIS, CP, CV);
+    // the linear-sweep messages (0x0311/13, 0x0345/47, 0x034d/4f, 0x0b02, 0x1b01, 0x1d01) were not among them
     static const QSet<uint16_t> s = {
         0x0319, 0x031b, 0x0325, 0x0327, 0x032d, 0x032f, 0x0335, 0x0337, 0x0349, 0x034b, 0x0359, 0x035b, 0x03ad, 0x040d,
         0x0411, 0x0415, 0x0419, 0x041b, 0x041d, 0x0421, 0x0423, 0x0425, 0x0427, 0x042b, 0x042d, 0x042f, 0x0431, 0x0433,
         0x0437, 0x043b, 0x0442, 0x0444, 0x0446, 0x0448, 0x044a, 0x0450, 0x0454, 0x0456, 0x045a, 0x045e, 0x0469, 0x0471,
         0x0477, 0x048b, 0x0499, 0x049c, 0x04a0, 0x04c2, 0x04c6, 0x0501, 0x0502, 0x0503, 0x0504, 0x050c, 0x0511, 0x0601,
-        0x0602, 0x0802, 0x0902, 0x0d02, 0x0d04, 0x1202, 0x1801, 0x1901};
+        0x0602, 0x0802, 0x0902, 0x0d02, 0x0d04, 0x1202, 0x1801, 0x1901,
+        0x0321, 0x0323, 0x0351, 0x0353, 0x1302, 0x1e01};
     return s;
 }
 
@@ -425,7 +427,10 @@ bool G1010Instrument::run(const Step &s, double ocp, const std::function<void(co
         return false;
     }
     Plan p;
-    if (!planStep(s, ocp, cal_, PlanOptions(), &p, error)) return false;
+    PlanOptions po;
+    po.ctrlModeNow = ctrlMode_;   // 0x040d only when the mode changes (always on the first run after connecting)
+    if (ac_.ieResRead) po.ieRes = ac_.ieRes;
+    if (!planStep(s, ocp, cal_, po, &p, error)) return false;
     p.eisForceRange = calibratingRange_;
     if (!planConfirmed(p)) {
         *error = QStringLiteral("This technique is not yet available on the Interface 1010E.");
@@ -437,8 +442,10 @@ bool G1010Instrument::run(const Step &s, double ocp, const std::function<void(co
     rememberCellState(true);
     bool ok = true, done = false;
     try {
+        ctrlMode_ = -1;
         for (const QByteArray &f : p.setup)
             if (stop || !(ok = link_->send(f, nullptr, 5000, error))) break;
+        if (ok && !stop) ctrlMode_ = p.ctrlMode;
         if (ok && !stop) ok = p.eis ? runEis(&p, s, onPoint, stop, error) : runDtaq(p, s, onPoint, stop, &done, error);
     } catch (...) {   // whatever happened while measuring, the cell is switched off below
         ok = false;
@@ -560,6 +567,7 @@ bool G1010Instrument::runDtaq(Plan &p, const Step &s, const std::function<void(c
             pt.i = d.im;
             pt.range = d.ieRange;
             pt.overload = d.overload != 0;
+            if (s.kind == Technique::Sweep) pt.cycle = d.segment + 1;   // the instrument's curve, as the .DTA's CURVEn
             onPoint(pt);
             ++got;
             quiet.restart();

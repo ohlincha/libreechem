@@ -121,6 +121,7 @@ private:
     QString cellStateKey() const;
     void rememberCellState(bool unknown);   // kept in the settings: survives a reconnect or a restart
     int32_t calibratingRange_ = -1;
+    int32_t ctrlMode_ = -1;   // the control mode the instrument was last set to (-1: not known; sent with the next run)
     int pauseMs_ = 1000;
     g1010::IeTable ie_;   // the current ranges as calibrated on this instrument (Calibrate current ranges)
     std::unique_ptr<G1010Link> link_;
