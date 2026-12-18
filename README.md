@@ -4,9 +4,10 @@ Open software for electrochemistry instruments: **LibreEchem** (potentiostats, t
 **LibreCycler** (battery cyclers, Neware first) and **DTA Converter** (Gamry .DTA files to Excel and CSV). The
 programs share one core and open each other's files.
 
-**Latest release: [0.7.9](https://github.com/ohlincha/libreechem/releases/latest)** (18 December 2026): LibreEchem
-runs cyclic voltammetry and constant current on the Interface 1010E, with the messages the vendor software sends
-(not yet run on the instrument). 0.7.8: LibreCycler merges BTS's own files of long-running tests.
+**Latest release: [0.7.10](https://github.com/ohlincha/libreechem/releases/latest)** (18 December 2026): `g1010run`
+runs one Interface 1010E measurement from the command line with LibreEchem's own code (Linux package); a CV without a
+stated current uses a fixed 3 mA range. 0.7.9: cyclic voltammetry and constant current on the 1010E (not yet run on
+the instrument).
 
 ![DTA Converter](docs/screenshot.png)
 
