@@ -39,22 +39,39 @@ struct Calibration {
 bool calibrationFromAnswer(const QByteArray &answer, Calibration *c);
 
 // the instrument's own AC calibration (the 61 0x0485 key reads when connecting): each entry is a response
-// fmax, scale, a1, a2, scale', b1, b2; Framework corrects Z by (1 - a2 f^2 + j a1 f)/(1 - b2 f^2 + j b1 f) (f in Hz)
-// for the current channel's filter (both channels always use the same filter)
+// fmax, scale, a1, a2, scale', b1, b2 (the 0x0486 answer's floats at 0x24)
 struct AcCalibration {
-    float ichFilter[5][7] = {};
-    bool filterRead[5] = {};
-    bool valid() const { for (bool b : filterRead) if (!b) return false; return true; }
+    float elBase[7] = {};        // the electrometer (in rad/s)
+    float ichFilter[5][7] = {};  // the current channel's filters (in Hz)
+    float ichRange[3][7] = {};   // the current channel's gain ranges (in Hz)
+    float vchRange[4][7] = {};   // the voltage channel's gain ranges (in Hz)
+    bool read[1 + 5 + 3 + 4] = {};
+    bool valid() const { for (bool b : read) if (!b) return false; return true; }
 };
+// the current ranges' responses, measured by LibreEchem itself on a known resistor (calibrate current ranges) and kept
+// per instrument: Z_true = Z × (1 - c2 w^2 + j c1 w) / (1 - d2 w^2 + j d1 w), w in rad/s
+struct IeTable {
+    double c1[16] = {}, c2[16] = {}, d1[16] = {}, d2[16] = {};
+    bool measured[16] = {};
+};
+// fits one range's response from Z measured on a resistor of r ohm (the true value) at frequencies f; false if the data
+// cannot hold it (fewer than three frequencies, or a fit that does not reproduce them within 0.1 %)
+bool fitIeRange(const std::vector<double> &f, const std::vector<std::complex<double>> &z, double r, IeTable *t,
+                int range);
 // the connect sequence on the real instrument (12-18 recording), message for message; ids are filled in when sent
 QVector<QByteArray> connectFrames();
 // a 0x0485 key read: name, index
 QByteArray calibKey(const char *name, int32_t index);
 // keep the answer to one of connectFrames' key reads if it is an entry the impedance needs
 void keepCalibKey(const QByteArray &question, const QByteArray &answer, AcCalibration *ac);
-// Framework's correction of an impedance: filter (from the calibration) and the current range's response
-// (tau, c per range as Framework's IE table holds them; unknown ranges: no correction, *known = false)
-std::complex<double> eisCorrection(const AcCalibration &ac, int32_t filter, int32_t ieRange, double f, bool *known = nullptr);
+// Framework's correction of an impedance measured with the given filter and ranges at f (Hz): Z_true = Z × this.
+// Reproduces Framework's EIS-1 and EIS-2 (12-18) from its own samples within 0.1 % at all 57 frequencies.
+// *known = false if a calibration entry or the current range's row is missing (then nothing is corrected for it)
+struct EisSettings {
+    int32_t filter = 0, ieRange = 0, ichRange = 0, vchRange = 0;
+};
+std::complex<double> eisCorrection(const AcCalibration &ac, const IeTable &ie, const EisSettings &s, double f,
+                                   bool *known = nullptr);
 
 // the sample period as the instrument's timer runs it
 struct Timebase {
