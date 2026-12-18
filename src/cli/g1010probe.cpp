@@ -81,6 +81,19 @@ int encodeOnly(const QString &json) {
         const float tt[3] = {float(num("t0", 1)), float(num("t1", 1)), float(num("t2", 1))};
         ok = dstepSignal(c, sigTag, v, tt, float(num("interval", 0.1)), &f, &error);
         if (ok) withDtaq(MakeDstep);
+    } else if (t == QLatin1String("ca")) {   // Framework's chronoamperometry, the whole run (12-18 recording)
+        const float v[3] = {float(num("v0", 0)), float(num("v1", 0)), float(num("v2", 0))};
+        const float tt[3] = {float(num("t0", 1)), float(num("t1", 1)), float(num("t2", 1))};
+        PlanOptions po;
+        po.firstTag = sigTag;
+        po.lineHz = num("lineHz", 50);
+        po.ieRange = o.value(QStringLiteral("ieRange")).toInt(-1);
+        Plan p;
+        ok = caPlan(c, v, tt, float(num("interval", 0.1)), po, &p, &error);
+        if (ok) {
+            const bool done = o.value(QStringLiteral("done")).toBool(true);
+            out = p.setup + p.start + (done ? p.stopDone : p.stop) + (done ? p.teardownDone : p.teardown);
+        }
     } else if (t == QLatin1String("ramp")) {
         ok = rampSignal(c, sigTag, float(num("vInit", 0)), float(num("vFinal", 0)), float(num("rate", 0.05)),
                         float(num("interval", 0.04)), &f, &error);
