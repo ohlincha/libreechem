@@ -209,7 +209,7 @@ jobs:
           tag="${GITHUB_REF#refs/tags/}"
           gh release view "$tag" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 ||
             gh release create "$tag" -R "$GITHUB_REPOSITORY" --title "LibreEchem ${tag#v}" \
-              --notes "LibreEchem ${tag#v} (analysis and measurement, with checks), LibreCycler (battery cycling: Neware files, capacity, fade, dQ/dV; in the LibreEchem installer on Windows) and DTA Converter (Gamry .DTA files to Excel and CSV). Installers for Windows (LibreEchem also Windows 7), macOS and Linux."
+              --notes "LibreEchem ${tag#v} (analysis and measurement, with checks), LibreCycler (battery cycling: Neware files, capacity, fade, dQ/dV; its own installers) and DTA Converter (Gamry .DTA files to Excel and CSV). Installers for Windows (LibreEchem and LibreCycler also Windows 7), macOS and Linux."
           gh release upload "$tag" files/*.deb files/*.exe files/*.dmg -R "$GITHUB_REPOSITORY" --clobber
 
   apt:
