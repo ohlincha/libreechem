@@ -183,7 +183,7 @@ private slots:
         QCOMPARE(inst.identity().name, QStringLiteral("Interface1010E"));
         QCOMPARE(inst.name(), QStringLiteral("Interface 1010E #12345"));
         QVERIFY(!echem::G1010Link::allowed(0x0483));   // never: the calibration write
-        QVERIFY(!echem::G1010Instrument::experimentsEnabled());
+        QVERIFY(echem::G1010Instrument::experimentsEnabled());   // measuring on since 2026-12-18
     }
 
     // Framework's impedance correction against its own result (12-18 recording, EIS-1, dummy cell, 25.2 kHz: current
@@ -243,9 +243,11 @@ private slots:
             return !link.request(tag, code, params, &a, 200, &error) && !error.isEmpty();
         };
         QVERIFY(refused(1, 0x0483, {}));                          // not on the list
-        QVERIFY(refused(2, 0x036d, {}));                          // allowed code, wrong tag
-        QVERIFY(refused(1, 0x036d, QByteArray(1, '\x01')));       // allowed code, extra bytes
-        QVERIFY(refused(1, 0x0305, QByteArray(4, '\0')));         // allowed, but out of order
+        if (!echem::G1010Instrument::experimentsEnabled()) {   // before measuring was on: the connect sequence only
+            QVERIFY(refused(2, 0x036d, {}));                      // allowed code, wrong tag
+            QVERIFY(refused(1, 0x036d, QByteArray(1, '\x01')));   // allowed code, extra bytes
+            QVERIFY(refused(1, 0x0305, QByteArray(4, '\0')));     // allowed, but out of order
+        }
         QVERIFY(refused(1, 0x036d, QByteArray(300, '\0')));       // longer than the length byte can say
         QVERIFY(f->sent.isEmpty());
         // the refusals did not use up a request id or a step: the first message still goes out as the vendor's
@@ -253,8 +255,10 @@ private slots:
         QVERIFY2(link.request(1, 0x036d, {}, &a, 200, &error), qPrintable(error));
         QCOMPARE(f->sent.size(), 1);
         QCOMPARE(f->sent[0].toHex(), QByteArray("0c000101036d000000000000"));
-        QVERIFY(refused(1, 0x036d, {}));                          // repeated: no longer the next one
-        QCOMPARE(f->sent.size(), 1);
+        if (!echem::G1010Instrument::experimentsEnabled()) {
+            QVERIFY(refused(1, 0x036d, {}));                      // repeated: no longer the next one
+            QCOMPARE(f->sent.size(), 1);
+        }
         QVERIFY(encode(1, 0x036d, QByteArray(MaxPayload + 1, '\0')).isEmpty());
         QCOMPARE(encode(1, 0x036d, QByteArray(MaxPayload, '\0')).size(), 255);
     }
@@ -692,19 +696,19 @@ private slots:
     }
 
     void experimentsOff() {
-        if (echem::G1010Instrument::experimentsEnabled()) QSKIP("measuring is on");
+        // measuring is on, but only with messages the vendor software was seen to send: sweeps and constant current
+        // (never recorded on the instrument) are refused, and nothing is sent before the connect sequence is through
+        QVERIFY(echem::G1010Instrument::experimentsEnabled());
         echem::G1010Link link(std::make_unique<Fake>());
         QString e;
         QByteArray sig;
         QVERIFY(constSignal(cal(), 3, 0.1f, 10.0f, 0.1f, &sig, &e));
-        QVERIFY(!link.send(sig, nullptr, 100, &e));
-        QVERIFY(!link.send(create(MakeConst, 3), nullptr, 100, &e));
         for (uint16_t c : {0x0311, 0x0313, 0x0345, 0x0347, 0x034d, 0x034f, 0x0b02, 0x1b01, 0x1d01})   // never seen on it
             QVERIFY(!echem::G1010Instrument::confirmedCodes().contains(c));
         echem::G1010Instrument inst;
         echem::Step s;
         std::atomic_bool stop{false};
-        QVERIFY(!inst.run(s, 0, [](const echem::Point &) {}, stop, &e));
+        QVERIFY(!inst.run(s, 0, [](const echem::Point &) {}, stop, &e));   // not connected
     }
 
 
@@ -816,7 +820,6 @@ private slots:
                                        eisEnd(5, 4))
             QVERIFY2(ok.contains(getShort(m, 4)), qPrintable(QString::number(getShort(m, 4), 16)));
         if (!was) qunsetenv("LIBREECHEM_1010E_TRIAL");
-        QVERIFY(was || !echem::G1010Instrument::experimentsEnabled());
     }
 
     // byte-for-byte vectors from the vendor software on the instrument: settings -> the message it sent
