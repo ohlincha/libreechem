@@ -50,9 +50,12 @@ QString fixed(double value, int decimals) {
 QString capacity(double ah) {
     const double mAh = ah * 1e3;
     if (!std::isfinite(mAh) || mAh == 0) return QStringLiteral("—");
+    // four significant digits, at most four decimals (0.1 uAh): a near-zero rest step shows 0, not 0.000002000
     const double rounded = QString::number(mAh, 'g', 4).toDouble();
-    if (!std::isfinite(rounded) || rounded == 0) return QString::number(mAh, 'g', 4);
-    return fixed(rounded, std::clamp(3 - int(std::floor(std::log10(std::abs(rounded)))), 0, 330));
+    if (!std::isfinite(rounded)) return QStringLiteral("—");
+    const int decimals = std::clamp(3 - int(std::floor(std::log10(std::abs(rounded)))), 0, 4);
+    const QString t = fixed(rounded, decimals);
+    return t.toDouble() == 0 ? QStringLiteral("0") : t;
 }
 
 QString elapsed(double seconds) {
