@@ -172,7 +172,7 @@ RunView::RunView(const QString &name, bool live, QWidget *parent) : QWidget(pare
     for (int k = 1; k < tree_->columnCount(); ++k)
         tree_->headerItem()->setTextAlignment(k, Qt::AlignRight | Qt::AlignVCenter);
     tree_->headerItem()->setToolTip(6, QStringLiteral("Charge / discharge time per cycle, elapsed time per step."));
-    tree_->headerItem()->setToolTip(7, QStringLiteral("Start → end voltage per step."));
+    tree_->headerItem()->setToolTip(7, QStringLiteral("Mean charge / discharge voltage per cycle (energy over charge); start → end voltage per step."));
     tree_->setUniformRowHeights(true);
     tree_->setAlternatingRowColors(true);
     tree_->setIndentation(16);
@@ -352,6 +352,13 @@ void RunView::updateTree(const QVector<CycleSteps> &rows) {
     tree_->setUpdatesEnabled(false);
     const double scale = det_.massG > 0 ? 1e3 / det_.massG : kNaN;
     const auto recordId = [this](int k) { return data_.seq.value(k, k + 1); };
+    // the cycle's mean charge / discharge voltage (energy over charge): with the CE, what the energy efficiency rests on
+    const auto meanVoltages = [this](int cycle) {
+        const auto row = std::find_if(det_.rows.cbegin(), det_.rows.cend(), [cycle](const CycleRow &r) { return r.cycle == cycle; });
+        if (row == det_.rows.cend()) return QString();
+        const auto v = [](double x) { return std::isfinite(x) && x > 0 ? QString::number(x, 'f', 2) : QStringLiteral("—"); };
+        return QStringLiteral("%1 / %2").arg(v(row->vCharge), v(row->vDischarge));
+    };
     int cycleIndex = 0;
     for (const auto &c : rows) {
         auto *cycle = tree_->topLevelItem(cycleIndex);
@@ -367,8 +374,10 @@ void RunView::updateTree(const QVector<CycleSteps> &rows) {
         ++cycleIndex;
         setTreeRow(cycle, {c.open ? QStringLiteral("%1 · Open").arg(c.cycle) : QString::number(c.cycle),
                            capacity(c.chargeAh), capacity(c.dischargeAh),
-                           fixed(c.chargeAh * scale, 1), fixed(c.dischargeAh * scale, 1),
-                           fixed(c.ce * 100, 1), QStringLiteral("%1 / %2").arg(elapsed(c.chargeTime), elapsed(c.dischargeTime))});
+                           c.chargeAh != 0 ? fixed(c.chargeAh * scale, 1) : QStringLiteral("—"),
+                           c.dischargeAh != 0 ? fixed(c.dischargeAh * scale, 1) : QStringLiteral("—"),
+                           fixed(c.ce * 100, 1), QStringLiteral("%1 / %2").arg(elapsed(c.chargeTime), elapsed(c.dischargeTime)),
+                           meanVoltages(c.cycle)});
         cycle->setForeground(0, c.open ? QBrush(Theme::current().warn) : QBrush());
         cycle->setToolTip(0, c.open ? QStringLiteral("Unfinished cycle. Excluded from efficiency.") : QString());
 

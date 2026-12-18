@@ -1008,6 +1008,12 @@ void BtsListener::setVoltageLimits(const BtsTestKey &key, const StepVoltageLimit
     if (it != channels_.end() && it->second.testId == key.testId) it->second.voltageLimits = limits;
 }
 
+bool BtsListener::historyMissing() const {
+    for (const auto &t : tests_)
+        if (!t.second.windowed && !t.second.rows.empty() && t.second.rows.begin()->first > 1) return true;
+    return false;
+}
+
 BtsStats BtsListener::stats() const {
     BtsStats s = stats_;
     s.unknown = unknown_.values().toVector();

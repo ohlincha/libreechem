@@ -88,6 +88,11 @@ QPlainTextEdit#trafficLog { font-family: "{{mono}}"; font-size: 12px; border: 0;
 QCheckBox { spacing: 8px; font-size: 14px; }
 QCheckBox::indicator { width: 18px; height: 18px; border-radius: 5px; border: 1px solid {{border2}}; background: {{panel2}}; }
 QCheckBox::indicator:checked { background: {{accent}}; border-color: {{accent}}; }
+QRadioButton { spacing: 8px; font-size: 14px; }
+QRadioButton::indicator { width: 16px; height: 16px; border-radius: 9px; border: 1px solid {{border2}}; background: {{panel2}}; }
+QRadioButton::indicator:checked { border: 1px solid {{accent}}; background: qradialgradient(cx:0.5, cy:0.5, radius:0.5, fx:0.5, fy:0.5, stop:0 {{accent}}, stop:0.45 {{accent}}, stop:0.5 {{panel2}}, stop:1 {{panel2}}); }
+QRadioButton::indicator:disabled { border-color: {{border}}; }
+QRadioButton:disabled { color: {{faint}}; }
 
 QScrollArea { background: transparent; border: 0; }
 QScrollArea > QWidget > QWidget { background: transparent; }

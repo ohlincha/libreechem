@@ -61,8 +61,10 @@ void Plot::clear() {
 }
 
 QRectF Plot::area() const {
-    const int right = m_rightLabel.isEmpty() ? 18 : 78;
-    return QRectF(78, 16, std::max(10, width() - 78 - right), std::max(10, height() - 62));
+    // room for the widest tick label beside the rotated axis title (long labels, e.g. -0.040018, need more than 78 px)
+    const int left = std::max(78, tickLabelWidth(m_y0, m_y1) + 8 + 30);
+    const int right = m_rightLabel.isEmpty() ? 18 : std::max(78, tickLabelWidth(m_right0, m_right1) + 7 + 30);
+    return QRectF(left, 16, std::max(10, width() - left - right), std::max(10, height() - 62));
 }
 
 bool Plot::usable(const QPointF &p) const {
@@ -212,6 +214,21 @@ static QString tickLabel(double v, int decimals) {
     return QString::number(v, 'f', decimals);
 }
 
+int Plot::tickLabelWidth(double lo, double hi) const {
+    if (!(std::isfinite(lo) && std::isfinite(hi)) || hi <= lo) return 0;
+    QFont small = font();
+    small.setPixelSize(std::max(9, int(QFontInfo(font()).pixelSize() * 0.9)));
+    const QFontMetrics fm(small);
+    int w = 0, decimals = 0;
+    if (m_logY) {
+        for (const auto &t : logTicks(lo, hi))
+            if (t.second) w = std::max(w, fm.horizontalAdvance(fmt(std::pow(10.0, t.first))));
+    } else {
+        for (double v : linTicks(lo, hi, 5, decimals)) w = std::max(w, fm.horizontalAdvance(tickLabel(v, decimals)));
+    }
+    return w;
+}
+
 void Plot::paintEvent(QPaintEvent *) {
     QPainter p(this);
     p.setRenderHint(QPainter::Antialiasing);
@@ -270,7 +287,7 @@ void Plot::paintEvent(QPaintEvent *) {
             const double y = r.bottom() - (v - m_right0) / (m_right1 - m_right0) * r.height();
             p.drawLine(QPointF(r.right(), y), QPointF(r.right() + 4, y));
             if (labelled)
-                p.drawText(QRectF(r.right() + 7, y - 9, 53, 18), Qt::AlignLeft | Qt::AlignVCenter,
+                p.drawText(QRectF(r.right() + 7, y - 9, std::max(53.0, width() - r.right() - 37), 18), Qt::AlignLeft | Qt::AlignVCenter,
                            m_logY ? fmt(std::pow(10.0, v)) : tickLabel(v, decimals));
         }
     }

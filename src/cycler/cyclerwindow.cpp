@@ -36,6 +36,11 @@
 using namespace echem;
 
 namespace {
+// a path or file name that may wrap at its separators (a zero-width space after each)
+QString breakable(QString s) {
+    for (const QChar c : {QChar('\\'), QChar('/'), QChar('-'), QChar('_')}) s.replace(c, QString(c) + QChar(0x200B));
+    return s;
+}
 QLabel *section(const QString &t, QWidget *p) {
     auto *l = new QLabel(t.toUpper(), p);
     l->setProperty("role", "section");
@@ -258,6 +263,7 @@ QWidget *CyclerWindow::buildRight() {
     lb->addWidget(section(QStringLiteral("Live session"), liveBox_));
     liveDetails_ = new QFormLayout;
     liveDetails_->setContentsMargins(0, 4, 0, 0);
+    liveDetails_->setRowWrapPolicy(QFormLayout::WrapLongRows);   // a long path goes below its label, never cuts it
     auto *mode = new QLabel(QStringLiteral("Listen · Receive only"), liveBox_);
     liveSource_ = new QLabel(QStringLiteral("—"), liveBox_);
     liveRec_ = new QLabel(QStringLiteral("—"), liveBox_);
@@ -586,7 +592,7 @@ void CyclerWindow::startSession(const LiveSession::Options &options) {
     const QString speed = o.speed > 0 ? QStringLiteral("× %1").arg(o.speed) : QStringLiteral("as fast as possible");
     if (o.source == LiveSession::Network) {
         liveSource_->setText(QStringLiteral("%1, port %2").arg(o.ifaceLabel).arg(o.port));
-        liveRec_->setText(QDir::toNativeSeparators(o.recordDir));
+        liveRec_->setText(breakable(QDir::toNativeSeparators(o.recordDir)));
     } else if (o.source == LiveSession::Replay) {
         liveSource_->setText(QStringLiteral("%1 (%2)").arg(QFileInfo(o.path).fileName(), speed));
         liveRec_->setText(QStringLiteral("—"));
@@ -596,7 +602,7 @@ void CyclerWindow::startSession(const LiveSession::Options &options) {
     }
     liveUnknown_->setText(QStringLiteral("none"));
     liveBts_->setText(o.btsDir.isEmpty() ? QStringLiteral("not found on this PC")
-                                         : QStringLiteral("found in %1").arg(QDir::toNativeSeparators(o.btsDir)));
+                                         : QStringLiteral("found in %1").arg(breakable(QDir::toNativeSeparators(o.btsDir))));
     updateBanner();
     statusLeft_->setText(sessionEmpty_);
     statusRight_->clear();
@@ -680,7 +686,7 @@ void CyclerWindow::pollLive() {
     if (o.source == LiveSession::Network) {
         const QString rec = session_->recordingFile();
         if (!rec.isEmpty()) {
-            liveRec_->setText(QFileInfo(rec).fileName());
+            liveRec_->setText(breakable(QFileInfo(rec).fileName()));
             liveRec_->setToolTip(QDir::toNativeSeparators(rec));
             statusRight_->setText(QFileInfo(rec).fileName());
             statusRight_->setToolTip(QDir::toNativeSeparators(rec));

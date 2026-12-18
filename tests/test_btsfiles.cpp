@@ -332,6 +332,27 @@ private slots:
         QCOMPARE(all.notes(k), QStringList{QStringLiteral("History from BTS's file a.ndc: records 1–20.")});
     }
 
+    void oldFileOfLongStep() {
+        // a test in one long step: BTS leaves its file untouched for hours; it is read at the next look, since the
+        // test heard lacks its start
+        QTemporaryDir tmp;
+        const QString root = tmp.filePath(QStringLiteral("BTSServer80"));
+        write(root + QStringLiteral("/NdcFile/20250321/a.ndc"), ndc2(range(2, 101, 1, 19)));
+        touch(root + QStringLiteral("/NdcFile/20250321/a.ndc"), QDateTime::currentDateTime().addSecs(-8 * 3600));
+        BtsListener l;
+        std::mutex mx;
+        hear(l, range(2, 101, 12, 19));
+        const BtsTestKey k{{0xC0A80125, 1, 2}, 101};
+        QVERIFY(l.historyMissing());
+        BtsFileHistory h(root);
+        h.poll(l, mx);
+        QCOMPARE(l.data(k).size(), 8);   // the first look leaves old files aside
+        h.poll(l, mx);
+        QCOMPARE(l.data(k).size(), 19);
+        QVERIFY(!l.historyMissing());
+        QCOMPARE(h.notes(k), QStringList{QStringLiteral("History from BTS's file a.ndc: records 1–19.")});
+    }
+
     // BTS_NDAX=a.ndax,b.ndax (private, beryllium (private)): each .ndax's parts laid out as BTSServer keeps
     // them (X.ndc beside X_runInfo.ndc, X_step.ndc), read on their own; the last records "heard" bring the rest in
     void realNdax() {
