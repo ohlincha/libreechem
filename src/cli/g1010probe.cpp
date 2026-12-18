@@ -37,9 +37,12 @@ int eisZ() {
     EisTiming e;
     int filled = 0, cycles = 0;
     while (std::fgets(line, sizeof line, stdin)) {
-        if (line[0] == 'f') {
-            f = std::atof(line + 1);
+        if (line[0] == 'f') {   // "f <Hz> [stride]": the stride as the instrument was set, if known
+            char *end = nullptr;
+            f = std::strtod(line + 1, &end);
             e = eisTiming(f);
+            const long st = std::strtol(end, nullptr, 10);
+            if (st > 0) e.stride = int32_t(st);
             vs.assign(e.perCycle, 0);
             is.assign(e.perCycle, 0);
             vc.assign(e.perCycle, 0);
@@ -223,6 +226,14 @@ int main(int argc, char **argv) {
     const QStringList a = app.arguments();
     if (int i = int(a.indexOf(QStringLiteral("--encode"))); i > 0 && i + 1 < a.size()) return encodeOnly(a[i + 1]);
     if (a.contains(QStringLiteral("--eisz"))) return eisZ();
+    if (a.contains(QStringLiteral("--connect"))) {   // the connect frames with their ids as the link numbers them
+        QMap<int, uint32_t> next;
+        for (QByteArray f : g1010::connectFrames()) {
+            if (g1010::isRequest(f)) g1010::setRequestId(f, next[uint8_t(f[2])]++);
+            std::printf("%s\n", f.toHex().constData());
+        }
+        return 0;
+    }
     double seconds = 5;
     if (int i = int(a.indexOf(QStringLiteral("--listen"))); i > 0 && i + 1 < a.size()) seconds = a[i + 1].toDouble();
     const QStringList found = UsbLink::find(0x0bd8, 0x0030);

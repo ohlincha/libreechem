@@ -127,10 +127,94 @@ void setRequestId(QByteArray &frame, uint32_t id) {
     for (int k = 0; k < 4; ++k) frame[8 + k] = char(id >> (8 * k));
 }
 
+QByteArray calibKey(const char *name, int32_t index) {
+    QByteArray f(20, '\0');
+    const QByteArray n(name);
+    for (int i = 0; i < n.size() && i < 16; ++i) f[i] = n[i];
+    putInt(f, 16, index);
+    return request(TagPstat, 0x0485, f);
+}
+
+namespace {
+struct KeyRun { const char *name; int count; };
+const KeyRun kCalibKeys[] = {
+    {"IRUPTMIN", 1}, {"IEOFST", 1}, {"ELOFST", 1}, {"SCANOFST", 1}, {"DDSOFST", 1}, {"BIASOFST", 1}, {"VCHOFST", 1},
+    {"ICHOFST", 1}, {"VCHOFFSETOFST", 1}, {"ICHOFFSETOFST", 1}, {"CABLECAP", 16}, {"MUXCABLECAP", 8}, {"ICHGERR", 1},
+    {"VCHGERR", 1}, {"IERANGERES", 1}, {"ICHOFFSETGERR", 1}, {"VCHOFFSETGERR", 1}, {"RTDGERR", 1}, {"RTDOFST", 1},
+    {"SCANGERR", 1}, {"BIASGERR", 1}, {"ELBASEACCAL", 1}, {"ICHFILTACCAL", 5}, {"VCHFILTACCAL", 5},
+    {"ICHRANGEACCAL", 3}, {"VCHRANGEACCAL", 4}};
+
+QByteArray sysWord(uint16_t code, int32_t v) {
+    QByteArray f(4, '\0');
+    putInt(f, 0, v);
+    return request(TagSystem, code, f);
+}
+QByteArray auth(const char *what) {
+    QByteArray f(24, '\0');
+    const QByteArray n = QByteArray("AUTH") + what;
+    for (int i = 0; i < n.size() && i < 24; ++i) f[i] = n[i];
+    return request(TagSystem, 0x03ad, f);
+}
+}   // namespace
+
+QVector<QByteArray> connectFrames() {
+    QVector<QByteArray> v;
+    v << request(TagSystem, 0x036d) << sysWord(0x0305, 0) << sysWord(0x0305, 1) << request(TagSystem, 0x0303)
+      << sysWord(0x039b, 4) << request(TagSystem, 0x0303) << sysWord(0x039b, 4) << request(TagSystem, 0x03a1)
+      << sysWord(0x0305, 2) << sysWord(0x039b, 1) << auth("AUTHSUPPORT") << auth("IFC1010E")
+      << request(TagSystem, 0x0309, QByteArray(1, '\x02')) << request(TagPstat, 0x0401) << request(TagPstat, 0x049c)
+      << request(TagPstat, 0x049c) << auth("IFC1000T") << auth("IFC1010T") << request(TagPstat, 0x0491)
+      << pstatInt(0x0450, 0) << order(TagPstat, 0x0452, QByteArray("\x00\x01", 2)) << pstatInt(0x0450, 0)
+      << request(TagPstat, 0x0481);
+    for (const KeyRun &k : kCalibKeys)
+        for (int i = 0; i < k.count; ++i)   // Framework reads MUXCABLECAP 0 twice and stops at 6
+            v << calibKey(k.name, std::strcmp(k.name, "MUXCABLECAP") == 0 ? std::max(0, i - 1) : i);
+    v << order(TagPstat, 0x0452, QByteArray("\x00\x01", 2)) << pstatInt(0x0450, 0) << pstatInt(0x047d, 0)
+      << order(TagPstat, 0x047f, QByteArray(12, '\0')) << pstatInt(0x047b, 0) << auth("AUTHSUPPORT") << auth("IFC1010E")
+      << order(TagPstat, 0x04dd, QByteArray(8, '\0'));
+    return v;
+}
+
+void keepCalibKey(const QByteArray &q, const QByteArray &a, AcCalibration *ac) {
+    if (q.size() < 32 || getShort(q, 4) != 0x0485 || a.size() < 0x24 + 28) return;
+    const QByteArray name = q.mid(12, 16).split('\0').value(0);
+    const int32_t i = getInt(q, 28);
+    if (name != "ICHFILTACCAL" || i < 0 || i >= 5) return;
+    for (int k = 0; k < 7; ++k) ac->ichFilter[i][k] = getFloat(a, 0x24 + 4 * k);
+    const float *e = ac->ichFilter[i];
+    ac->filterRead[i] = std::isfinite(e[2]) && std::isfinite(e[3]) && std::isfinite(e[5]) && std::isfinite(e[6]) &&
+                        std::abs(e[2]) < 10 && std::abs(e[5]) < 10 && std::abs(e[3]) < 10 && std::abs(e[6]) < 10;
+}
+
+std::complex<double> eisCorrection(const AcCalibration &ac, int32_t filter, int32_t ieRange, double f, bool *known) {
+    std::complex<double> c(1, 0);
+    bool ok = true;
+    if (filter >= 0 && filter < 5 && ac.filterRead[filter]) {
+        const float *e = ac.ichFilter[filter];
+        c *= std::complex<double>(1 - double(e[3]) * f * f, double(e[2]) * f) /
+             std::complex<double>(1 - double(e[6]) * f * f, double(e[5]) * f);
+    } else
+        ok = false;
+    // the current range's response (Framework's IE table, type 1: Z / (1 - c w^2 + j b w)), fitted to Framework's own
+    // results on the 12-18 recording (dummy cell, 2 kOhm): ranges 7 and 8 only so far
+    struct Ie { int32_t range; double b, c; };
+    static const Ie ie[] = {{7, 1.4446e-06, -1.940e-13}, {8, 1.0882e-07, -6.292e-15}};
+    const double w = 2 * 3.14159265358979323846 * f;
+    bool found = false;
+    for (const Ie &r : ie)
+        if (r.range == ieRange) {
+            c /= std::complex<double>(1 - r.c * w * w, r.b * w);
+            found = true;
+        }
+    if (!found) ok = false;
+    if (known) *known = ok;
+    return c;
+}
+
 bool isRequest(const QByteArray &frame) {
     if (frame.size() < 12) return false;
     const uint16_t code = getShort(frame, 4);
-    static const QSet<uint16_t> req = {0x036d, 0x0305, 0x0303, 0x0309, 0x0401, 0x049c, 0x0491, 0x0511, 0x03ad, 0x048b, 0x050c, 0x0802, MakeReadz, MakeReadz + 2,
+    static const QSet<uint16_t> req = {0x036d, 0x0305, 0x0303, 0x0309, 0x039b, 0x03a1, 0x0481, 0x0485, 0x0401, 0x049c, 0x0491, 0x0511, 0x03ad, 0x048b, 0x050c, 0x0802, MakeReadz, MakeReadz + 2,
                                        MakeOcv, MakeOcv + 2, MakeChrono, MakeChrono + 2, MakeCpiv, MakeCpiv + 2,
                                        MakeEis, MakeEis + 2, MakeConst, MakeConst + 2, MakeRamp, MakeRamp + 2,
                                        MakeUpdn, MakeUpdn + 2, MakeDstep, MakeDstep + 2};

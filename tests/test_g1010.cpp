@@ -29,6 +29,17 @@ struct Fake : echem::G1010Link::Transport {
             a.replace(0x2e, 14, "Interface1010E");
             a.truncate(idLength);
         }
+        if (getShort(b, 4) == 0x0485) {   // the filter entries as the 1010E answers them (12-18 recording)
+            a.resize(0x24 + 28, '\0');
+            static const float filt[5][7] = {{5e6f, 1, 0, 0, 1, 0, 0},
+                                             {5e6f, 1, 7.274e-06f, 2.675e-11f, 1, 7.391e-06f, 2.714e-11f},
+                                             {5e6f, 1, 0.0001399f, 9.694e-09f, 1, 0.0001379f, 9.676e-09f},
+                                             {5e6f, 1, 0.001571f, 1.252e-06f, 1, 0.001596f, 1.271e-06f},
+                                             {5e6f, 1, 0.2749f, 0.03818f, 1, 0.2793f, 0.03873f}};
+            const int i = getInt(b, 28);
+            if (b.mid(12, 12) == "ICHFILTACCAL" && i >= 0 && i < 5)
+                for (int k = 0; k < 7; ++k) putFloat(a, 0x24 + 4 * k, filt[i][k]);
+        }
         if (getShort(b, 4) == 0x0491) {
             a.resize(32, '\0');
             for (int k = 0; k < 4; ++k) putFloat(a, 16 + 4 * k, k == 3 ? 0.000375f : 0.0001f / (1 << k));
@@ -56,20 +67,38 @@ private slots:
         echem::G1010Instrument inst;
         QString error;
         QVERIFY2(inst.connectOver(std::move(fake), &error), qPrintable(error));
-        const QStringList vendor = {"0c000101036d000000000000", "10000101030500000100000000000000",
-                                    "10000101030500000200000000000001", "0c0001010303000003000000",
-                                    "0c0001010303000004000000", "0c0001010303000005000000",
-                                    "0d000101030900000600000002", "0c0002020401000000000000",
-                                    "0c000202049c000001000000", "0c000202049c000002000000",
-                                    "0c0002020491000003000000"};
-        QCOMPARE(f->sent.size(), vendor.size());
-        for (int k = 0; k < vendor.size(); ++k) QCOMPARE(f->sent[k].toHex(), vendor[k].toLatin1());
+        // Framework's connect on the real instrument (12-18 recording); the link itself refuses any other byte
+        QCOMPARE(f->sent.size(), 92);
+        QCOMPARE(f->sent.first().toHex(), QByteArray("0c000101036d000000000000"));
+        QCOMPARE(f->sent.last().toHex(), QByteArray("1000020204dd00000000000000000000"));
+        int keys = 0;
+        for (const QByteArray &b : f->sent) keys += getShort(b, 4) == 0x0485;
+        QCOMPARE(keys, 61);
+        QVERIFY(inst.acCalibration().valid());
+        QCOMPARE(inst.acCalibration().ichFilter[4][2], 0.2749f);
         QCOMPARE(inst.identity().model, uint16_t(0x30));
         QCOMPARE(inst.identity().serial, QStringLiteral("12345"));
         QCOMPARE(inst.identity().name, QStringLiteral("Interface1010E"));
         QCOMPARE(inst.name(), QStringLiteral("Interface 1010E #12345"));
         QVERIFY(!echem::G1010Link::allowed(0x0483));   // never: the calibration write
         QVERIFY(!echem::G1010Instrument::experimentsEnabled());
+    }
+
+    // Framework's impedance correction against its own results (12-18 recording, EIS-1, dummy cell): our Z from its
+    // samples times the correction gave its .DTA within 0.1 % at every frequency
+    void eisCorrection() {
+        using namespace echem::g1010;
+        AcCalibration ac;
+        const float f4[7] = {5e6f, 1, 0.2749f, 0.03818f, 1, 0.2793f, 0.03873f};
+        for (int k = 0; k < 7; ++k) ac.ichFilter[4][k] = f4[k];
+        ac.filterRead[4] = true;
+        bool known = false;
+        const auto c = echem::g1010::eisCorrection(ac, 4, 7, 1.002, &known);
+        QVERIFY(known);
+        QVERIFY(std::abs(std::abs(c) - 0.9993) < 2e-4);
+        QVERIFY(std::abs(std::arg(c) * 180 / M_PI - (-0.251)) < 0.01);
+        echem::g1010::eisCorrection(ac, 4, 5, 1.002, &known);
+        QVERIFY(!known);   // a current range not measured yet
     }
 
     // while experiments are off, only the connect sequence goes out, message by message; anything else is refused
