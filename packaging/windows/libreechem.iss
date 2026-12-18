@@ -1,5 +1,5 @@
 ; Inno Setup script for LibreEchem (CI: iscc /DAppVersion=x.y.z [/DWin7] packaging\windows\libreechem.iss)
-; Installs the deployed folder dist\LibreEchem (program, echemcheck, Qt) per user by default.
+; Installs the deployed folder dist\LibreEchem (LibreEchem, echemcheck, Qt) per user by default.
 #ifndef AppVersion
   #define AppVersion "0.0.0"
 #endif
@@ -41,11 +41,15 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 [Files]
 Source: "..\..\dist\LibreEchem\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
+; Up to 0.7.1 this installer also carried LibreCycler; it now has its own (librecycler.iss). Remove the old copy and links.
+[InstallDelete]
+Type: files; Name: "{app}\LibreCycler.exe"
+Type: files; Name: "{group}\LibreCycler.lnk"
+Type: files; Name: "{autodesktop}\LibreCycler.lnk"
+
 [Icons]
 Name: "{group}\LibreEchem"; Filename: "{app}\LibreEchem.exe"
-Name: "{group}\LibreCycler"; Filename: "{app}\LibreCycler.exe"
 Name: "{autodesktop}\LibreEchem"; Filename: "{app}\LibreEchem.exe"; Tasks: desktopicon
-Name: "{autodesktop}\LibreCycler"; Filename: "{app}\LibreCycler.exe"; Tasks: desktopicon
 
 [Run]
 Filename: "{app}\LibreEchem.exe"; Description: "Start LibreEchem"; Flags: nowait postinstall skipifsilent
