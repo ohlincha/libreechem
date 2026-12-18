@@ -11,6 +11,11 @@
 namespace echem::g1010 {
 
 namespace {
+QVector<QByteArray> closeRun(uint8_t signalTag);
+}
+
+
+namespace {
 
 // round half to even, as the instrument's software does
 double rintEven(double x) { return std::nearbyint(x); }
@@ -181,6 +186,15 @@ void keepCalibKey(const QByteArray &q, const QByteArray &a, AcCalibration *ac) {
     const int32_t i = getInt(q, 28);
     float *e = nullptr;
     int slot = -1;
+    if (name == "IERANGERES" && i == 0) {
+        bool ok = true;
+        for (int r = 0; r < 16; ++r) {
+            ac->ieRes[r] = getFloat(a, 0x24 + 4 * r);
+            if (!(ac->ieRes[r] > 0.9f && ac->ieRes[r] < 1.1f)) ok = false;
+        }
+        ac->ieResRead = ok;
+        return;
+    }
     if (name == "ELBASEACCAL" && i == 0) e = ac->elBase, slot = 0;
     else if (name == "ICHFILTACCAL" && i >= 0 && i < 5) e = ac->ichFilter[i], slot = 1 + i;
     else if (name == "ICHRANGEACCAL" && i >= 0 && i < 3) e = ac->ichRange[i], slot = 6 + i;
@@ -280,6 +294,193 @@ std::complex<double> eisCorrection(const AcCalibration &ac, const IeTable &ie, c
         ok = false;
     if (known) *known = ok;
     return c;
+}
+
+double ieNominalOhm(int32_t r) { return r >= 4 && r <= 12 ? 3e8 / std::pow(10.0, r - 4) : 0; }
+
+float ieFullScale(int32_t r) {
+    if (r < 4 || r > 12) return 0;
+    return float(r == 12 ? 30720 : 26624) * 1e-4f * float(1.0 / ieNominalOhm(r));
+}
+
+int32_t ieRangeForCurrent(double amps) {
+    for (int32_t r = 4; r <= 12; ++r)
+        if (double(ieFullScale(r)) >= std::abs(amps)) return r;
+    return 12;
+}
+
+EisRangeLimits defaultEisRangeLimits() {
+    EisRangeLimits l;
+    for (int r = 4; r < 16; ++r) l.fmax[r] = r <= 8 ? 30.0 * std::pow(10.0, r - 4) : 2e6;
+    return l;
+}
+
+namespace {
+int32_t gainRange(double x, bool vch) {
+    x = std::abs(x);
+    return x <= 0.03 ? 0 : x <= 0.3 ? 1 : x <= 3.0 ? 2 : (vch && x <= 12.0) ? 3 : (vch ? 3 : 2);
+}
+}   // namespace
+
+EisChoice eisChoose(const EisState &st, double f, double vacRms, const EisRangeLimits &lim, const AcCalibration &ac) {
+    EisChoice c;
+    const double gain = st.gain > 0 ? st.gain : 1;
+    c.amplitude = float(std::min(vacRms / gain, 2.82));
+    const double applied = double(c.amplitude) * gain;
+    const double iac = applied / std::max(st.zmod, 1e-6);
+    // the lowest range fast enough for f, then the first from there whose full scale holds the AC peak and the DC
+    int32_t r = 4;
+    while (r < 12 && !(lim.fmax[r] * 1.001 >= f)) ++r;
+    const float need = float(std::abs(iac)) * 1.414f + float(std::abs(st.idc));
+    while (r < 12 && !(ieFullScale(r) >= need)) ++r;
+    c.ieRange = r;
+    const double R = ieNominalOhm(r) * (ac.ieResRead ? double(ac.ieRes[r]) : 1.0);
+    c.ichOffset = float(st.idc * R);
+    c.ichRange = gainRange(1.414 * iac * R, false);
+    c.vchOffset = float(st.vdc);
+    c.vchRange = gainRange(1.414 * applied, true);
+    c.ichFilter = ichFilterIndex(f);
+    c.vchFilter = vchFilterIndex(f);
+    // cycle limits (Normal speed): requested frequency, strictly greater
+    const std::pair<int, int> lims = f > 30000 ? std::make_pair(10, 50) : f > 1000 ? std::make_pair(8, 12)
+                                   : f > 30 ? std::make_pair(4, 8) : f > 1 ? std::make_pair(3, 6) : std::make_pair(2, 3);
+    c.cycMin = lims.first;
+    c.cycMax = lims.second;
+    return c;
+}
+
+QVector<QByteArray> eisAcquire(const EisChoice &c, double f, uint8_t tag, uint8_t previous) {
+    QVector<QByteArray> v = {pstatInt(IERange, c.ieRange), pstatFloat(0x0427, c.ichOffset), pstatInt(IchRange, c.ichRange),
+                             pstatFloat(0x0433, c.vchOffset), pstatInt(VchRange, c.vchRange),
+                             eisCreate(tag, f, c.amplitude)};
+    if (previous) v << order(TagPstat, 0x0471) << detachDtaq(previous) << destroy(MakeEis, previous);
+    QByteArray one = fields(4);
+    putInt(one, 0, 1);
+    QByteArray lim = fields(4);
+    putInt(lim, 0, c.cycMax);
+    v << order(tag, 0x0d04, lim) << order(tag, 0x0d02, one) << pstatInt(VchFilter, c.vchFilter)
+      << pstatInt(IchFilter, c.ichFilter) << pstatInt(DDSRange, std::abs(c.amplitude) <= 0.1266f ? 0 : 1);
+    return v + startDtaq(tag);
+}
+
+bool eisOpenCircuitPhase(const Calibration &c, uint8_t a, uint8_t b, float seconds, float stability, double lineHz,
+                         EisPhases *out, QString *error) {
+    EisPhases p;
+    QByteArray sig;
+    if (!constSignal(c, a, 0.0f, seconds, 0.25f, &sig, error)) return false;
+    Timebase tb;
+    timebase(0.25f, c.duty, &tb);
+    p.setup = preRunReads("EIS300");
+    QByteArray d1 = fields(8);
+    putInt(d1, 4, 1);
+    p.setup << request(TagPstat, 0x048b, d1) << create(MakeConst, a) << sig;
+    PstatBlock blk;
+    blk.stability = 1;
+    blk.ieRange = 11;
+    blk.ieAuto = 0;
+    blk.filter = ichFilterIndex(1.0 / double(tb.period));
+    blk.lowerLimit = false;
+    p.setup += pstatBlock(blk);
+    p.setup << attachSignal(a) << initSignal() << withDuty(sig, lineDuty(tb.duty, tb.period, lineHz))
+            << pstatInt(Cell, CellMonitor);
+    QByteArray mode = fields(4);
+    putInt(mode, 0, 2);
+    p.check = {create(MakeReadz, b), request(b, 0x0802, mode)};
+    p.check += startDtaq(b);
+    p.checkDone = {order(TagPstat, 0x0471), detachDtaq(b), destroy(MakeReadz, b), create(MakeOcv, b)};
+    QByteArray f = fields(20);
+    putInt(f, 12, 1);
+    putInt(f, 16, 1);
+    p.checkDone << order(b, 0x1202, f);
+    putInt(f, 0, 0x1000);
+    putFloat(f, 4, stability);
+    p.checkDone << order(b, 0x1202, f);
+    putInt(f, 0, 0x3000);
+    putFloat(f, 8, 1.0f);
+    p.checkDone << order(b, 0x1202, f);
+    p.checkDone += startDtaq(b);
+    p.eocEnd = {pstatInt(Cell, CellOff), detachSignal(a), destroy(MakeConst, a)};
+    *out = p;
+    return true;
+}
+
+QVector<QByteArray> eisMainBlock(float vdc, double zGuess) {
+    // Framework's EIS block: its order differs from the other techniques' (the offsets enabled, after VchRangeMode)
+    QByteArray pos = fields(20);
+    putFloat(pos, 8, 1e-4f);
+    putFloat(pos, 16, 1.0f);
+    QVector<QByteArray> v = {pstatInt(Cell, CellOff), pstatInt(0x0499, 1), pstatInt(ThermoSelect, 1),
+                             pstatInt(Stability, 0), pstatInt(CASpeed, 3), pstatInt(IConvention, 1), pstatInt(Ground, 0),
+                             pstatInt(IchRange, 2), pstatInt(IchRangeMode, 0), pstatInt(IchFilter, 4),
+                             pstatInt(VchRange, 2), pstatInt(VchRangeMode, 0), pstatInt(IchOffsetEnable, 1),
+                             pstatInt(VchOffsetEnable, 1), pstatInt(VchFilter, 4), pstatInt(AchRange, 2),
+                             pstatInt(IERangeLowerLimit, 4), pstatInt(IERange, 11), pstatInt(IERangeMode, 0),
+                             pstatInt(AnalogOut, 0), pstatFloat(0x044a, 0.0f), pstatFloat(0x0456, 0.0f),
+                             pstatFloat(0x045a, vdc), order(TagPstat, 0x045e), order(TagPstat, 0x0448, pos),
+                             pstatInt(IERange, ieRangeForCurrent(std::abs(double(vdc)) / std::max(zGuess, 1e-6)))};
+    v += objectReads();
+    v << pstatInt(Cell, CellOn);
+    return v;
+}
+
+QVector<QByteArray> eisMeasureI(uint8_t a, uint8_t releasePrevious) {
+    QByteArray mode = fields(4);
+    putInt(mode, 0, 5);
+    QVector<QByteArray> v = {create(MakeReadz, a), request(a, 0x0802, mode)};
+    if (releasePrevious) v << detachDtaq(releasePrevious);
+    return v + startDtaq(a);
+}
+
+QVector<QByteArray> eisMeasureIDone(uint8_t a) { return {order(TagPstat, 0x0471), detachDtaq(a), destroy(MakeReadz, a)}; }
+
+bool parseReadzPoint(const QByteArray &b, double *amps, double *volts) {
+    if (b.size() < 0x20 || getShort(b, 4) != 0x0801) return false;
+    *amps = getFloat(b, 0x18);
+    *volts = getFloat(b, 0x1c);
+    return std::isfinite(*amps) && std::isfinite(*volts);
+}
+
+namespace {
+// the fundamental (S complex) and the energies of one channel's averaged waveform
+void fundamental(const std::vector<double> &x, const EisTiming &e, std::complex<double> *S, double *sxx, double *s0) {
+    const int n = e.perCycle;
+    *S = {};
+    *sxx = *s0 = 0;
+    for (int j = 0; j < n && j < int(x.size()); ++j) {
+        const double ph = 2 * 3.14159265358979323846 * double((int64_t(j) * e.stride) % n) / n;
+        *S += x[j] * std::complex<double>(std::cos(ph), -std::sin(ph));
+        *sxx += x[j] * x[j];
+        *s0 += x[j];
+    }
+}
+}   // namespace
+
+bool eisPrecise(const std::vector<double> &vm, const std::vector<double> &im, const EisTiming &e, double precision) {
+    for (const auto *x : {&vm, &im}) {
+        std::complex<double> S;
+        double sxx, s0;
+        fundamental(*x, e, &S, &sxx, &s0);
+        const double n = e.perCycle;
+        const double P = std::norm(S) * 2 / n, res = sxx - P - s0 * s0 / n;
+        if (!(res + P > 0) || !(res / (res + P) < precision)) return false;
+    }
+    return true;
+}
+
+double eisRms(const std::vector<double> &m, const EisTiming &e) {
+    std::complex<double> S;
+    double sxx, s0;
+    fundamental(m, e, &S, &sxx, &s0);
+    return e.perCycle > 0 ? std::abs(S) * std::sqrt(2.0) / e.perCycle : 0;
+}
+
+bool potentialsWithin(uint16_t model, float lo, float hi, QString *error) { return withinLimits(model, lo, hi, error); }
+
+QVector<QByteArray> eisEnd(uint8_t current, uint8_t ocvTag) {
+    QVector<QByteArray> v = closeRun(0);
+    if (current) v << detachDtaq(current) << destroy(MakeEis, current);
+    if (ocvTag) v << destroy(MakeOcv, ocvTag);
+    return v;
 }
 
 bool isRequest(const QByteArray &frame) {
@@ -942,30 +1143,44 @@ bool planStep(const Step &s, double ocp, const Calibration &c, const PlanOptions
         break;
     }
     case Technique::Eis: {
-        // the potential set directly (no signal), the cell on, then one impedance acquisition per frequency
+        // as Framework's Potentiostatic EIS: open circuit (10 s, ending at 0.1 mV/s), then one acquisition per
+        // frequency, the ranges, offsets and amplitude chosen from the last point (eisChoose)
         plan.eis = true;
         plan.dtaqKind = MakeEis;
+        plan.signalTag = o.firstTag;
+        plan.preTag = uint8_t(o.firstTag + 1);
+        plan.eisTags[0] = o.firstTag;
+        plan.eisTags[1] = uint8_t(o.firstTag + 2);
         plan.dtaqTag = o.firstTag;
-        plan.signalTag = 0;
-        plan.amplitude = float(s.vacMv / 1000.0);
-        if (!(plan.amplitude > 0) || plan.amplitude > 0.1266f) {
-            if (error) *error = QStringLiteral("The AC amplitude must be above 0 and at most 126 mV.");
+        plan.vac = double(float(s.vacMv) * 0.001f);   // as Framework rounds it
+        plan.amplitude = float(plan.vac);
+        if (!(plan.vac > 0) || plan.vac > 2.82 / 1.414) {
+            if (error) *error = QStringLiteral("The AC amplitude must be above 0 and at most 2 V rms.");
             return false;
         }
-        const float vdc = float(s.vdc) + off;
-        if (!withinLimits(c.model, vdc - plan.amplitude, vdc + plan.amplitude, error)) return false;
+        plan.vdc = s.vdc;
+        plan.vsOcp = s.vsOcp;
+        if (!withinLimits(c.model, float(s.vdc - 1.414 * plan.vac), float(s.vdc + 1.414 * plan.vac), error))
+            return false;
         if (eisTiming(s.fStart).perCycle == 0 || eisTiming(s.fEnd).perCycle == 0 ||
             !(s.perDecade >= 1 && s.perDecade <= 100)) {
             if (error) *error = QStringLiteral("Invalid frequency range or point density.");
             return false;
         }
-        v += setVoltage(vdc);
-        v << pstatInt(Cell, CellOn);
-        const int n = std::max(1, int(std::lround(std::fabs(std::log10(s.fStart / s.fEnd)) * s.perDecade)) + 1);
-        for (int k = 0; k < n; ++k)
-            plan.frequencies << s.fStart * std::pow(s.fEnd / s.fStart, n > 1 ? double(k) / (n - 1) : 0.0);
-        plan.stop = plan.stopDone = stopDtaq(plan.dtaqTag);
-        plan.teardown = plan.teardownDone = closePstat(0) + releaseDtaq(MakeEis, plan.dtaqTag);
+        // Framework's frequencies: 10^(log10(start) ± i/perDecade), the first measured twice (a check, discarded)
+        const int n = int(std::lround(std::fabs(std::log10(s.fStart / s.fEnd)) * s.perDecade)) + 1;
+        const double dir = s.fEnd < s.fStart ? -1.0 : 1.0;
+        for (int k = 0; k < n; ++k) plan.frequencies << std::pow(10.0, std::log10(s.fStart) + k * dir / s.perDecade);
+        plan.frequencies.prepend(plan.frequencies.first());
+        EisPhases ph;
+        if (!eisOpenCircuitPhase(c, plan.signalTag, plan.preTag, 10.0f, 1e-4f, o.lineHz, &ph, error)) return false;
+        plan.setup = ph.setup;
+        plan.preStart = ph.check;
+        plan.preAfter = ph.checkDone;
+        plan.eocEnd = ph.eocEnd;
+        // until the first acquisition: the open circuit's stop
+        plan.stop = plan.stopDone = {dtaqStop(plan.preTag)};
+        plan.teardown = plan.teardownDone = closeRun(plan.signalTag);
         *p = plan;
         return true;
     }
@@ -998,7 +1213,7 @@ QVector<uint16_t> planCodes() {
                            IchRange, IchOffsetEnable, IchFilter, VchRange, VchOffsetEnable, VchFilter, AchRange, IERange,
                            CtrlMode, Cell, Stability, IERangeMode, VchRangeMode, IchRangeMode, IERangeLowerLimit, AnalogOut,
                            DDSRange, 0x044a, 0x0456, 0x045a, 0x045e, 0x0454, 0x0469, 0x0471, 0x04c2, 0x0477, 0x0501, 0x0502,
-                           0x0503, 0x0504, 0x0511, 0x0601, 0x0602, 0x0902, 0x1202, 0x0b02, 0x1801, 0x1901, 0x1b01, 0x1d01};
+                           0x0503, 0x0504, 0x0511, 0x0601, 0x0602, 0x0902, 0x1202, 0x0b02, 0x0427, 0x0433, 0x0d02, 0x0d04, 0x1801, 0x1901, 0x1b01, 0x1d01};
     for (Create k : {MakeOcv, MakeChrono, MakeCpiv, MakeEis, MakeConst, MakeRamp, MakeUpdn, MakeDstep, MakeReadz})
         c << uint16_t(k) << uint16_t(k + 2);
     return c;

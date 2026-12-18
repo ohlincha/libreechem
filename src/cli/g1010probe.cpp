@@ -16,7 +16,9 @@
 #include "core/usblink.h"
 
 #include <QCoreApplication>
+#include <cstring>
 #include <QJsonDocument>
+#include <QJsonArray>
 #include <QJsonObject>
 #include <QHash>
 #include <QElapsedTimer>
@@ -29,6 +31,29 @@ namespace {
 
 // --eisz: hex 0x0d01 frames of one acquisition on stdin (after a line "f <Hz>"); prints |Z| and the phase as runEis
 // computes them (the first cycle skipped, whole cycles summed)
+// stdin: "ieRes r0..r15" once, then "f vacMv zmod idc gain vdc" per acquisition; prints eisChoose's settings
+int eisChooseLines() {
+    using namespace echem::g1010;
+    AcCalibration ac;
+    char line[1024];
+    while (std::fgets(line, sizeof line, stdin)) {
+        const QStringList w = QString::fromLatin1(line).simplified().split(QLatin1Char(' '));
+        if (w.size() == 17 && w[0] == QLatin1String("ieRes")) {
+            for (int r = 0; r < 16; ++r) ac.ieRes[r] = w[r + 1].toFloat();
+            ac.ieResRead = true;
+            continue;
+        }
+        if (w.size() < 6) continue;
+        EisState st;
+        st.zmod = w[2].toDouble(), st.idc = w[3].toDouble(), st.gain = w[4].toDouble(), st.vdc = w[5].toDouble();
+        const EisChoice c = eisChoose(st, w[0].toDouble(), double(w[1].toFloat() * 0.001f), defaultEisRangeLimits(), ac);
+        auto hx = [](float x) { uint32_t u; std::memcpy(&u, &x, 4); return u; };
+        std::printf("%d %08x %d %08x %d %d %d %08x %d\n", c.ieRange, hx(c.ichOffset), c.ichRange, hx(c.vchOffset), c.vchRange,
+                    c.vchFilter, c.ichFilter, hx(c.amplitude), c.cycMax);
+    }
+    return 0;
+}
+
 int eisZ() {
     using namespace g1010;
     char line[512];
@@ -131,6 +156,27 @@ int encodeOnly(const QString &json) {
             const bool done = o.value(QStringLiteral("done")).toBool(true);
             out = p.setup + p.start + (done ? p.stopDone : p.stop) + (done ? p.teardownDone : p.teardown);
         }
+    } else if (t == QLatin1String("eis")) {   // Framework's EIS opening up to the first acquisition (12-18 recording)
+        const uint8_t a = sigTag, b = uint8_t(num("ocvTag", sigTag + 1)), a2 = uint8_t(num("acqTag", sigTag + 2));
+        EisPhases ph;
+        ok = eisOpenCircuitPhase(c, a, b, float(num("ocSeconds", 10)), float(num("stab", 1e-4)), num("lineHz", 50), &ph, &error);
+        if (ok) {
+            const float vdc = float(num("vdcAbs", 0));
+            out = ph.setup + ph.check + ph.checkDone + ph.eocEnd + eisMainBlock(vdc, num("zGuess", 100)) + eisMeasureI(a, b) +
+                  eisMeasureIDone(a);
+            EisState st;
+            st.zmod = num("zGuess", 100);
+            st.idc = num("idc", 0);
+            st.vdc = vdc;
+            const double f = num("fStart", 1e5);
+            AcCalibration ac;   // the instrument's resistors (IERANGERES), as read at connect
+            const QJsonArray res = o.value(QStringLiteral("ieRes")).toArray();
+            for (int r = 0; r < 16 && r < res.size(); ++r) ac.ieRes[r] = float(res[r].toDouble());
+            ac.ieResRead = res.size() == 16;
+            const EisChoice ch = eisChoose(st, f, double(float(num("vacMv", 10)) * 0.001f), defaultEisRangeLimits(), ac);
+            out += eisAcquire(ch, f, a, 0);   // Framework's first frequency, measured twice
+            out += eisAcquire(ch, f, a2, a);
+        }
     } else if (t == QLatin1String("ramp")) {
         ok = rampSignal(c, sigTag, float(num("vInit", 0)), float(num("vFinal", 0)), float(num("rate", 0.05)),
                         float(num("interval", 0.04)), &f, &error);
@@ -202,7 +248,7 @@ int encodeOnly(const QString &json) {
     const auto allowed = planCodes();
     for (const auto &frame : out) {
         if (frame.isEmpty() || !allowed.contains(getShort(frame, 4))) {
-            std::fprintf(stderr, "refused: unsupported command or settings\n");
+            std::fprintf(stderr, "refused: unsupported command or settings (%04x)\n", frame.isEmpty() ? 0 : getShort(frame, 4));
             return 2;
         }
     }
@@ -226,6 +272,7 @@ int main(int argc, char **argv) {
     const QStringList a = app.arguments();
     if (int i = int(a.indexOf(QStringLiteral("--encode"))); i > 0 && i + 1 < a.size()) return encodeOnly(a[i + 1]);
     if (a.contains(QStringLiteral("--eisz"))) return eisZ();
+    if (a.contains(QStringLiteral("--eischoose"))) return eisChooseLines();
     if (a.contains(QStringLiteral("--connect"))) {   // the connect frames with their ids as the link numbers them
         QMap<int, uint32_t> next;
         for (QByteArray f : g1010::connectFrames()) {
