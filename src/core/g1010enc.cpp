@@ -1357,8 +1357,8 @@ bool cvPlan(const Calibration &c, const float v[4], float rate, float period, in
         }
         b.ieRange = o.ieRange;   // Framework: the range for its "Max current" (CV-1: 1 mA -> 10), fixed
     } else {
-        b.ieAuto = 1;            // ours without a stated current: automatic, from 3 mA (a setting Framework offers)
-    }
+        b.ieRange = 10;          // no stated current: 3 mA, fixed, as Framework ran CV-1/CV-2 (autorange in a CV
+    }                            // was never recorded on the instrument)
     if (b.filter != vchFilterIndex(hz)) {
         if (error) *error = QStringLiteral("This sample period sits on a filter limit; choose another.");
         return false;

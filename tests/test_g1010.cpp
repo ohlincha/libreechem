@@ -785,6 +785,17 @@ private slots:
         QVERIFY(mode);
         QVERIFY(cvDtaq);
         QCOMPARE(getShort(p.teardownDone.last(), 4), uint16_t(MakeCvDtaq + 2));
+        // no stated current: the fixed 3 mA range Framework used (CV-1/CV-2), never autorange
+        Plan q;
+        PlanOptions qo;
+        QVERIFY2(cvPlan(cal(), v, 0.05f, 0.04f, 1, qo, &q, &e), qPrintable(e));
+        int range = -1, rangeMode = -1;
+        for (const QByteArray &f : q.setup) {
+            if (getShort(f, 4) == IERange) range = getInt(f, 8);
+            if (getShort(f, 4) == IERangeMode) rangeMode = getInt(f, 8);
+        }
+        QCOMPARE(range, 10);
+        QCOMPARE(rangeMode, 0);
     }
 
     // while measuring is off, no experiment message leaves, whatever the encoder makes
