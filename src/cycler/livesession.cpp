@@ -61,7 +61,15 @@ void LiveSession::runFiles() {
         }
         if (stop_) break;
         files_->poll(listener_, mx_, 0, &stop_);
-        wait = files_->polls() == 0 ? std::min(every, 3) : every;
+        // while a test heard still lacks its history, look again soon (the files are found within seconds, not
+        // minutes); once every test has it, every 30 s
+        bool missing;
+        {
+            std::lock_guard<std::mutex> g(mx_);
+            missing = listener_.historyMissing();
+        }
+        // (for the first 10 minutes: a test whose file is not on this PC must not keep the disk busy)
+        wait = (files_->polls() == 0 || (missing && files_->polls() < 120)) ? std::min(every, 5) : every;
     }
 }
 
