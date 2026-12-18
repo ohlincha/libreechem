@@ -601,8 +601,10 @@ void CyclerWindow::startSession(const LiveSession::Options &options) {
         liveRec_->setText(QStringLiteral("—"));
     }
     liveUnknown_->setText(QStringLiteral("none"));
+    // short in the panel (its last folder); the whole path in the tooltip
     liveBts_->setText(o.btsDir.isEmpty() ? QStringLiteral("not found on this PC")
-                                         : QStringLiteral("found in %1").arg(breakable(QDir::toNativeSeparators(o.btsDir))));
+                                         : QStringLiteral("found (%1)").arg(QDir(o.btsDir).dirName()));
+    liveBts_->setToolTip(QDir::toNativeSeparators(o.btsDir));
     updateBanner();
     statusLeft_->setText(sessionEmpty_);
     statusRight_->clear();
