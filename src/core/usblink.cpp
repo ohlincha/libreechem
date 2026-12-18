@@ -16,6 +16,7 @@
 #include <windows.h>
 #include <setupapi.h>
 #include <cstring>
+#include <string>
 #endif
 
 namespace echem {
@@ -23,6 +24,7 @@ namespace echem {
 namespace {
 struct Found {
     QString node, where;
+    bool winusb = false;   // Windows: the device runs under Windows' WinUSB driver, not the instrument's own
 };
 
 QString readSys(const QString &dir, const char *name) {
@@ -90,12 +92,46 @@ QString present(uint16_t vid, uint16_t pid) {
     SetupDiDestroyDeviceInfoList(set);
     return ids.join(QStringLiteral(", "));
 }
+// devices with this ID whose driver is Windows' WinUSB (set up with Zadig or our installer's option): found through the
+// interface every USB device has (GUID_DEVINTERFACE_USB_DEVICE)
+QList<Found> scanWinUsb(uint16_t vid, uint16_t pid) {
+    static const GUID usbDevice = {0xa5dcbf10, 0x6530, 0x11d2, {0x90, 0x1f, 0x00, 0xc0, 0x4f, 0xb9, 0x51, 0xed}};
+    QList<Found> out;
+    HDEVINFO set = SetupDiGetClassDevsA(&usbDevice, nullptr, nullptr, DIGCF_PRESENT | DIGCF_DEVICEINTERFACE);
+    if (set == INVALID_HANDLE_VALUE) return out;
+    const QString want = QStringLiteral("vid_%1&pid_%2").arg(vid, 4, 16, QLatin1Char('0')).arg(pid, 4, 16, QLatin1Char('0'));
+    SP_DEVICE_INTERFACE_DATA itf{};
+    itf.cbSize = sizeof itf;
+    for (DWORD k = 0; SetupDiEnumDeviceInterfaces(set, nullptr, &usbDevice, k, &itf); ++k) {
+        DWORD need = 0;
+        SetupDiGetDeviceInterfaceDetailA(set, &itf, nullptr, 0, &need, nullptr);
+        if (!need) continue;
+        QByteArray buf(int(need), '\0');
+        auto *d = reinterpret_cast<SP_DEVICE_INTERFACE_DETAIL_DATA_A *>(buf.data());
+        d->cbSize = sizeof(SP_DEVICE_INTERFACE_DETAIL_DATA_A);
+        SP_DEVINFO_DATA dev{};
+        dev.cbSize = sizeof dev;
+        if (!SetupDiGetDeviceInterfaceDetailA(set, &itf, d, need, nullptr, &dev)) continue;
+        const QString path = QString::fromLatin1(d->DevicePath);
+        if (!path.toLower().contains(want)) continue;
+        char svc[256] = {0};
+        DWORD type = 0;
+        if (!SetupDiGetDeviceRegistryPropertyA(set, &dev, SPDRP_SERVICE, &type, reinterpret_cast<PBYTE>(svc), sizeof svc - 1, nullptr))
+            continue;
+        if (QString::fromLatin1(svc).compare(QLatin1String("WinUSB"), Qt::CaseInsensitive) != 0) continue;
+        Found f{path, QStringLiteral("USB device %1 (WinUSB)").arg(out.size() + 1)};
+        f.winusb = true;
+        out << f;
+    }
+    SetupDiDestroyDeviceInfoList(set);
+    return out;
+}
 QList<Found> scan(uint16_t vid, uint16_t pid) {
     for (const GUID &g : kDriverInterfaces) {
         QList<Found> out = scanOne(g, vid, pid);
         if (!out.isEmpty()) return out;
     }
-    return {};
+    return scanWinUsb(vid, pid);
 }
 #else
 QList<Found> scan(uint16_t vid, uint16_t pid) {
@@ -328,6 +364,56 @@ void release(Op *op, Io r) {
     SetLastError(e);
 }
 
+// WinUSB (winusb.dll, part of Windows since Vista), loaded when first needed
+struct WinUsbApi {
+    using Init = BOOL(WINAPI *)(HANDLE, void **);
+    using Free = BOOL(WINAPI *)(void *);
+    using Pipe = BOOL(WINAPI *)(void *, UCHAR, PUCHAR, ULONG, PULONG, LPOVERLAPPED);
+    using Policy = BOOL(WINAPI *)(void *, UCHAR, ULONG, ULONG, PVOID);
+    using Abort = BOOL(WINAPI *)(void *, UCHAR);
+    Init initialize = nullptr;
+    Free free = nullptr;
+    Pipe readPipe = nullptr, writePipe = nullptr;
+    Policy setPipePolicy = nullptr;
+    Abort abortPipe = nullptr, resetPipe = nullptr;
+    bool ok = false;
+};
+const WinUsbApi &winUsb() {
+    static WinUsbApi api = [] {
+        WinUsbApi a;
+        HMODULE m = nullptr;
+        char sys[MAX_PATH] = {0};
+        const UINT n = GetSystemDirectoryA(sys, MAX_PATH - 16);   // System32 only (works on Windows 7 without updates)
+        if (n > 0 && n < MAX_PATH - 16) m = LoadLibraryA((std::string(sys) + "\\winusb.dll").c_str());
+        if (!m) return a;
+        a.initialize = reinterpret_cast<WinUsbApi::Init>(reinterpret_cast<void *>(GetProcAddress(m, "WinUsb_Initialize")));
+        a.free = reinterpret_cast<WinUsbApi::Free>(reinterpret_cast<void *>(GetProcAddress(m, "WinUsb_Free")));
+        a.readPipe = reinterpret_cast<WinUsbApi::Pipe>(reinterpret_cast<void *>(GetProcAddress(m, "WinUsb_ReadPipe")));
+        a.writePipe = reinterpret_cast<WinUsbApi::Pipe>(reinterpret_cast<void *>(GetProcAddress(m, "WinUsb_WritePipe")));
+        a.setPipePolicy = reinterpret_cast<WinUsbApi::Policy>(reinterpret_cast<void *>(GetProcAddress(m, "WinUsb_SetPipePolicy")));
+        a.abortPipe = reinterpret_cast<WinUsbApi::Abort>(reinterpret_cast<void *>(GetProcAddress(m, "WinUsb_AbortPipe")));
+        a.resetPipe = reinterpret_cast<WinUsbApi::Abort>(reinterpret_cast<void *>(GetProcAddress(m, "WinUsb_ResetPipe")));
+        a.ok = a.initialize && a.free && a.readPipe && a.writePipe && a.setPipePolicy && a.abortPipe && a.resetPipe;
+        return a;
+    }();
+    return api;
+}
+constexpr ULONG kPipeTransferTimeout = 0x03;   // PIPE_TRANSFER_TIMEOUT (ms)
+
+// one WinUSB transfer with its own timeout (synchronous; the policy is set per call)
+bool wuTransfer(void *wu, uint8_t ep, bool out, QByteArray *data, ULONG len, ULONG *done, int timeoutMs) {
+    const WinUsbApi &w = winUsb();
+    *done = 0;
+    ULONG ms = ULONG(std::max(1, timeoutMs));
+    if (!w.setPipePolicy(wu, ep, kPipeTransferTimeout, sizeof ms, &ms)) return false;
+    if (out) return w.writePipe(wu, ep, reinterpret_cast<PUCHAR>(data->data()), len, done, nullptr) != 0;
+    QByteArray b(int(len), '\0');
+    if (!w.readPipe(wu, ep, reinterpret_cast<PUCHAR>(b.data()), len, done, nullptr)) return false;
+    *data = b.left(int(*done));
+    return true;
+}
+bool isTimeout(DWORD e) { return e == ERROR_SEM_TIMEOUT || e == ERROR_TIMEOUT; }
+
 bool ioctl(HANDLE h, DWORD code, const void *in, DWORD inLen) {
     Op *op = newOp();
     if (!op) return false;
@@ -385,7 +471,7 @@ bool UsbLink::open(uint16_t vid, uint16_t pid, QString *error, int index) {
     close();
     const QList<Found> found = index < 0 ? QList<Found>() : scan(vid, pid);
     if (index < 0 || index >= found.size()) {
-        *error = QStringLiteral("No instrument found on USB (its driver must be installed).");
+        *error = QStringLiteral("No instrument found on USB (its driver, or WinUSB, must be installed).");
 #ifdef Q_OS_WIN
         const QString seen = present(vid, pid);
         if (!seen.isEmpty()) *error += QStringLiteral(" Windows lists %1, but its driver offers no connection to it.").arg(seen);
@@ -397,6 +483,30 @@ bool UsbLink::open(uint16_t vid, uint16_t pid, QString *error, int index) {
     // the instrument's pipes: data in on 0x86, commands out on 0x02 (Interface 1010 family)
     in_ = 0x86;
     out_ = 0x02;
+    if (found[index].winusb) {   // Windows' WinUSB driver: it configures the device itself
+        const WinUsbApi &w = winUsb();
+        if (!w.ok) {
+            *error = QStringLiteral("Windows' WinUSB driver could not be loaded.");
+            return false;
+        }
+        HANDLE dev = openPath(path_);
+        if (dev == INVALID_HANDLE_VALUE) {
+            *error = QStringLiteral("The instrument is in use by another program (%1).").arg(lastError());
+            return false;
+        }
+        void *wu = nullptr;
+        if (!w.initialize(dev, &wu)) {
+            *error = QStringLiteral("The instrument could not be set up (%1).").arg(lastError());
+            CloseHandle(dev);
+            return false;
+        }
+        dev_ = dev;
+        wu_ = wu;
+        w.resetPipe(wu, in_);
+        w.resetPipe(wu, out_);
+        fd_ = 1;
+        return true;
+    }
     HANDLE dev = openPath(path_);
     if (dev == INVALID_HANDLE_VALUE) {
         *error = QStringLiteral("The instrument is in use by another program (%1).").arg(lastError());
@@ -426,6 +536,13 @@ bool UsbLink::open(uint16_t vid, uint16_t pid, QString *error, int index) {
 }
 
 void UsbLink::close() {
+    if (wu_) {
+        const WinUsbApi &w = winUsb();
+        w.abortPipe(wu_, in_);
+        w.abortPipe(wu_, out_);
+        w.free(wu_);
+        wu_ = nullptr;
+    }
     for (void **h : {&hIn_, &hOut_, &dev_}) {
         if (*h) {
             if (*h != dev_) ioctl(HANDLE(*h), kAbortPipe, nullptr, 0);
@@ -440,6 +557,20 @@ bool UsbLink::write(const QByteArray &bytes, int timeoutMs, QString *error) {
     QString local;
     if (!error) error = &local;
     error->clear();
+    if (wu_) {
+        QByteArray b = bytes;
+        ULONG done = 0;
+        if (!wuTransfer(wu_, out_, true, &b, ULONG(b.size()), &done, timeoutMs)) {
+            *error = isTimeout(GetLastError()) ? QStringLiteral("The instrument did not take the command in time.")
+                                               : QStringLiteral("Sending to the instrument failed (%1).").arg(lastError());
+            return false;
+        }
+        if (done != ULONG(b.size())) {
+            *error = QStringLiteral("Sending to the instrument failed: short write (%1 of %2 bytes).").arg(done).arg(b.size());
+            return false;
+        }
+        return true;
+    }
     if (!hOut_) {
         *error = QStringLiteral("The instrument is not connected.");
         return false;
@@ -462,13 +593,23 @@ QByteArray UsbLink::read(int max, int timeoutMs, QString *error) {
     QString local;
     if (!error) error = &local;
     error->clear();
-    if (!hIn_) {
+    if (!hIn_ && !wu_) {
         *error = QStringLiteral("The instrument is not connected.");
         return {};
     }
     if (max <= 0) {
         *error = QStringLiteral("Reading from the instrument failed: no room for the data.");
         return {};
+    }
+    if (wu_) {
+        QByteArray b;
+        ULONG done = 0;
+        if (!wuTransfer(wu_, in_, false, &b, ULONG(max), &done, timeoutMs)) {
+            if (isTimeout(GetLastError())) return {};
+            *error = QStringLiteral("Reading from the instrument failed (%1).").arg(lastError());
+            return {};
+        }
+        return b;
     }
     QByteArray b;
     DWORD done = 0;
