@@ -130,7 +130,7 @@ void setRequestId(QByteArray &frame, uint32_t id) {
 bool isRequest(const QByteArray &frame) {
     if (frame.size() < 12) return false;
     const uint16_t code = getShort(frame, 4);
-    static const QSet<uint16_t> req = {0x036d, 0x0305, 0x0303, 0x0309, 0x0401, 0x049c, 0x0491, 0x0511,
+    static const QSet<uint16_t> req = {0x036d, 0x0305, 0x0303, 0x0309, 0x0401, 0x049c, 0x0491, 0x0511, 0x03ad, 0x048b, 0x050c,
                                        MakeOcv, MakeOcv + 2, MakeChrono, MakeChrono + 2, MakeCpiv, MakeCpiv + 2,
                                        MakeEis, MakeEis + 2, MakeConst, MakeConst + 2, MakeRamp, MakeRamp + 2,
                                        MakeUpdn, MakeUpdn + 2, MakeDstep, MakeDstep + 2};
@@ -491,6 +491,155 @@ void pstatSetup(QVector<QByteArray> *v) {
 
 }  // namespace
 
+// ---- the vendor software's run sequence (12-18 recording) ----
+
+float lineDuty(float duty, float period, double lineHz) {
+    if (!(lineHz > 0) || !(period > 0) || !(duty > 0)) return duty;
+    const double cycles = std::floor(double(duty) * double(period) * lineHz + 1e-6);
+    if (cycles < 1) return duty;
+    return float(cycles / (lineHz * double(period)));
+}
+
+QByteArray withDuty(const QByteArray &signal, float duty) {
+    QByteArray s = signal;
+    if (s.size() >= 24) putFloat(s, s.size() - 8, duty);
+    return s;
+}
+
+// ENCODING.md: FUN_10046320 (current channel, >) and FUN_10045ce0 (voltage channel, >=)
+int32_t ichFilterIndex(double hz) { return hz > 101000 ? 0 : hz > 5050 ? 1 : hz > 505 ? 2 : hz > 2.525 ? 3 : 4; }
+int32_t vchFilterIndex(double hz) { return hz >= 101000 ? 0 : hz >= 5050 ? 1 : hz >= 505 ? 2 : hz >= 2.525 ? 3 : 4; }
+// FUN_10046500 compares the single-precision value with double limits: 0.3f is above 0.3 (CA-2 got range 2)
+int32_t vchRangeIndex(float v) {
+    const double a = std::fabs(double(v));
+    return a <= 0.03 ? 0 : a <= 0.3 ? 1 : a <= 3 ? 2 : 3;
+}
+
+QVector<QByteArray> preRunReads(const char *licence) {
+    QByteArray f = fields(24);
+    const QByteArray name = QByteArray("AUTH") + licence;
+    for (int k = 0; k < name.size() && k < 24; ++k) f[k] = name[k];
+    QByteArray date = fields(8);
+    return {request(TagSystem, 0x03ad, f), request(TagPstat, 0x049c), request(TagPstat, 0x049c),
+            request(TagPstat, 0x048b, date)};
+}
+
+QVector<QByteArray> objectReads() {
+    QByteArray d0 = fields(8), d1 = fields(8);
+    putInt(d1, 4, 1);
+    return {request(TagPstat, 0x049c), request(TagPstat, 0x049c), request(TagPstat, 0x049c),
+            request(TagPstat, 0x048b, d0), request(TagPstat, 0x048b, d1)};
+}
+
+QVector<QByteArray> pstatBlock(const PstatBlock &b) {
+    QVector<QByteArray> v = {pstatInt(Cell, CellOff), pstatInt(0x0499, 1), pstatInt(ThermoSelect, 1),
+                             pstatInt(Stability, b.stability), pstatInt(CASpeed, b.caSpeed), pstatInt(IConvention, 1),
+                             pstatInt(Ground, 0), pstatInt(IchRange, 2), pstatInt(IchRangeMode, b.ichRangeMode),
+                             pstatInt(IchOffsetEnable, 0), pstatInt(IchFilter, b.filter), pstatInt(VchRange, 3),
+                             pstatInt(VchRangeMode, 1), pstatInt(VchOffsetEnable, 0), pstatInt(VchFilter, b.filter),
+                             pstatInt(AchRange, 2)};
+    if (b.lowerLimit) v << pstatInt(IERangeLowerLimit, 4);
+    QByteArray pos = fields(20);   // 0x0448: the same in every run (0, 0, 1e-4, 0, 1.0)
+    putFloat(pos, 8, 1e-4f);
+    putFloat(pos, 16, 1.0f);
+    v << pstatInt(IERange, b.ieRange) << pstatInt(IERangeMode, b.ieAuto) << pstatInt(AnalogOut, 0)
+      << pstatFloat(0x044a, 0.0f) << pstatFloat(0x0456, 0.0f) << pstatFloat(0x045a, b.volts) << order(TagPstat, 0x045e)
+      << order(TagPstat, 0x0448, pos);
+    return v;
+}
+
+namespace {
+
+// the chronoamperometry acquisition's settings as Framework sends them: cleared, the configuration request, then
+// its stop tests one by one (the values are the same in every CA of the recording, whatever the current range)
+QVector<QByteArray> caDtaqSettings(uint8_t tag) {
+    QByteArray cfg = fields(12);
+    putInt(cfg, 0, 1);
+    putInt(cfg, 8, 1);
+    QVector<QByteArray> v = {chronoSettings(tag), request(tag, 0x050c, cfg)};
+    QByteArray f = fields(60);
+    v << order(tag, 0x0902, f);
+    putInt(f, 52, 50);
+    v << order(tag, 0x0902, f);
+    putInt(f, 56, 50);
+    v << order(tag, 0x0902, f);
+    putInt(f, 4, 1);
+    putFloat(f, 32, -0.00153f);
+    v << order(tag, 0x0902, f);
+    putInt(f, 4, 3);
+    putFloat(f, 36, 0.00153f);
+    v << order(tag, 0x0902, f);
+    return v;
+}
+
+// closing after a run, as Framework does (the lower current limit back to 4)
+QVector<QByteArray> closeRun(uint8_t signalTag) {
+    QVector<QByteArray> v = {order(TagPstat, 0x0469), pstatInt(0x0454, 15), pstatFloat(AnalogOut, 0.0f),
+                             pstatInt(0x04c2, 0), pstatInt(IERangeLowerLimit, 4)};
+    if (signalTag) v << detachSignal(signalTag);
+    v << order(TagPstat, 0x0471);
+    return v;
+}
+
+}  // namespace
+
+bool caPlan(const Calibration &c, const float v[3], const float t[3], float period, const PlanOptions &o, Plan *out,
+            QString *error) {
+    Plan p;
+    p.signalTag = o.firstTag;
+    p.dtaqTag = uint8_t(o.firstTag + 1);
+    p.signalKind = MakeDstep;
+    p.dtaqKind = MakeChrono;
+    QByteArray sig;
+    if (!dstepSignal(c, p.signalTag, v, t, period, &sig, error)) return false;
+    Timebase tb;
+    timebase(period, c.duty, &tb);
+    const double hz = 1.0 / double(tb.period);
+    PstatBlock b;
+    b.filter = ichFilterIndex(hz);
+    if (o.ieRange >= 0) {
+        if (o.ieRange > 15) {
+            if (error) *error = QStringLiteral("Invalid current range.");
+            return false;
+        }
+        b.ieRange = o.ieRange;
+        b.ieAuto = 0;
+    }
+    if (b.filter != vchFilterIndex(hz)) {   // the two tables differ only at their limits; Framework sends one value
+        if (error) *error = QStringLiteral("This sample period sits on a filter limit; choose another.");
+        return false;
+    }
+    float vmax = 0;
+    for (int k = 0; k < 3; ++k) vmax = std::max(vmax, std::fabs(v[k]));
+    QVector<QByteArray> &s = p.setup;
+    s += preRunReads("PHE200");
+    s += pstatBlock(b);
+    s << pstatInt(VchRangeMode, 0) << pstatInt(VchRange, vchRangeIndex(vmax));
+    s += objectReads();
+    s << create(MakeDstep, p.signalTag) << sig << attachSignal(p.signalTag);
+    s << create(MakeChrono, p.dtaqTag, ChronoAmp);
+    s += caDtaqSettings(p.dtaqTag);
+    s << initSignal() << withDuty(sig, lineDuty(tb.duty, tb.period, o.lineHz)) << pstatInt(Cell, CellOn);
+    p.start = startDtaq(p.dtaqTag);
+    p.period = tb.period;
+    p.expectedPoints = uint32_t(getInt(sig, 0x14));
+    // stopped by the user (CA-1-abort): 0504 twice, 0471, 0504 twice, detach, release the acquisition, detach and
+    // release the signal, then the close. Framework sends no cell-off here; ours goes right after the first 0504
+    // (our rule: the cell off first, confirmed).
+    p.stop = {dtaqStop(p.dtaqTag), pstatInt(Cell, CellOff), dtaqStop(p.dtaqTag)};
+    p.teardown = {order(TagPstat, 0x0471), dtaqStop(p.dtaqTag), dtaqStop(p.dtaqTag), detachDtaq(p.dtaqTag),
+                  destroy(MakeChrono, p.dtaqTag), detachSignal(p.signalTag), destroy(MakeDstep, p.signalTag)};
+    p.teardown += closeRun(0);
+    // ended by the instrument (0x050a): the cell off, the close; then our own release of the objects (types the
+    // vendor software sends; Framework keeps them until its experiment window closes)
+    p.stopDone = stopDtaq(p.dtaqTag, false);
+    p.teardownDone = closeRun(p.signalTag);
+    p.teardownDone << destroy(MakeDstep, p.signalTag);
+    p.teardownDone += releaseDtaq(MakeChrono, p.dtaqTag, false);
+    *out = p;
+    return true;
+}
+
 bool planStep(const Step &s, double ocp, const Calibration &c, const PlanOptions &o, Plan *p, QString *error) {
     if (o.firstTag < 3 || o.firstTag > 254 || (s.vsOcp && !std::isfinite(ocp))) {
         if (error) *error = QStringLiteral("Invalid acquisition settings.");
@@ -510,7 +659,8 @@ bool planStep(const Step &s, double ocp, const Calibration &c, const PlanOptions
         if (error) *error = QStringLiteral("Invalid duration or sweep settings.");
         return false;
     }
-    const float off = s.vsOcp ? float(ocp) : 0.0f;
+    // levels vs Eoc: the vendor software rounds the open circuit to 2^-18 V (CA-4 of the 12-18 recording)
+    const float off = s.vsOcp ? float(std::nearbyint(ocp * 262144.0) / 262144.0) : 0.0f;
     plan.signalTag = o.firstTag;
     plan.dtaqTag = uint8_t(o.firstTag + 1);
     QVector<QByteArray> &v = plan.setup;
@@ -541,11 +691,7 @@ bool planStep(const Step &s, double ocp, const Calibration &c, const PlanOptions
         }
         const float lv[3] = {level, level, level};
         const float tt[3] = {tb.period, float(double(n - 2) * double(tb.period)), tb.period};
-        if (!dstepSignal(c, plan.signalTag, lv, tt, float(s.interval), &sig, error)) return false;
-        plan.signalKind = MakeDstep;
-        plan.dtaqKind = MakeChrono;
-        plan.expectedPoints = uint32_t(getInt(sig, 0x14));
-        break;
+        return caPlan(c, lv, tt, float(s.interval), o, p, error);   // Framework's chronoamperometry sequence
     }
     case Technique::Sweep: {
         const float rate = float(s.rate), period = float(s.vStep / s.rate);
@@ -619,7 +765,9 @@ bool planStep(const Step &s, double ocp, const Calibration &c, const PlanOptions
 }
 
 QVector<uint16_t> planCodes() {
-    QVector<uint16_t> c = {CtrlMode, Cell, Stability, IERangeMode, VchRangeMode, IchRangeMode, IERangeLowerLimit, AnalogOut,
+    QVector<uint16_t> c = {0x03ad, 0x049c, 0x048b, 0x050c, 0x0448, 0x0499, ThermoSelect, CASpeed, IConvention, Ground,
+                           IchRange, IchOffsetEnable, IchFilter, VchRange, VchOffsetEnable, VchFilter, AchRange, IERange,
+                           CtrlMode, Cell, Stability, IERangeMode, VchRangeMode, IchRangeMode, IERangeLowerLimit, AnalogOut,
                            DDSRange, 0x044a, 0x0456, 0x045a, 0x045e, 0x0454, 0x0469, 0x0471, 0x04c2, 0x0477, 0x0501, 0x0502,
                            0x0503, 0x0504, 0x0511, 0x0601, 0x0602, 0x0902, 0x1202, 0x0b02, 0x1801, 0x1901, 0x1b01, 0x1d01};
     for (Create k : {MakeOcv, MakeChrono, MakeCpiv, MakeEis, MakeConst, MakeRamp, MakeUpdn, MakeDstep})

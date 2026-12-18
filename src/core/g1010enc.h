@@ -172,10 +172,39 @@ QVector<QByteArray> eisStart(uint8_t tag, double frequency, float amplitude);
 QVector<QByteArray> eisNext(uint8_t tag);
 struct PlanOptions {
     uint8_t firstTag = 3;
+    // mains frequency: the vendor software re-sends each signal with its duty cycle cut to whole mains cycles
+    // (12-18 recording, where Framework was set to 60 Hz). The lab is on 50 Hz.
+    double lineHz = 50;
+    int32_t ieRange = -1;   // a fixed current range (the vendor's index, e.g. 10 = 3 mA as in CA-5); -1: automatic
 };
+
+
 // false with *error when the step cannot be run (values outside what the vendor software accepts, or a technique
 // not available yet); levels are absolute (the caller adds the open circuit for vsOcp steps)
 bool planStep(const Step &s, double ocp, const Calibration &c, const PlanOptions &o, Plan *p, QString *error);
+// ---- the vendor software's run sequence (Framework, 2026-12-18 recording on the real 1010E) ----------------------
+// the duty cycle after InitSignal: the integration time duty × period cut to whole mains cycles (unchanged below one)
+float lineDuty(float duty, float period, double lineHz);
+// a signal message with another duty cycle (the timebase block is the last 16 bytes of every signal)
+QByteArray withDuty(const QByteArray &signal, float duty);
+// the filter and range indices the vendor's DLL picks from Hz and volts
+int32_t ichFilterIndex(double hz);
+int32_t vchFilterIndex(double hz);
+int32_t vchRangeIndex(float volts);
+// the reads before each run: the licence check (e.g. "PHE200"), the cable id twice, the calibration date
+QVector<QByteArray> preRunReads(const char *licence);
+// the reads Framework repeats just before making the objects: the cable id three times, both calibration dates
+QVector<QByteArray> objectReads();
+// the potentiostat's settings before a run, in the vendor's order
+struct PstatBlock {
+    int32_t stability = 0, caSpeed = 4, ichRangeMode = 1, filter = 3, ieRange = 10, ieAuto = 1;
+    bool lowerLimit = true;   // 0x0446 = 4 (absent where Framework measures Eoc first)
+    float volts = 0;
+};
+QVector<QByteArray> pstatBlock(const PstatBlock &b);
+// chronoamperometry as Framework runs it: three levels (absolute V) for t[k] s each, sampled every period s
+bool caPlan(const Calibration &c, const float v[3], const float t[3], float period, const PlanOptions &o, Plan *p,
+            QString *error);
 // the codes a plan may contain (for the list of confirmed messages)
 QVector<uint16_t> planCodes();
 
