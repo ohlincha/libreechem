@@ -160,11 +160,6 @@ Result cycling(const CyclingInput &in, CyclingDetail *detail) {
         }
         det.rows << row;
     }
-    // the test's direction: that of its first complete cycle (a lone discharge before it, as BTS's cycle 1 often is when
-    // the cell is first brought down, says nothing about how the cycles run); else that of the first cycle
-    for (const CycleRow &row : det.rows)
-        if (!firstDone && row.complete) det.chargeFirst = row.chargeFirst, firstDone = true;
-    if (!firstDone && !det.rows.isEmpty()) det.chargeFirst = det.rows.first().chargeFirst;
     // the last cycle: still running, or cut short (its second half far below the cycle before): not a cycle to report
     if (det.rows.size() >= 1 && det.rows.last().complete) {
         CycleRow &l = det.rows.last();
@@ -182,6 +177,11 @@ Result cycling(const CyclingInput &in, CyclingDetail *detail) {
                                                              "left out.").arg(l.cycle));
         }
     }
+    // the test's direction: that of its first complete cycle (a lone discharge before it, as BTS's cycle 1 often is when
+    // the cell is first brought down, says nothing about how the cycles run); else that of the first cycle
+    for (const CycleRow &row : det.rows)
+        if (!firstDone && row.complete) det.chargeFirst = row.chargeFirst, firstDone = true;
+    if (!firstDone && !det.rows.isEmpty()) det.chargeFirst = det.rows.first().chargeFirst;
     QVector<int> complete;
     for (int k = 0; k < det.rows.size(); ++k)
         if (det.rows[k].complete) complete << k;

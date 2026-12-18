@@ -1008,10 +1008,15 @@ void BtsListener::setVoltageLimits(const BtsTestKey &key, const StepVoltageLimit
     if (it != channels_.end() && it->second.testId == key.testId) it->second.voltageLimits = limits;
 }
 
-bool BtsListener::historyMissing() const {
-    for (const auto &t : tests_)
-        if (!t.second.windowed && !t.second.rows.empty() && t.second.rows.begin()->first > 1) return true;
-    return false;
+qint64 BtsListener::historyMissingFrom() const {
+    qint64 from = -1;
+    for (const auto &t : tests_) {
+        if (t.second.windowed || t.second.rows.empty() || t.second.rows.begin()->first <= 1) continue;
+        const Row &r = t.second.rows.begin()->second;
+        const qint64 start = r.atMs > 0 && std::isfinite(r.t) ? std::max<qint64>(1, r.atMs - qint64(r.t * 1000)) : 0;
+        from = from < 0 ? start : std::min(from, start);
+    }
+    return from;
 }
 
 BtsStats BtsListener::stats() const {

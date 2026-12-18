@@ -214,7 +214,10 @@ public:
     QStringList mergedFiles(const BtsTestKey &k) const;
     BtsStats stats() const;
     // a test heard whose first records (from before listening began) are still missing
-    bool historyMissing() const;
+    bool historyMissing() const { return historyMissingFrom() >= 0; }
+    // the earliest start (the unit's clock, ms since 1970 as local wall time; 0: not known) of the tests lacking their
+    // first records; -1: none lacks them
+    qint64 historyMissingFrom() const;
     bool unknownChanged() { const bool c = unknownChanged_; unknownChanged_ = false; return c; }
 
 private:

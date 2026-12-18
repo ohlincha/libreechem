@@ -287,7 +287,8 @@ void Runner::work() {
     {
         Step probe;
         probe.kind = Technique::Ocp;
-        probe.duration = 0;
+        probe.duration = 2;     // a short open circuit (the 1010E takes no zero-length step); its last point is used
+        probe.interval = 0.25;  // Framework's open-circuit period
         ocp_ = kNaN;
         if (!inst_->run(probe, 0, [this](const Point &p) { ocp_ = p.v; }, stopAll_, &error) || !std::isfinite(ocp_)) {
             // nothing is applied without a known open circuit (every "vs OCP" potential depends on it)

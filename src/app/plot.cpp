@@ -61,10 +61,16 @@ void Plot::clear() {
 }
 
 QRectF Plot::area() const {
-    // room for the widest tick label beside the rotated axis title (long labels, e.g. -0.040018, need more than 78 px)
-    const int left = std::max(78, tickLabelWidth(m_y0, m_y1) + 8 + 30);
-    const int right = m_rightLabel.isEmpty() ? 18 : std::max(78, tickLabelWidth(m_right0, m_right1) + 7 + 30);
-    return QRectF(left, 16, std::max(10, width() - left - right), std::max(10, height() - 62));
+    const int right = m_rightLabel.isEmpty() ? 18 : m_rightMargin;
+    return QRectF(m_leftMargin, 16, std::max(10, width() - m_leftMargin - right), std::max(10, height() - 62));
+}
+
+void Plot::updateMargins() {
+    // room for the widest tick label beside the rotated axis title (long labels, e.g. -0.040018, need more than 78 px);
+    // worked out once per paint (area() is called for every point), never more than a third of the width
+    const int cap = std::max(78, width() / 3);
+    m_leftMargin = std::clamp(tickLabelWidth(m_y0, m_y1) + 8 + 30, 78, cap);
+    m_rightMargin = std::clamp(tickLabelWidth(m_right0, m_right1) + 7 + 30, 78, cap);
 }
 
 bool Plot::usable(const QPointF &p) const {
@@ -239,6 +245,7 @@ void Plot::paintEvent(QPaintEvent *) {
     muted.setAlphaF(0.65);
     p.fillRect(rect(), bg);
     bounds();
+    updateMargins();
     const QRectF r = area();
     QFont small = font();
     small.setPixelSize(std::max(9, int(QFontInfo(font()).pixelSize() * 0.9)));

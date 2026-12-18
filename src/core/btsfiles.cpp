@@ -531,20 +531,26 @@ void BtsFileHistory::poll(BtsListener &listener, std::mutex &mx, qint64 nowMs, c
     }
     // files left aside as old: a test in one long step has a file untouched for hours; read them, newest first, while a
     // test heard still lacks its start
-    bool wanted = false;
+    qint64 from = -1;
     {
         std::lock_guard<std::mutex> g(mx);
-        wanted = listener.historyMissing();
+        from = listener.historyMissingFrom();
     }
-    if (wanted && !first) {
+    if (from >= 0 && !first) {
+        // only files written since the earliest such test began (a day's slack: the unit's clock is local time, the
+        // file times are not); each read once (a miss stays a miss until the file changes); a few, and at most
+        // oldBytesPerPoll, per look
+        const qint64 since = from > 0 ? from - 24 * 3600000LL : 0;
         std::vector<std::pair<qint64, QString>> old;
         for (const auto &e : seen_)
-            if (e.second.old && present.contains(e.first)) old.emplace_back(e.second.mtime, e.first);
+            if (e.second.old && present.contains(e.first) && e.second.mtime >= since) old.emplace_back(e.second.mtime, e.first);
         std::sort(old.begin(), old.end(), std::greater<>());
-        for (size_t k = 0; k < old.size() && int(k) < o_.oldPerPoll; ++k) {
+        qint64 bytes = 0;
+        for (size_t k = 0; k < old.size() && int(k) < o_.oldPerPoll && bytes < o_.oldBytesPerPoll; ++k) {
             if (stop && *stop) return;
             const QString &path = old[k].second;
             Seen &s = seen_[path];
+            bytes += s.size;
             s.old = false;
             s.ignore = false;
             s.lastTry = nowMs;
@@ -553,6 +559,10 @@ void BtsFileHistory::poll(BtsListener &listener, std::mutex &mx, qint64 nowMs, c
             if (ext == QLatin1String("ndc")) handleNdc(path, s, listener, mx);
             else if (ext == QLatin1String("ndax")) handleNdax(path, s, listener, mx);
             else handleRaw(path, s, listener, mx);
+            if (!s.key && s.failures == 0) {   // no test heard fits: not read again unless it changes
+                s.ignore = true;
+                s.pending = false;
+            }
         }
     }
     for (auto it = seen_.begin(); it != seen_.end();) {

@@ -37,6 +37,7 @@ struct Step {
     bool vsOcp = true;             // potentials against the open circuit measured at the start of the run
     // Eis
     double fStart = 1e5, fEnd = 0.1, perDecade = 10, vacMv = 10, vdc = 0;
+    double zGuess = 100;      // EIS: the estimated |Z| (ohm) the first range is chosen for (Framework's "Estimated Z")
     // Sweep
     double vInit = 0, v1 = 1, v2 = 0, vFinal = 0;   // vInit -> v1 -> v2 (-> v1 ...) ; LSV: vInit -> v1
     double rate = 0.01, vStep = 0.002;               // V/s, V

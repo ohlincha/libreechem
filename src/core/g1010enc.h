@@ -291,6 +291,10 @@ struct PlanOptions {
     // (12-18 recording, where Framework was set to 60 Hz). The lab is on 50 Hz.
     double lineHz = 50;
     int32_t ieRange = -1;   // a fixed current range (the vendor's index, e.g. 10 = 3 mA as in CA-5); -1: automatic
+    // chronoamperometry: the instrument's own stop when |I| passes this (A). Framework sends its "Limit I" times the
+    // electrode area (12-18: 1 mA/cm² × 1.53 cm² = 1.53 mA); ours sits at the instrument's largest current, so it
+    // never ends a run, only guards against a short
+    float caCurrentLimit = 1.0f;
 };
 
 

@@ -216,6 +216,7 @@ private slots:
         echem::g1010::eisCorrection(ac, ie, st, 25195.312, &known);
         QVERIFY(!known);
         QVERIFY(!fitIeRange({1, 2}, {R, R}, R, &ie, 8));   // too few frequencies
+        QVERIFY(!fitIeRange({1e3, 1e3, 1e3, 1e3, 1e3, 1e3}, std::vector<std::complex<double>>(6, R), R, &ie, 8));   // one frequency repeated
         // the calibration cell's own capacitor is the cell's, not the range's: an ideal range fits to no correction
         std::vector<std::complex<double>> zc;
         for (double f : fs) zc.push_back(R / std::complex<double>(1, 2 * M_PI * f * R * 2.5e-12));
@@ -606,6 +607,15 @@ private slots:
         QCOMPARE(eisChoose(st, 1.0, 0.01, lim, ac, 9).ieRange, 9);
     }
 
+    void ocpPointStatus() {
+        // an open-circuit point (0x1201): +0x28 reads 0x1fff on the clean points of the 12-18 recording
+        QByteArray b(0x30, '\0');
+        b[4] = 0x12, b[5] = 0x01;
+        b[0x28] = 0x1f, b[0x29] = char(0xff);
+        DataPoint d;
+        QVERIFY(parseDataPoint(b, &d));
+        QCOMPARE(int(d.overload), 0);
+    }
     void plans() {
         echem::Step s;
         s.kind = echem::Technique::Hold;
@@ -631,6 +641,12 @@ private slots:
         QCOMPARE(p.frequencies.size(), 62);   // 61, the first twice
         QCOMPARE(p.frequencies[0], p.frequencies[1]);
         QVERIFY(std::fabs(p.frequencies.last() - 0.1) < 1e-9);
+        {   // a range whose rounded point count runs past 100 kHz (75 kHz -> about 119 kHz) is refused
+            echem::Step x = s;
+            x.fStart = 7.5e4, x.fEnd = 1e5, x.perDecade = 5;
+            Plan q;
+            QVERIFY(!planStep(x, 0, cal(), PlanOptions(), &q, &e));
+        }
         EisChoice ch;
         ch.cycMax = 50;
         ch.amplitude = 0.01f;
@@ -775,7 +791,7 @@ private slots:
         putFloat(p, 0x14, 0.1f);
         putFloat(p, 0x18, 5.0e-4f);
         putFloat(p, 0x1c, 0.0999f);
-        p[0x29] = 0x04;
+        p[0x28] = 0x1b, p[0x29] = char(0xfc);   // active low: 0x1fff clean, 0x1bfc three overloads (12-18 CA-ovl)
         DataPoint d;
         QVERIFY(parseDataPoint(p, &d));
         QCOMPARE(d.index, 7u);
@@ -784,7 +800,10 @@ private slots:
         QCOMPARE(d.vsig, 0.1f);
         QCOMPARE(d.im, 5.0e-4f);
         QCOMPARE(d.vf, 0.0999f);
-        QCOMPARE(d.overload, uint16_t(4));
+        QCOMPARE(d.overload, uint16_t(0x0403));
+        p[0x28] = 0x1f, p[0x29] = char(0xff);
+        QVERIFY(parseDataPoint(p, &d));
+        QCOMPARE(d.overload, uint16_t(0));
     }
 };
 
