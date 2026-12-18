@@ -34,7 +34,7 @@ echem::G1010Instrument *device(const std::shared_ptr<echem::Instrument> &i) {
 
 // the frequencies calibrating range r takes (as G1010Instrument::calibrateCurrentRanges runs them)
 QVector<double> frequencies(int r) {
-    const double hi = std::min(echem::g1010::defaultEisRangeLimits().fmax[r], 1e6), lo = std::max(hi / 1000, 1.0);
+    const double hi = std::min(echem::g1010::defaultEisRangeLimits().fmax[r], echem::g1010::kEisMaxFrequency), lo = std::max(hi / 1000, 1.0);
     const int n = int(std::lround(std::log10(hi / lo) * 5)) + 1;
     QVector<double> f;
     for (int k = 0; k < n; ++k) f << std::pow(10.0, std::log10(hi) - k / 5.0);
@@ -149,7 +149,7 @@ void CalibrationDialog::refresh() {
         const bool suits = echem::g1010::ieCalibrationAmplitude(ohms, r) > 0;
         any = any || suits;
         const QString cells[4] = {si(fs, QStringLiteral("A")),
-                                  si(0.01414 / fs, QStringLiteral("Ω")) + QStringLiteral(" – ") + si(28.3 / fs, QStringLiteral("Ω")),
+                                  si(0.01414 / fs, QStringLiteral("Ω")) + QStringLiteral(" – ") + si(1.414 * double(echem::g1010::kEisMaxAmplitude) / (0.05 * fs), QStringLiteral("Ω")),
                                   suits ? QStringLiteral("Calibrates") : QStringLiteral("—"),
                                   calibrated.contains(r) ? (inst_ && inst_->simulated() ? QStringLiteral("Calibrated (simulated)")
                                                                                         : QStringLiteral("Calibrated"))

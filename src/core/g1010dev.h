@@ -13,6 +13,8 @@
 #include <QHash>
 #include <QMutex>
 #include <QSet>
+#include <QFile>
+#include <QElapsedTimer>
 #include <memory>
 
 namespace echem {
@@ -57,6 +59,9 @@ private:
     bool exchange(const QByteArray &frame, uint8_t tag, uint16_t code, uint32_t id, bool wait, g1010::Message *answer,
                   int timeoutMs, QString *error);
     std::unique_ptr<Transport> t_;
+    std::unique_ptr<QFile> log_;   // LIBREECHEM_1010E_LOG=path: every byte, sent (>) and received (<), with times
+    QElapsedTimer logClock_;
+    void logBytes(char dir, const QByteArray &b);
     g1010::Reader reader_;
     QHash<uint8_t, uint32_t> nextId_;
     int step_ = 0;   // messages of connectSequence() sent
@@ -81,11 +86,14 @@ public:
     bool calibrateCurrentRanges(double ohms, const std::function<void(int range, double f)> &progress,
                                 const std::atomic_bool &stop, QVector<int> *done, QString *error);
     QVector<int> calibratedRanges() const;
+    void setFrequencyPause(int ms) { pauseMs_ = ms; }   // Framework's 1 s between frequencies (tests: shorter)
     bool run(const Step &s, double ocp, const std::function<void(const Point &)> &onPoint, const std::atomic_bool &stop,
              QString *error) override;
     // false until the experiment messages are confirmed on the instrument: then measuring is switched on by the one
     // constant in g1010dev.cpp, with the confirmed codes and the test vectors in tests/test_g1010.cpp
     static bool experimentsEnabled();
+    // whether every message the plan sends is one confirmed on the instrument (others: not available yet)
+    static bool planConfirmed(const g1010::Plan &p);
     // the experiment message types seen from the vendor software on the real instrument (empty until confirmed)
     static const QSet<uint16_t> &confirmedCodes();
 
@@ -107,6 +115,7 @@ private:
     g1010::AcCalibration ac_;
     void loadIeTable();
     int32_t calibratingRange_ = -1;
+    int pauseMs_ = 1000;
     g1010::IeTable ie_;   // the current ranges as calibrated on this instrument (Calibrate current ranges)
     std::unique_ptr<G1010Link> link_;
     G1010Identity id_;
