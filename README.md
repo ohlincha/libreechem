@@ -4,7 +4,8 @@ Open software for electrochemistry instruments: **LibreEchem** (potentiostats, t
 **LibreCycler** (battery cyclers, Neware first) and **DTA Converter** (Gamry .DTA files to Excel and CSV). The
 programs share one core and open each other's files.
 
-**Latest release: [0.7.10](https://github.com/ohlincha/libreechem/releases/latest)** (18 December 2026): `g1010run`
+**Latest release: [0.7.11](https://github.com/ohlincha/libreechem/releases/latest)** (18 December 2026): on Windows
+LibreEchem also reaches the 1010E through WinUSB (set up with Zadig). 0.7.10: `g1010run`
 runs one Interface 1010E measurement from the command line with LibreEchem's own code (Linux package); a CV without a
 stated current uses a fixed 3 mA range. 0.7.9: cyclic voltammetry and constant current on the 1010E (not yet run on
 the instrument).
@@ -109,12 +110,16 @@ dtaconvert info FILE
 ## Install
 
 From the [releases](https://github.com/ohlincha/libreechem/releases): Windows (`LibreEchem-…-Windows-x64-Setup.exe`,
-`LibreEchem-…-Windows7-x64-Setup.exe` for Windows 7 SP1, `DTA-Converter-…-Windows-x64-Setup.exe`; no administrator
-rights needed; LibreCycler comes with LibreEchem), macOS 12+ (`LibreEchem-…`, `LibreCycler-…`, `DTA-Converter-…-macOS-universal.dmg`, Apple Silicon and
+`LibreEchem-…-Windows7-x64-Setup.exe` for Windows 7 SP1, `LibreCycler-…-Windows-x64-Setup.exe` and
+`LibreCycler-…-Windows7-x64-Setup.exe`, `DTA-Converter-…-Windows-x64-Setup.exe`; each program has its own installer; no
+administrator rights needed), macOS 12+ (`LibreEchem-…`, `LibreCycler-…`, `DTA-Converter-…-macOS-universal.dmg`, Apple Silicon and
 Intel; not notarized: the first time, open it once, then *System Settings ▸ Privacy & Security ▸ Open Anyway*), Debian
 13 / Ubuntu 24.04 (`libreechem_…deb`, `librecycler_…deb`, `dta-converter_…deb`, or `sudo apt install libreechem librecycler dta-converter` from the
 [APT repository](https://ohlincha.github.io/apt)). On Linux the libreechem package gives the logged-in user access to
-the 1010E (udev rule); on Windows LibreEchem uses the instrument's installed Gamry USB driver.
+the 1010E (udev rule). On Windows LibreEchem uses the instrument's installed Gamry USB driver, or Windows' own WinUSB
+driver if the 1010E has been switched to it (with [Zadig](https://zadig.akeo.ie): *Options ▸ List All Devices*, pick
+the Interface 1010E, USB ID 0BD8 0030, driver WinUSB, *Replace Driver*). The vendor software needs its own driver back
+(Device Manager ▸ the instrument ▸ *Update driver* ▸ pick Gamry's), so keep Gamry's driver on PCs that still run it.
 
 Build from source: Qt 6.2+ and CMake 3.21+.
 

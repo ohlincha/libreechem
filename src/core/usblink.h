@@ -1,7 +1,8 @@
 #pragma once
 // A USB device's bulk pipes, without any vendor driver or library. Linux: usbfs (/dev/bus/usb; a udev rule gives
 // the user access). Windows: through the instrument's own installed kernel driver, with its standard requests (no
-// vendor library). macOS: not yet (open() says so).
+// vendor library), or through Windows' own WinUSB driver when the device is set up for it (e.g. with Zadig).
+// macOS: not yet (open() says so).
 //
 // The link only moves bytes. What may be sent to an instrument is decided by its driver.
 #include <QByteArray>
@@ -44,6 +45,7 @@ private:
     // Windows: the device and its two pipes (each its own handle)
     QString path_;
     void *dev_ = nullptr, *hIn_ = nullptr, *hOut_ = nullptr;
+    void *wu_ = nullptr;   // WinUSB: the interface handle (dev_ is then the device's file handle)
 };
 
 }  // namespace echem
