@@ -1,6 +1,9 @@
-# STATUS (LibreEchem / LibreCycler / DTA Converter)
-Done: 0.7.4 (12-18): all codex+agy review findings addressed (1010E: prompt stop, cell-off state kept across reconnects, no 1.53 mA CA stop-test, overload retries as Framework, V range for cells >3.3 V, EIS-2 bytes exact; LibreCycler: old BTS files read once, bounded). 0.7.2: LibreCycler fixes from Andy's BTS-PC photos (cycle 1 lone discharge → discharge capacity; old BTS files of long steps read for history, e.g. 24-1-8; mean V per cycle; display/wording). 0.7.1 (12-18 early): 102/109 review findings fixed (codex+agy reviews; codex's WIP checked by Claude); 0.7.0 all analyses + formula check; LibreCycler listen-only with BTS-file history.
-Done 12-18: separate Windows installers LibreEchem / LibreCycler 0.7.1 (+Win7), branch win-split-installers, CI green; on raman:tmp/ for the TICK stick. Not on the release, not merged: needs Andy's OK.
-In progress: 1010E. Connect, CA, open circuit and EIS send Framework's exact messages (EIS: all 59 recorded per-frequency choices match). Current ranges: our own calibration, Instrument ▸ Calibrate current ranges (guided; the 2 kΩ cell covers 8.9 µA–887 µA; runs on Linux, no Gamry files). Full EIS run passes on a simulated resistor. Trial switch for the dummy-cell run: LIBREECHEM_1010E_TRIAL=1 (+ LIBREECHEM_1010E_LOG=file). EIS limited to 100 kHz, 126 mV (as recorded).
-Blocked: nothing. Andy: Framework on the Gamry PC is set to 60 Hz mains (Sweden 50 Hz). New BTS data checked: LibreCycler reads all of it (xlsx differences = Neware merging cycles at rate changes).
-Next: LibreEchem dummy-cell run under USBPcap with Andy → measuring on → calibrate (2 kΩ cell) → Bruce–Vincent. Other ranges need other resistors (cheap 0.1 % metal film). The red 2 kΩ cell has ~2.5 pF across it (from Framework's own EIS-1/2 of it): calibration models R ∥ C. Then CV/CP plans; Sally adapter review.
+# STATUS (LibreEchem / LibreCycler / DTA Converter: three separate programs, one repo)
+Done 12-18: LibreEchem 0.7.5 tagged: 1010E measuring ON (Andy's OK; CA, open circuit, EIS = vendor's exact messages); separate Windows installers again. 0.7.3/0.7.4: all codex+agy findings fixed.
+Done 12-18: LibreCycler is a SEPARATE program with its own installers (x64 + Win7); never part of LibreEchem. 0.7.2-0.7.4 Windows installers wrongly bundled it: to be replaced on GitHub.
+Done 12-18: TICK stick: LibreSorb 0.9.8 Windows + WindowsXP (Setup.exe + zip; built on beryllium ~/work/instruments/xpbuild).
+In progress: 0.7.5 CI; LibreCycler-0.7.5 Windows installers → beryllium ~/work/instruments/for-stick-1218 for Andy.
+Next: replace bundled LibreEchem Windows installers on GitHub releases v0.4.0-v0.7.4 with LibreEchem-only + separate LibreCycler (Andy asked).
+Next: CV (RUPDN) and constant current from the 12-18 recordings (CV-1/2, CP-1/1B/2 in scratchpad g1218/seq); no new instrument visit.
+Next: calibration with the 2 kΩ cell (R ∥ ~2.5 pF), Bruce–Vincent; Sally adapter review.
+Blocked: nothing. Note: Framework on the Gamry PC is set to 60 Hz mains (Sweden 50 Hz).
