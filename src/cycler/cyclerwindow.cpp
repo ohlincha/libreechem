@@ -1,3 +1,4 @@
+#include "app/theme.h"
 #include "cycler/cyclerwindow.h"
 
 #include "cycler/channeloverview.h"
@@ -176,6 +177,7 @@ void CyclerWindow::buildMenus() {
     });
     file->addSeparator();
     file->addAction(QStringLiteral("Quit"), QKeySequence::Quit, this, &QWidget::close);
+    Theme::addAppearanceMenu(menuBar(), this);
     QMenu *help = menuBar()->addMenu(QStringLiteral("&Help"));
     help->addAction(QStringLiteral("Instructions"), this, [this] { showHelp(QStringLiteral("index")); });
     help->addAction(QStringLiteral("Methods and references"), this, [this] { showHelp(QStringLiteral("methods")); });

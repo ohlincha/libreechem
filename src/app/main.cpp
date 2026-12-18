@@ -24,7 +24,7 @@ int main(int argc, char **argv) {
     QApplication::setApplicationVersion(QStringLiteral(LIBREECHEM_VERSION));
     QGuiApplication::setDesktopFileName(QStringLiteral("io.github.ohlincha.libreechem"));
     QApplication::setWindowIcon(QIcon(QStringLiteral(":/icon.png")));
-    Theme::apply(&app, qEnvironmentVariable("LIBREECHEM_THEME", QStringLiteral("dark")));
+    Theme::apply(&app, Theme::saved("LIBREECHEM_THEME"));
     MainWindow w;
     // on a small screen (a laptop at 1536 × 864) the window opens maximised
     const QSize avail = w.screen() ? w.screen()->availableSize() : QSize(1536, 864);

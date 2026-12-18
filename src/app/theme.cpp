@@ -1,4 +1,10 @@
 #include "app/theme.h"
+#include <QAction>
+#include <QActionGroup>
+#include <QMenu>
+#include <QMenuBar>
+#include <QSettings>
+#include <QWidget>
 #include <QStyleHints>
 #include <QGuiApplication>
 
@@ -143,4 +149,32 @@ void Theme::apply(QApplication* app, const QString& name0) {
     p.setColor(QPalette::Disabled, QPalette::WindowText, t.faint);
     app->setPalette(p);
     app->setStyleSheet(t.qss());
+}
+
+QString Theme::saved(const char *envVar) {
+    const QString env = qEnvironmentVariable(envVar);
+    if (!env.isEmpty()) return env;
+    return QSettings().value(QStringLiteral("gui/theme"), QStringLiteral("dark")).toString();
+}
+
+void Theme::addAppearanceMenu(QMenuBar *bar, QWidget *window) {
+    QMenu *settings = bar->addMenu(QStringLiteral("&Settings"));
+    QMenu *look = settings->addMenu(QStringLiteral("&Appearance"));
+    auto *group = new QActionGroup(look);
+    const QString cur = QSettings().value(QStringLiteral("gui/theme"), QStringLiteral("dark")).toString();
+    const std::pair<const char *, const char *> items[] = {
+        {"light", "&Light"}, {"dark", "&Dark"}, {"system", "Follow the &desktop"}};
+    for (const auto &[id, text] : items) {
+        QAction *a = look->addAction(QString::fromLatin1(text));
+        a->setCheckable(true);
+        a->setChecked(cur == QLatin1String(id));
+        group->addAction(a);
+        const QString name = QString::fromLatin1(id);
+        QObject::connect(a, &QAction::triggered, window, [window, name] {
+            QSettings().setValue(QStringLiteral("gui/theme"), name);
+            Theme::apply(qobject_cast<QApplication *>(QCoreApplication::instance()), name);
+            for (QWidget *w : QApplication::allWidgets()) w->update();
+            window->update();
+        });
+    }
 }

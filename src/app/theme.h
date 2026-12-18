@@ -6,6 +6,8 @@
 #include <QString>
 
 class QApplication;
+class QMenuBar;
+class QWidget;
 
 struct Theme {
     QString name = "dark";
@@ -24,4 +26,8 @@ struct Theme {
     static QString resolve(const QString& name);   // "system" -> "dark" or "light"
     static QFont ui(int px, int weight = QFont::Normal);   // Inter (or the system UI font)
     static QFont mono(int px, int weight = QFont::Normal); // JetBrains Mono (or the system fixed font)
+    // the theme chosen in Settings ▸ Appearance (QSettings gui/theme; an environment variable overrides it)
+    static QString saved(const char *envVar);
+    // Settings ▸ Appearance: Light, Dark, Follow the desktop; switches at once, remembered between starts
+    static void addAppearanceMenu(QMenuBar *bar, QWidget *window);
 };
