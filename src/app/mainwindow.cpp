@@ -336,6 +336,7 @@ MainWindow::MainWindow() {
         CalibrationDialog d(inst_, this);
         d.exec();
     });
+    Theme::addAppearanceMenu(menuBar(), this);
     auto *help = menuBar()->addMenu(QStringLiteral("&Help"));
     QAction *h = help->addAction(QStringLiteral("Help for this method"), this, [this] { HelpWindow::show(page()->helpTopic(), this); });
     h->setShortcut(QKeySequence::HelpContents);

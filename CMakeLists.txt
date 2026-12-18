@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(LibreEchem VERSION 0.7.11 LANGUAGES CXX)
+project(LibreEchem VERSION 0.7.12 LANGUAGES CXX)
 
 # LibreEchem: open software for electrochemistry. So far: DTA Converter (Gamry .DTA -> Excel/CSV).
 # Layout:  src/core  data files and their export (Qt Core): shared with the coming LibreEchem program

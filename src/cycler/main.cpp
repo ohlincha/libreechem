@@ -22,7 +22,7 @@ int main(int argc, char **argv) {
     QApplication::setApplicationVersion(QStringLiteral(LIBREECHEM_VERSION));
     QGuiApplication::setDesktopFileName(QStringLiteral("io.github.ohlincha.librecycler"));
     QApplication::setWindowIcon(QIcon(QStringLiteral(":/icon.png")));
-    Theme::apply(&app, qEnvironmentVariable("LIBRECYCLER_THEME", QStringLiteral("dark")));
+    Theme::apply(&app, Theme::saved("LIBRECYCLER_THEME"));
     CyclerWindow w;
     const QString shot = qEnvironmentVariable("LIBRECYCLER_SHOT");
     if (!shot.isEmpty()) {
