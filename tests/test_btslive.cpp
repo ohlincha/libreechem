@@ -811,7 +811,28 @@ private slots:
             QVERIFY2(r.open(path, &err), qPrintable(err));
             BtsListener l;
             CapturedPacket p;
-            while (r.next(&p)) l.add(p);
+            // BTS_TIMELINE=1: every change of a channel's test, state or step, with the capture's time
+            const bool timeline = qEnvironmentVariableIsSet("BTS_TIMELINE");
+            QHash<QString, QString> last;
+            int unknownSeen = 0;
+            while (r.next(&p)) {
+                l.add(p);
+                if (!timeline) continue;
+                const QString when = QDateTime::fromMSecsSinceEpoch(qint64(p.time * 1000)).toString(QStringLiteral("HH:mm:ss"));
+                for (const BtsChannelInfo &c : l.channels()) {
+                    const QString st = QStringLiteral("test %1 %2 cycle %3 step %4").arg(c.testId).arg(btsStateName(c.status.state))
+                                           .arg(c.status.cycle).arg(c.status.step);
+                    if (last.value(btsChannelName(c.key)) != st) {
+                        qInfo().noquote() << when << btsChannelName(c.key) << st;
+                        last[btsChannelName(c.key)] = st;
+                    }
+                }
+                const BtsStats u = l.stats();
+                int n = 0;
+                for (const BtsUnknown &x : u.unknown) n += x.count;
+                if (n != unknownSeen) qInfo().noquote() << when << "unknown message";
+                unknownSeen = n;
+            }
             const BtsStats s = l.stats();
             qInfo().noquote() << path << "packets" << s.packets << "frames" << s.frames << "records" << s.records
                               << "duplicates" << s.duplicates << "bad" << s.badFrames << "holes" << s.holes << "lost" << s.lostBytes;
