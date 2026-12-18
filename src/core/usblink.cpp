@@ -33,8 +33,14 @@ QString readSys(const QString &dir, const char *name) {
 #ifdef Q_OS_WIN
 // Windows: the instrument's own kernel driver (the one its maker installs) holds the device; we talk to that driver
 // with the standard requests it documents for every program (open, bind a pipe, read, write). No vendor code runs.
-const GUID kDriverInterface = {0x018212bd, 0x1b38, 0x4937, {0xa8, 0x29, 0x66, 0x4d, 0xd6, 0x7d, 0x50, 0x73}};
-QList<Found> scan(uint16_t vid, uint16_t pid) {
+// the interfaces its driver's .inf names (potentiostat, instrument family, Gamry general): the device is looked for
+// under each, and matched by its hardware ID
+const GUID kDriverInterfaces[] = {
+    {0x018212bd, 0x1b38, 0x4937, {0xa8, 0x29, 0x66, 0x4d, 0xd6, 0x7d, 0x50, 0x73}},
+    {0xcd5027de, 0x8d86, 0x4efd, {0xb8, 0xa6, 0xf9, 0xb2, 0xd0, 0xb4, 0xf5, 0xa5}},
+    {0x1b4f47f0, 0x9871, 0x42bf, {0xb8, 0xe6, 0xf5, 0x72, 0x84, 0x89, 0xe7, 0x18}},
+};
+QList<Found> scanOne(const GUID &kDriverInterface, uint16_t vid, uint16_t pid) {
     QList<Found> out;
     HDEVINFO set = SetupDiGetClassDevsA(&kDriverInterface, nullptr, nullptr, DIGCF_PRESENT | DIGCF_DEVICEINTERFACE);
     if (set == INVALID_HANDLE_VALUE) return out;
@@ -48,12 +54,48 @@ QList<Found> scan(uint16_t vid, uint16_t pid) {
         QByteArray buf(int(need), '\0');
         auto *d = reinterpret_cast<SP_DEVICE_INTERFACE_DETAIL_DATA_A *>(buf.data());
         d->cbSize = sizeof(SP_DEVICE_INTERFACE_DETAIL_DATA_A);
-        if (!SetupDiGetDeviceInterfaceDetailA(set, &itf, d, need, nullptr, nullptr)) continue;
+        SP_DEVINFO_DATA dev{};
+        dev.cbSize = sizeof dev;
+        if (!SetupDiGetDeviceInterfaceDetailA(set, &itf, d, need, nullptr, &dev)) continue;
         const QString path = QString::fromLatin1(d->DevicePath);
-        if (path.toLower().contains(want)) out << Found{path, QStringLiteral("USB device %1").arg(out.size() + 1)};
+        // the device's hardware IDs ("USB\VID_0BD8&PID_0030..."): the same whether the instrument is on a USB port of
+        // this PC or reached through a USB-over-network bus (e.g. VirtualHere), whose interface paths name their own bus
+        QString ids;
+        {
+            char hw[2048] = {0};
+            DWORD type = 0, got = 0;
+            if (SetupDiGetDeviceRegistryPropertyA(set, &dev, SPDRP_HARDWAREID, &type, reinterpret_cast<PBYTE>(hw), sizeof hw - 2, &got))
+                for (DWORD i = 0; i < got; ++i) ids += hw[i] ? QChar::fromLatin1(hw[i]) : QChar(' ');
+        }
+        if (path.toLower().contains(want) || ids.toLower().contains(want))
+            out << Found{path, QStringLiteral("USB device %1").arg(out.size() + 1)};
     }
     SetupDiDestroyDeviceInfoList(set);
     return out;
+}
+// for the message when nothing is found: the devices with this ID that Windows lists (a driver without a usable
+// interface, or none)
+QString present(uint16_t vid, uint16_t pid) {
+    const QString want = QStringLiteral("vid_%1&pid_%2").arg(vid, 4, 16, QLatin1Char('0')).arg(pid, 4, 16, QLatin1Char('0'));
+    QStringList ids;
+    HDEVINFO set = SetupDiGetClassDevsA(nullptr, nullptr, nullptr, DIGCF_ALLCLASSES | DIGCF_PRESENT);
+    if (set == INVALID_HANDLE_VALUE) return {};
+    SP_DEVINFO_DATA dev{};
+    dev.cbSize = sizeof dev;
+    for (DWORD k = 0; SetupDiEnumDeviceInfo(set, k, &dev); ++k) {
+        char id[512] = {0};
+        if (SetupDiGetDeviceInstanceIdA(set, &dev, id, sizeof id - 1, nullptr) && QString::fromLatin1(id).toLower().contains(want))
+            ids << QString::fromLatin1(id);
+    }
+    SetupDiDestroyDeviceInfoList(set);
+    return ids.join(QStringLiteral(", "));
+}
+QList<Found> scan(uint16_t vid, uint16_t pid) {
+    for (const GUID &g : kDriverInterfaces) {
+        QList<Found> out = scanOne(g, vid, pid);
+        if (!out.isEmpty()) return out;
+    }
+    return {};
 }
 #else
 QList<Found> scan(uint16_t vid, uint16_t pid) {
@@ -344,6 +386,10 @@ bool UsbLink::open(uint16_t vid, uint16_t pid, QString *error, int index) {
     const QList<Found> found = index < 0 ? QList<Found>() : scan(vid, pid);
     if (index < 0 || index >= found.size()) {
         *error = QStringLiteral("No instrument found on USB (its driver must be installed).");
+#ifdef Q_OS_WIN
+        const QString seen = present(vid, pid);
+        if (!seen.isEmpty()) *error += QStringLiteral(" Windows lists %1, but its driver offers no connection to it.").arg(seen);
+#endif
         return false;
     }
     path_ = found[index].node;
