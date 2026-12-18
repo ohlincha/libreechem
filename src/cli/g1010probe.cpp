@@ -140,10 +140,11 @@ int encodeOnly(const QString &json) {
         s.vdc = num("vdc", 0);
         PlanOptions po;
         po.firstTag = sigTag;
+        po.lineHz = num("lineHz", 50);
         Plan p;
         ok = planStep(s, num("ocp", 0), c, po, &p, &error);
         if (ok) {
-            out = p.setup;
+            out = p.setup + p.preStart + p.preAfter;
             if (p.eis) {
                 for (int k = 0; k < p.frequencies.size(); ++k) {
                     if (k) out += eisNext(p.dtaqTag);

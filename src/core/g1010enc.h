@@ -77,7 +77,8 @@ QVector<QByteArray> setVoltage(float volts);   // the four orders that set the p
 // (VM runs 2026-12-17).
 enum Create : uint16_t {
     MakeOcv = 0x0325, MakeChrono = 0x032d, MakeCpiv = 0x0311, MakeEis = 0x0335,
-    MakeConst = 0x0349, MakeRamp = 0x0345, MakeUpdn = 0x034d, MakeDstep = 0x0359
+    MakeConst = 0x0349, MakeRamp = 0x0345, MakeUpdn = 0x034d, MakeDstep = 0x0359,
+    MakeReadz = 0x0319   // Framework's short autorange acquisition before an open circuit or EIS (12-18)
 };
 enum ChronoType : int32_t { ChronoAmp = 1, ChronoCoul = 2, ChronoPot = 3 };
 QByteArray create(Create kind, uint8_t tag, int32_t chronoType = 0);   // EIS: use eisCreate
@@ -164,6 +165,10 @@ struct Plan {
     QVector<double> frequencies;      // EIS: one acquisition per frequency
     float amplitude = 0;              // EIS: V
     uint32_t expectedPoints = 0;      // 0: unknown (the step ends by time or by the user)
+    // a short acquisition run to its own end (0x050a) before the main one: Framework's autorange (ReadZ) before an
+    // open circuit. preStart makes, attaches, arms and runs it; preAfter closes and releases it and sets the cell.
+    QVector<QByteArray> preStart, preAfter;
+    uint8_t preTag = 0;
     float period = 0;                 // s between points as the instrument runs it
 };
 // EIS, per frequency: make the acquisition (0x0335 on tag 1), 04c6 (DDS range), then startDtaq
@@ -205,6 +210,9 @@ QVector<QByteArray> pstatBlock(const PstatBlock &b);
 // chronoamperometry as Framework runs it: three levels (absolute V) for t[k] s each, sampled every period s
 bool caPlan(const Calibration &c, const float v[3], const float t[3], float period, const PlanOptions &o, Plan *p,
             QString *error);
+// the open circuit as Framework's Corrosion Potential runs it (duration and period as the user gives them; Framework
+// samples every period + 0.01 s and so do we)
+bool ocpPlan(const Calibration &c, float seconds, float period, const PlanOptions &o, Plan *p, QString *error);
 // the codes a plan may contain (for the list of confirmed messages)
 QVector<uint16_t> planCodes();
 
