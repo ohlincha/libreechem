@@ -634,8 +634,8 @@ QVector<Finding> CyclerWindow::liveFindings(const LiveSession::TestSnapshot &sna
     QVector<Finding> findings;
     auto hm = [](double s) { return QStringLiteral("%1 h").arg(s / 3600, 0, 'f', 1); };
     const bool btsFiles = session_ && !session_->btsFolder().isEmpty();
-    const QString advice = btsFiles ? QStringLiteral("BTS's own file for this test fills them in once it is found (looked "
-                                                     "for every 30 s); or open the test's .ndax (File ▸ Open).")
+    const QString advice = btsFiles ? QStringLiteral("BTS's own file for this test fills them in once it is found, usually "
+                                                     "within minutes; or open the test's .ndax (File ▸ Open).")
                                     : QStringLiteral("Open the test's .ndax file (File ▸ Open) to fill them in.");
     bool before = false;
     quint64 missed = 0;

@@ -148,8 +148,11 @@ an .ndc of file type 1 is read as data (version 2 records carry test ID, sub-uni
 do not, and 11 to 17 need the runInfo (type 18) and step (type 7) parts beside them, found by name prefix and type),
 and matched to a test heard when at least three records of the same number agree in voltage and current (and no
 other test fits). The .raw files are scanned for layout-A records passing every check (marker, current range, clock,
-step type); if none pass, the file is skipped without a message. Not yet seen: a real .raw file and a standalone
-BTSServer .ndc of version 11 (whether its runInfo and step parts lie beside it).
+step type); if none pass, the file is skipped without a message. Seen 12-18 on the downstairs BTS: version 11 data
+files lie beside `…_runInfo.ndc`, `…_step.ndc`, `…_log.ndc` and `…_es.ndc` (all updated as the test runs). Their
+cycle numbers are counted as NewareNDA does (a new cycle at a charge after a discharge), while the unit's records carry
+its schedule's loop counter, which can differ by several and change at another record; a merged test is therefore
+counted the file's way throughout, records heard afterwards included. The live tile keeps the unit's own counter.
 
 ## Open
 

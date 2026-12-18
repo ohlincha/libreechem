@@ -646,6 +646,10 @@ void BtsListener::record(const BtsRecord &r, quint32 ip, double time) {
     if (duplicate) {
         ++stats_.duplicates;   // the unit sends a record again until the PC acknowledges it
     } else {
+        if (t.fileCycles) {
+            if (r.seq > t.chgLast) chgNext(t, r.seq, row);
+            else t.rows[r.seq] = row, renumberCycles(t), row = t.rows[r.seq];
+        }
         t.rows[r.seq] = row;   // a record heard replaces the file's copy
         ++t.heard;
         ++t.version;
@@ -944,9 +948,9 @@ bool BtsListener::mergeInto(const BtsTestKey &k, const CyclerData &file) {
         const Row &h = r->second;
         if (!(std::abs(h.v - file.v[j]) <= 2.5e-4 && std::abs(h.i - file.i[j]) <= 2e-3 * std::abs(h.i) + 2e-7 &&
               h.step == file.step[j])) return false;
-        const auto offset = qint64(h.cycle) - file.cycle[j];
-        if (cycleOffset && *cycleOffset != offset) return false;
-        cycleOffset = offset;
+        // the cycle numbers may differ: the unit counts its schedule's loops, the file counts charge after discharge
+        // (the whole test is renumbered the file's way below); the records themselves must agree
+        if (!cycleOffset) cycleOffset = qint64(h.cycle) - file.cycle[j];
         timeOffsets << h.t - file.t[j];
     }
     if (!cycleOffset || timeOffsets.isEmpty()) return false;
@@ -955,7 +959,7 @@ bool BtsListener::mergeInto(const BtsTestKey &k, const CyclerData &file) {
     const double tOff = timeOffsets[timeOffsets.size() / 2];
     const qsizetype start = std::max<qsizetype>(0, n - RowLimit);
     for (qsizetype j = start; j < n; ++j) {
-        const qint64 cycle = qint64(file.cycle[j]) + *cycleOffset;
+        const qint64 cycle = file.cycle[j];
         if (cycle < 1 || cycle > 10000000 || file.t[j] + tOff < -1 ||
             (j && file.t[j] < file.t[j - 1])) return false;
         for (const auto *v : {&file.stepT, &file.v, &file.i, &file.qCharge, &file.qDischarge, &file.eCharge, &file.eDischarge})
@@ -967,7 +971,7 @@ bool BtsListener::mergeInto(const BtsTestKey &k, const CyclerData &file) {
         const quint32 seq = quint32(file.seq[j]);
         if (t.rows.count(seq)) continue;
         Row r;
-        r.cycle = int(qint64(file.cycle[j]) + *cycleOffset);
+        r.cycle = file.cycle[j];
         r.step = file.step[j];
         r.kind = file.kind[j];
         r.t = std::max(0.0, file.t[j] + tOff);
@@ -998,8 +1002,52 @@ bool BtsListener::mergeInto(const BtsTestKey &k, const CyclerData &file) {
         t.fileStarted = file.started;
         setVoltageLimits(k, file.voltageLimits);
     }
+    renumberCycles(t);
     ++t.version;
     return true;
+}
+
+namespace {
+bool chgInc(CycStep s) { return s == CycStep::CcCharge || s == CycStep::CccvCharge || s == CycStep::CpCharge; }
+bool chgOff(CycStep s) {
+    return s == CycStep::CcDischarge || s == CycStep::CpDischarge || s == CycStep::CrDischarge || s == CycStep::CvDischarge ||
+           s == CycStep::CccvDischarge;
+}
+}  // namespace
+
+// the file reader's counting (NewareNDA's 'chg'): a new cycle at the first record of a charge that follows a discharge
+void BtsListener::chgNext(Test &t, quint32 seq, Row &row) {
+    const bool inc = chgInc(row.kind) && !t.chgPrevInc;
+    if (inc && t.chgFlag) {
+        ++t.chgCycle;
+        t.chgFlag = false;
+    } else if (chgOff(row.kind)) {
+        t.chgFlag = true;
+    }
+    t.chgPrevInc = chgInc(row.kind);
+    t.chgLast = seq;
+    row.cycle = t.chgCycle;
+}
+
+void BtsListener::renumberCycles(Test &t) {
+    // rows before the earliest one kept (a window) start from that row's own number
+    t.fileCycles = true;
+    t.chgCycle = t.rows.empty() ? 1 : std::max(1, t.rows.begin()->second.cycle);
+    t.chgFlag = false;
+    t.chgPrevInc = false;
+    t.chgLast = 0;
+    bool first = true;
+    for (auto &[seq, row] : t.rows) {
+        if (first) {
+            t.chgPrevInc = chgInc(row.kind);
+            t.chgFlag = chgOff(row.kind);
+            t.chgLast = seq;
+            row.cycle = t.chgCycle;
+            first = false;
+            continue;
+        }
+        chgNext(t, seq, row);
+    }
 }
 
 void BtsListener::setVoltageLimits(const BtsTestKey &key, const StepVoltageLimits &limits) {
