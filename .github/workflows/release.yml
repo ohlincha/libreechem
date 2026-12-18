@@ -48,7 +48,7 @@ jobs:
           dpkg -s dta-converter libreechem librecycler | grep -E '^(Package|Version|Depends|Recommends):'
           for f in /usr/bin/DTAConverter /usr/bin/dtaconvert /usr/share/applications/io.github.ohlincha.dtaconverter.desktop \
                    /usr/share/icons/hicolor/256x256/apps/io.github.ohlincha.dtaconverter.png /usr/share/doc/dta-converter/copyright \
-                   /usr/bin/LibreEchem /usr/bin/echemcheck /usr/share/applications/io.github.ohlincha.libreechem.desktop \
+                   /usr/bin/LibreEchem /usr/bin/echemcheck /usr/bin/g1010run /usr/share/applications/io.github.ohlincha.libreechem.desktop \
                    /usr/share/icons/hicolor/256x256/apps/io.github.ohlincha.libreechem.png /usr/lib/udev/rules.d/60-libreechem.rules \
                    /usr/share/doc/libreechem/copyright /usr/bin/LibreCycler /usr/share/applications/io.github.ohlincha.librecycler.desktop \
                    /usr/share/icons/hicolor/256x256/apps/io.github.ohlincha.librecycler.png /usr/share/doc/librecycler/copyright; do

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(LibreEchem VERSION 0.7.9 LANGUAGES CXX)
+project(LibreEchem VERSION 0.7.10 LANGUAGES CXX)
 
 # LibreEchem: open software for electrochemistry. So far: DTA Converter (Gamry .DTA -> Excel/CSV).
 # Layout:  src/core  data files and their export (Qt Core): shared with the coming LibreEchem program
@@ -39,6 +39,8 @@ add_executable(cyclecheck src/cli/cyclecheck.cpp)
 target_link_libraries(cyclecheck PRIVATE echem_core)
 add_executable(g1010probe src/cli/g1010probe.cpp)
 target_link_libraries(g1010probe PRIVATE echem_core)
+add_executable(g1010run src/cli/g1010run.cpp)
+target_link_libraries(g1010run PRIVATE echem_core)
 
 option(LIBREECHEM_GUI "Build the graphical program" ON)
 if(LIBREECHEM_GUI)
