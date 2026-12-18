@@ -14,10 +14,10 @@ using namespace g1010;
 
 namespace {
 
-// Measuring on the 1010E. Switched on once a recording of the vendor software on the instrument matches our encoder
-// (tests/test_g1010.cpp: confirmed codes and the recorded test vectors) and a supervised LibreEchem run on the dummy
-// cell has been checked. Until then only that trial switches it on: LIBREECHEM_1010E_TRIAL=1
-constexpr bool MeasuringConfirmed = false;
+// Measuring on the 1010E: on (Andy, 2026-12-18), after the 12-18 recording of the vendor software on the instrument
+// matched our encoder (CA, open circuit, EIS identical message for message). Only the message types seen from the
+// vendor software are ever sent (confirmedCodes); sweeps and constant current stay refused until recorded.
+constexpr bool MeasuringConfirmed = true;
 
 // messages the vendor software was seen to send: the connect sequence, and the experiment messages once confirmed
 const QSet<uint16_t> &connectCodes() {
