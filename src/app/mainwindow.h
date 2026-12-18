@@ -25,6 +25,8 @@ class QTextBrowser;
 class MainWindow : public QMainWindow {
     Q_OBJECT
 public:
+    // screenshots: the calibration dialog, on the simulator unless mode is none; run: started
+    void showCalibration(const QString &mode);
     MainWindow();
     void openFiles(int method, const QStringList &files);   // command line: files into the method's inputs
     // File > Open: a run of ours (its cell.json, or one of the files it analysed) into its method as just measured; other

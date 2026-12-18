@@ -495,6 +495,11 @@ private slots:
         QVERIFY(eisPrecise(v, i, t, 0.001));
         QVERIFY(!eisPrecise(noisy, i, t, 0.001));
         QVERIFY(std::fabs(eisRms(v, t) - 0.01 / std::sqrt(2.0)) < 1e-9);
+        // the 2 kOhm calibration cell calibrates the 8.9 uA to 8.9 mA ranges; a forced range is kept
+        for (int r = 4; r <= 12; ++r) QCOMPARE(ieCalibrationAmplitude(2000, r) > 0, r >= 7 && r <= 10);
+        QVERIFY(ieCalibrationAmplitude(2000, 9) <= 1.0);
+        st.gain = 1;
+        QCOMPARE(eisChoose(st, 1.0, 0.01, lim, ac, 9).ieRange, 9);
     }
 
     void plans() {
