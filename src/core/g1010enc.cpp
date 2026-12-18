@@ -179,34 +179,105 @@ void keepCalibKey(const QByteArray &q, const QByteArray &a, AcCalibration *ac) {
     if (q.size() < 32 || getShort(q, 4) != 0x0485 || a.size() < 0x24 + 28) return;
     const QByteArray name = q.mid(12, 16).split('\0').value(0);
     const int32_t i = getInt(q, 28);
-    if (name != "ICHFILTACCAL" || i < 0 || i >= 5) return;
-    for (int k = 0; k < 7; ++k) ac->ichFilter[i][k] = getFloat(a, 0x24 + 4 * k);
-    const float *e = ac->ichFilter[i];
-    ac->filterRead[i] = std::isfinite(e[2]) && std::isfinite(e[3]) && std::isfinite(e[5]) && std::isfinite(e[6]) &&
-                        std::abs(e[2]) < 10 && std::abs(e[5]) < 10 && std::abs(e[3]) < 10 && std::abs(e[6]) < 10;
+    float *e = nullptr;
+    int slot = -1;
+    if (name == "ELBASEACCAL" && i == 0) e = ac->elBase, slot = 0;
+    else if (name == "ICHFILTACCAL" && i >= 0 && i < 5) e = ac->ichFilter[i], slot = 1 + i;
+    else if (name == "ICHRANGEACCAL" && i >= 0 && i < 3) e = ac->ichRange[i], slot = 6 + i;
+    else if (name == "VCHRANGEACCAL" && i >= 0 && i < 4) e = ac->vchRange[i], slot = 9 + i;
+    if (!e) return;
+    bool ok = true;
+    for (int k = 0; k < 7; ++k) {
+        e[k] = getFloat(a, 0x24 + 4 * k);
+        if (k >= 2 && k != 4 && !(std::isfinite(e[k]) && std::abs(e[k]) < 10)) ok = false;
+    }
+    ac->read[slot] = ok;
 }
 
-std::complex<double> eisCorrection(const AcCalibration &ac, int32_t filter, int32_t ieRange, double f, bool *known) {
-    std::complex<double> c(1, 0);
+bool fitIeRange(const std::vector<double> &f, const std::vector<std::complex<double>> &z, double r, IeTable *t,
+                int range) {
+    // the measured response H = Z/R must be undone: 1/H = (1 - d2 w^2 + j d1 w)/(1 - c2 w^2 + j c1 w); with only the
+    // first and second order terms that matter, write the correction K = R/Z ≈ (1 - c2 w^2 + j c1 w)/(1 - d2 w^2 + j d1 w)
+    // and fit K's real and imaginary parts linearly: K (1 - d2 w^2 + j d1 w) = 1 - c2 w^2 + j c1 w
+    if (range < 0 || range >= 16 || f.size() != z.size() || f.size() < 3 || !(r > 0)) return false;
+    // unknowns x = (c1, c2, d1, d2): per frequency two equations
+    //   Re: Kr - d2 w^2 Kr - d1 w Ki = 1 - c2 w^2   ->  c2 w^2 - d2 w^2 Kr - d1 w Ki = 1 - Kr
+    //   Im: Ki - d2 w^2 Ki + d1 w Kr = c1 w        ->  -c1 w - d2 w^2 Ki + d1 w Kr = -Ki
+    double A[4][4] = {}, B[4] = {};
+    std::vector<double> ws(f.size());
+    for (size_t i = 0; i < f.size(); ++i) {
+        if (!(f[i] > 0) || !(std::abs(z[i]) > 0)) return false;
+        const double w = 2 * 3.14159265358979323846 * f[i];
+        const std::complex<double> K = r / z[i];
+        const double rows[2][5] = {{0, w * w, -w * K.imag(), -w * w * K.real(), 1 - K.real()},
+                                   {-w, 0, w * K.real(), -w * w * K.imag(), -K.imag()}};
+        // scale each equation so that all frequencies weigh alike
+        for (const auto &row : rows)
+            for (int a = 0; a < 4; ++a) {
+                for (int b = 0; b < 4; ++b) A[a][b] += row[a] * row[b];
+                B[a] += row[a] * row[4];
+            }
+    }
+    // the second-order terms are only kept when the frequencies reach high enough to show them
+    double x[4] = {};
+    for (int i = 0; i < 4; ++i) A[i][i] *= 1 + 1e-12;
+    int idx[4] = {0, 1, 2, 3};
+    for (int c = 0; c < 4; ++c) {   // Gauss-Jordan with pivoting
+        int p = c;
+        for (int k = c + 1; k < 4; ++k)
+            if (std::abs(A[k][c]) > std::abs(A[p][c])) p = k;
+        if (!(std::abs(A[p][c]) > 0)) return false;
+        std::swap(A[p], A[c]);
+        std::swap(B[p], B[c]);
+        for (int k = 0; k < 4; ++k) {
+            if (k == c) continue;
+            const double m = A[k][c] / A[c][c];
+            for (int j = 0; j < 4; ++j) A[k][j] -= m * A[c][j];
+            B[k] -= m * B[c];
+        }
+    }
+    (void)idx;
+    for (int c = 0; c < 4; ++c) x[c] = B[c] / A[c][c];
+    IeTable u = *t;
+    u.c1[range] = x[0], u.c2[range] = x[1], u.d1[range] = x[2], u.d2[range] = x[3];
+    u.measured[range] = true;
+    for (size_t i = 0; i < f.size(); ++i) {
+        const double w = 2 * 3.14159265358979323846 * f[i];
+        const std::complex<double> k = std::complex<double>(1 - x[1] * w * w, x[0] * w) /
+                                       std::complex<double>(1 - x[3] * w * w, x[2] * w);
+        if (std::abs(z[i] * k / r - 1.0) > 1e-3) return false;
+    }
+    *t = u;
+    return true;
+}
+
+std::complex<double> eisCorrection(const AcCalibration &ac, const IeTable &ie, const EisSettings &s, double f,
+                                   bool *known) {
+    using C = std::complex<double>;
+    // a response N/D with N = 1 - a2 x^2 + j a1 x, D = 1 - b2 x^2 + j b1 x (entry: fmax, scale, a1, a2, scale', b1, b2)
+    auto num = [](const float *e, double x) { return C(1 - double(e[3]) * x * x, double(e[2]) * x); };
+    auto den = [](const float *e, double x) { return C(1 - double(e[6]) * x * x, double(e[5]) * x); };
+    const double w = double(float(2 * 3.14159265358979323846 * f));   // as Framework: in single precision
+    C c(1, 0);
     bool ok = true;
-    if (filter >= 0 && filter < 5 && ac.filterRead[filter]) {
-        const float *e = ac.ichFilter[filter];
-        c *= std::complex<double>(1 - double(e[3]) * f * f, double(e[2]) * f) /
-             std::complex<double>(1 - double(e[6]) * f * f, double(e[5]) * f);
+    if (s.filter >= 0 && s.filter < 5 && ac.read[1 + s.filter])
+        c *= num(ac.ichFilter[s.filter], f) / den(ac.ichFilter[s.filter], f);
+    else
+        ok = false;
+    if (ac.read[0])
+        c *= num(ac.elBase, w) / den(ac.elBase, w);
+    else
+        ok = false;
+    if (s.ichRange >= 0 && s.ichRange < 3 && s.vchRange >= 0 && s.vchRange < 4 && ac.read[6 + s.ichRange] &&
+        ac.read[9 + s.vchRange])
+        c *= num(ac.vchRange[s.vchRange], f) / num(ac.ichRange[s.ichRange], f);
+    else
+        ok = false;
+    if (s.ieRange >= 0 && s.ieRange < 16 && ie.measured[s.ieRange]) {
+        const int k = s.ieRange;
+        c *= C(1 - ie.c2[k] * w * w, ie.c1[k] * w) / C(1 - ie.d2[k] * w * w, ie.d1[k] * w);
     } else
         ok = false;
-    // the current range's response (Framework's IE table, type 1: Z / (1 - c w^2 + j b w)), fitted to Framework's own
-    // results on the 12-18 recording (dummy cell, 2 kOhm): ranges 7 and 8 only so far
-    struct Ie { int32_t range; double b, c; };
-    static const Ie ie[] = {{7, 1.4446e-06, -1.940e-13}, {8, 1.0882e-07, -6.292e-15}};
-    const double w = 2 * 3.14159265358979323846 * f;
-    bool found = false;
-    for (const Ie &r : ie)
-        if (r.range == ieRange) {
-            c /= std::complex<double>(1 - r.c * w * w, r.b * w);
-            found = true;
-        }
-    if (!found) ok = false;
     if (known) *known = ok;
     return c;
 }

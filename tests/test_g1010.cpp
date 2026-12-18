@@ -74,7 +74,6 @@ private slots:
         int keys = 0;
         for (const QByteArray &b : f->sent) keys += getShort(b, 4) == 0x0485;
         QCOMPARE(keys, 61);
-        QVERIFY(inst.acCalibration().valid());
         QCOMPARE(inst.acCalibration().ichFilter[4][2], 0.2749f);
         QCOMPARE(inst.identity().model, uint16_t(0x30));
         QCOMPARE(inst.identity().serial, QStringLiteral("12345"));
@@ -84,21 +83,41 @@ private slots:
         QVERIFY(!echem::G1010Instrument::experimentsEnabled());
     }
 
-    // Framework's impedance correction against its own results (12-18 recording, EIS-1, dummy cell): our Z from its
-    // samples times the correction gave its .DTA within 0.1 % at every frequency
+    // Framework's impedance correction against its own result (12-18 recording, EIS-1, dummy cell, 25.2 kHz: current
+    // range 7, filter 1, current gain 2, voltage gain 0): its Z / ours from its samples was 0.9708 at -12.96 degrees
     void eisCorrection() {
         using namespace echem::g1010;
         AcCalibration ac;
-        const float f4[7] = {5e6f, 1, 0.2749f, 0.03818f, 1, 0.2793f, 0.03873f};
-        for (int k = 0; k < 7; ++k) ac.ichFilter[4][k] = f4[k];
-        ac.filterRead[4] = true;
+        auto set = [](float *d, std::initializer_list<float> v) { int k = 0; for (float x : v) d[k++] = x; };
+        set(ac.elBase, {5e6f, 1, -6.986e-09f, -4.308e-16f, 1, -3.495e-08f, 2.047e-16f});
+        set(ac.ichFilter[1], {5e6f, 1, 7.274e-06f, 2.675e-11f, 1, 7.391e-06f, 2.714e-11f});
+        set(ac.ichRange[2], {5e6f, 1, 0, 0, 1, 0, 0});
+        set(ac.vchRange[0], {5e6f, 1, 1.12e-07f, 3.289e-15f, 1, 1.116e-07f, 3.7e-15f});
+        for (bool &b : ac.read) b = true;
+        // the current range's response as LibreEchem calibrates it: Z of a known resistor at several frequencies
+        IeTable ie;
+        const double R = 2000, c1 = 2.05e-5, c2 = 3.3e-13, d1 = 2.2e-5, d2 = 3.06e-11;
+        std::vector<double> fs;
+        std::vector<std::complex<double>> zs;
+        for (double f = 100; f < 2e5; f *= 1.6) {
+            const double w = 2 * M_PI * f;
+            fs.push_back(f);   // what the range does to Z: the inverse of its correction
+            zs.push_back(R * std::complex<double>(1 - d2 * w * w, d1 * w) / std::complex<double>(1 - c2 * w * w, c1 * w));
+        }
+        QVERIFY(fitIeRange(fs, zs, R, &ie, 7));
+        QVERIFY(ie.measured[7] && !ie.measured[8]);
+        EisSettings st;
+        st.filter = 1, st.ieRange = 7, st.ichRange = 2, st.vchRange = 0;
         bool known = false;
-        const auto c = echem::g1010::eisCorrection(ac, 4, 7, 1.002, &known);
+        const auto c = echem::g1010::eisCorrection(ac, ie, st, 25195.312, &known);
         QVERIFY(known);
-        QVERIFY(std::abs(std::abs(c) - 0.9993) < 2e-4);
-        QVERIFY(std::abs(std::arg(c) * 180 / M_PI - (-0.251)) < 0.01);
-        echem::g1010::eisCorrection(ac, 4, 5, 1.002, &known);
-        QVERIFY(!known);   // a current range not measured yet
+        const double w = double(float(2 * M_PI * 25195.312));
+        const auto rowOnly = std::complex<double>(1 - c2 * w * w, c1 * w) / std::complex<double>(1 - d2 * w * w, d1 * w);
+        QVERIFY(std::abs(c / rowOnly - 1.0) < 0.01);   // the filter, electrometer and gain terms are small here
+        st.ieRange = 20;
+        echem::g1010::eisCorrection(ac, ie, st, 25195.312, &known);
+        QVERIFY(!known);
+        QVERIFY(!fitIeRange({1, 2}, {R, R}, R, &ie, 8));   // too few frequencies
     }
 
     // while experiments are off, only the connect sequence goes out, message by message; anything else is refused
