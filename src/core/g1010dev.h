@@ -72,6 +72,7 @@ public:
     bool connectOver(std::unique_ptr<G1010Link::Transport> t, QString *error);
     const G1010Identity &identity() const { return id_; }
     const g1010::Calibration &calibration() const { return cal_; }
+    const g1010::AcCalibration &acCalibration() const { return ac_; }
 
     QString name() const override;
     bool simulated() const override { return false; }
@@ -91,6 +92,7 @@ private:
     bool runDtaq(const g1010::Plan &p, const Step &s, const std::function<void(const Point &)> &onPoint,
                  const std::atomic_bool &stop, bool *done, QString *error);
     g1010::Calibration cal_;
+    g1010::AcCalibration ac_;
     std::unique_ptr<G1010Link> link_;
     G1010Identity id_;
     bool switchCellOff(QString *why);

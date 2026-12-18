@@ -38,6 +38,24 @@ struct Calibration {
 // from the whole 0x0492 answer message; false if it is too short
 bool calibrationFromAnswer(const QByteArray &answer, Calibration *c);
 
+// the instrument's own AC calibration (the 61 0x0485 key reads when connecting): each entry is a response
+// fmax, scale, a1, a2, scale', b1, b2; Framework corrects Z by (1 - a2 f^2 + j a1 f)/(1 - b2 f^2 + j b1 f) (f in Hz)
+// for the current channel's filter (both channels always use the same filter)
+struct AcCalibration {
+    float ichFilter[5][7] = {};
+    bool filterRead[5] = {};
+    bool valid() const { for (bool b : filterRead) if (!b) return false; return true; }
+};
+// the connect sequence on the real instrument (12-18 recording), message for message; ids are filled in when sent
+QVector<QByteArray> connectFrames();
+// a 0x0485 key read: name, index
+QByteArray calibKey(const char *name, int32_t index);
+// keep the answer to one of connectFrames' key reads if it is an entry the impedance needs
+void keepCalibKey(const QByteArray &question, const QByteArray &answer, AcCalibration *ac);
+// Framework's correction of an impedance: filter (from the calibration) and the current range's response
+// (tau, c per range as Framework's IE table holds them; unknown ranges: no correction, *known = false)
+std::complex<double> eisCorrection(const AcCalibration &ac, int32_t filter, int32_t ieRange, double f, bool *known = nullptr);
+
 // the sample period as the instrument's timer runs it
 struct Timebase {
     int32_t mode = 1;       // 0: fast timer (periods below 0.1 ms), 1: normal
