@@ -130,7 +130,7 @@ void setRequestId(QByteArray &frame, uint32_t id) {
 bool isRequest(const QByteArray &frame) {
     if (frame.size() < 12) return false;
     const uint16_t code = getShort(frame, 4);
-    static const QSet<uint16_t> req = {0x036d, 0x0305, 0x0303, 0x0309, 0x0401, 0x049c, 0x0491, 0x0511, 0x03ad, 0x048b, 0x050c,
+    static const QSet<uint16_t> req = {0x036d, 0x0305, 0x0303, 0x0309, 0x0401, 0x049c, 0x0491, 0x0511, 0x03ad, 0x048b, 0x050c, 0x0802, MakeReadz, MakeReadz + 2,
                                        MakeOcv, MakeOcv + 2, MakeChrono, MakeChrono + 2, MakeCpiv, MakeCpiv + 2,
                                        MakeEis, MakeEis + 2, MakeConst, MakeConst + 2, MakeRamp, MakeRamp + 2,
                                        MakeUpdn, MakeUpdn + 2, MakeDstep, MakeDstep + 2};
@@ -450,6 +450,20 @@ QVector<QByteArray> eisStart(uint8_t t, double frequency, float amplitude) {
 QVector<QByteArray> eisNext(uint8_t t) { return {dtaqStop(t), detachDtaq(t), destroy(MakeEis, t)}; }
 
 bool parseDataPoint(const QByteArray &b, DataPoint *p) {
+    if (b.size() >= 0x30 && getShort(b, 4) == 0x1201) {
+        // an open-circuit point (12-18: T, Vf, Vm, Ach against the .DTA; +0x18 not in the file)
+        *p = DataPoint();
+        p->index = getUInt(b, 0x08);
+        p->ieRange = uint8_t(b[0x0c]);
+        p->t = getFloat(b, 0x10);
+        p->vf = getFloat(b, 0x1c);
+        p->vu = getFloat(b, 0x20);
+        p->ach = getFloat(b, 0x24);
+        p->overload = getShort(b, 0x28);
+        p->stopTest = getShort(b, 0x2a);
+        p->temp = getFloat(b, 0x2c);
+        return true;
+    }
     if (b.size() < 0x30 || getShort(b, 4) != PointCode) return false;
     p->index = getUInt(b, 0x08);
     p->ieRange = uint8_t(b[0x0c]);
@@ -640,6 +654,61 @@ bool caPlan(const Calibration &c, const float v[3], const float t[3], float peri
     return true;
 }
 
+bool ocpPlan(const Calibration &c, float seconds, float period, const PlanOptions &o, Plan *out, QString *error) {
+    Plan p;
+    const float run = period + 0.01f;   // Framework: 0.5 s ran as 0.51 s, 0.1 s as 0.11 s (and the .DTA's times)
+    QByteArray sig;
+    if (!constSignal(c, o.firstTag, 0.0f, seconds, run, &sig, error)) return false;
+    Timebase tb;
+    timebase(run, c.duty, &tb);
+    const double hz = 1.0 / double(tb.period);
+    PstatBlock b;
+    b.stability = 1;
+    b.ieRange = 11;
+    b.filter = ichFilterIndex(hz);
+    if (b.filter != vchFilterIndex(hz)) {
+        if (error) *error = QStringLiteral("This sample period sits on a filter limit; choose another.");
+        return false;
+    }
+    p.signalTag = o.firstTag;
+    p.dtaqTag = uint8_t(o.firstTag + 1);
+    p.preTag = uint8_t(o.firstTag + 2);
+    p.signalKind = MakeConst;
+    p.dtaqKind = MakeOcv;
+    QVector<QByteArray> &s = p.setup;
+    s += preRunReads("DC105");
+    s += pstatBlock(b);
+    s += objectReads();
+    s << create(MakeConst, p.signalTag) << sig << attachSignal(p.signalTag) << initSignal()
+      << withDuty(sig, lineDuty(tb.duty, tb.period, o.lineHz));
+    s << create(MakeOcv, p.dtaqTag) << ocvSettings(p.dtaqTag) << ocvSettings(p.dtaqTag);
+    QByteArray f = fields(20);
+    putInt(f, 0, 0x2000);
+    putFloat(f, 8, 1.0f);
+    putInt(f, 12, 1);
+    putInt(f, 16, 1);
+    s << order(p.dtaqTag, 0x1202, f);
+    QByteArray mode = fields(4);
+    putInt(mode, 0, 2);
+    p.preStart = {create(MakeReadz, p.preTag), request(p.preTag, 0x0802, mode)};
+    p.preStart += startDtaq(p.preTag);
+    p.preAfter = {order(TagPstat, 0x0471), detachDtaq(p.preTag), destroy(MakeReadz, p.preTag), pstatInt(Cell, CellMonitor)};
+    p.start = startDtaq(p.dtaqTag);
+    p.period = tb.period;
+    p.expectedPoints = uint32_t(getInt(sig, 0x0c));
+    // the instrument ends it: the cell off; Framework's close and release come with its next experiment
+    p.stopDone = stopDtaq(p.dtaqTag, false);
+    p.teardownDone = {detachSignal(p.signalTag), destroy(MakeConst, p.signalTag)};
+    p.teardownDone += closeRun(0);
+    p.teardownDone << detachDtaq(p.dtaqTag) << destroy(MakeOcv, p.dtaqTag);
+    p.stop = {dtaqStop(p.dtaqTag), pstatInt(Cell, CellOff), dtaqStop(p.dtaqTag)};
+    p.teardown = {order(TagPstat, 0x0471), dtaqStop(p.dtaqTag), dtaqStop(p.dtaqTag), detachDtaq(p.dtaqTag),
+                  destroy(MakeOcv, p.dtaqTag), detachSignal(p.signalTag), destroy(MakeConst, p.signalTag)};
+    p.teardown += closeRun(0);
+    *out = p;
+    return true;
+}
+
 bool planStep(const Step &s, double ocp, const Calibration &c, const PlanOptions &o, Plan *p, QString *error) {
     if (o.firstTag < 3 || o.firstTag > 254 || (s.vsOcp && !std::isfinite(ocp))) {
         if (error) *error = QStringLiteral("Invalid acquisition settings.");
@@ -669,16 +738,8 @@ bool planStep(const Step &s, double ocp, const Calibration &c, const PlanOptions
     int32_t cell = CellOn;
     Timebase tb;
     switch (s.kind) {
-    case Technique::Ocp: {   // constant 0 V signal, open-circuit acquisition, cell off (as the vendor's)
-        if (!constSignal(c, plan.signalTag, 0.0f, float(std::max(s.duration, s.interval)), float(s.interval), &sig, error))
-            return false;
-        plan.signalKind = MakeConst;
-        plan.dtaqKind = MakeOcv;
-        cell = CellOff;
-        timebase(float(s.interval), c.duty, &tb);
-        plan.expectedPoints = std::max<uint32_t>(1, countOf(float(s.duration) / tb.period));
-        break;
-    }
+    case Technique::Ocp:   // Framework's Corrosion Potential sequence
+        return ocpPlan(c, float(s.duration), float(s.interval), o, p, error);
     case Technique::Hold: {
         // the vendor's chronoamperometry signal (three levels); a hold is the same level throughout: one point,
         // the rest, one point
@@ -765,12 +826,12 @@ bool planStep(const Step &s, double ocp, const Calibration &c, const PlanOptions
 }
 
 QVector<uint16_t> planCodes() {
-    QVector<uint16_t> c = {0x03ad, 0x049c, 0x048b, 0x050c, 0x0448, 0x0499, ThermoSelect, CASpeed, IConvention, Ground,
+    QVector<uint16_t> c = {0x03ad, 0x049c, 0x048b, 0x050c, 0x0448, 0x0499, 0x0802, 0x1202, ThermoSelect, CASpeed, IConvention, Ground,
                            IchRange, IchOffsetEnable, IchFilter, VchRange, VchOffsetEnable, VchFilter, AchRange, IERange,
                            CtrlMode, Cell, Stability, IERangeMode, VchRangeMode, IchRangeMode, IERangeLowerLimit, AnalogOut,
                            DDSRange, 0x044a, 0x0456, 0x045a, 0x045e, 0x0454, 0x0469, 0x0471, 0x04c2, 0x0477, 0x0501, 0x0502,
                            0x0503, 0x0504, 0x0511, 0x0601, 0x0602, 0x0902, 0x1202, 0x0b02, 0x1801, 0x1901, 0x1b01, 0x1d01};
-    for (Create k : {MakeOcv, MakeChrono, MakeCpiv, MakeEis, MakeConst, MakeRamp, MakeUpdn, MakeDstep})
+    for (Create k : {MakeOcv, MakeChrono, MakeCpiv, MakeEis, MakeConst, MakeRamp, MakeUpdn, MakeDstep, MakeReadz})
         c << uint16_t(k) << uint16_t(k + 2);
     return c;
 }

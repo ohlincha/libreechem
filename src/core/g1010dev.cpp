@@ -334,6 +334,27 @@ bool G1010Instrument::runDtaq(const Plan &p, const Step &s, const std::function<
                               const std::atomic_bool &stop, bool *done, QString *error) {
     *done = false;
     link_->takeUnsolicited();
+    if (!p.preStart.isEmpty()) {
+        // Framework's autorange acquisition first (ten points), ended by the instrument; then its release and the
+        // cell for the main acquisition
+        for (const QByteArray &f : p.preStart)
+            if (!link_->send(f, nullptr, 2000, error)) return false;
+        QElapsedTimer pre;
+        pre.start();
+        bool ended = false;
+        while (!ended && !stop) {
+            if (!link_->poll(50, error)) return false;
+            for (const Message &m : link_->takeUnsolicited())
+                if (m.tag == p.preTag && m.code == 0x050a) ended = true;
+            if (!ended && pre.elapsed() > 30000) {
+                *error = QStringLiteral("The instrument did not finish its range check.");
+                return false;
+            }
+        }
+        if (stop) return true;
+        for (const QByteArray &f : p.preAfter)
+            if (!link_->send(f, nullptr, 2000, error)) return false;
+    }
     for (const QByteArray &f : p.start)
         if (!link_->send(f, nullptr, 2000, error)) return false;
     // the step ends with its last point (counted, or by its length in time), or when stopped
