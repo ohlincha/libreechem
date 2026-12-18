@@ -173,7 +173,9 @@ QVector<QByteArray> setVoltage(float volts);   // the four orders that set the p
 enum Create : uint16_t {
     MakeOcv = 0x0325, MakeChrono = 0x032d, MakeCpiv = 0x0311, MakeEis = 0x0335,
     MakeConst = 0x0349, MakeRamp = 0x0345, MakeUpdn = 0x034d, MakeDstep = 0x0359,
-    MakeReadz = 0x0319   // Framework's short autorange acquisition before an open circuit or EIS (12-18)
+    MakeReadz = 0x0319,  // Framework's short autorange acquisition before an open circuit or EIS (12-18)
+    MakeRupdn = 0x0351,  // the cyclic sweep Framework's CV makes, even for one cycle (12-18)
+    MakeCvDtaq = 0x0321  // the acquisition Framework's CV makes (settings 0x1302, points 0x1301; 12-18)
 };
 enum ChronoType : int32_t { ChronoAmp = 1, ChronoCoul = 2, ChronoPot = 3 };
 QByteArray create(Create kind, uint8_t tag, int32_t chronoType = 0);   // EIS: use eisCreate
@@ -184,8 +186,17 @@ QByteArray destroy(Create kind, uint8_t tag);
 bool constSignal(const Calibration &c, uint8_t tag, float volts, float seconds, float period, QByteArray *out,
                  QString *error);
 // three levels in turn, v[k] for t[k] s (0x1901): the vendor's chronoamperometry (pre-step, step 1, step 2)
+// galvanostatic (gstatRange >= 0): v[] are the currents already turned into volts (gstatVolts) and the range is sent
 bool dstepSignal(const Calibration &c, uint8_t tag, const float v[3], const float t[3], float period, QByteArray *out,
-                 QString *error);
+                 QString *error, int32_t gstatRange = -1);
+// galvanostatic control: the current range the vendor's DLL picks for a current (from range 4 up; -1: none), and the
+// volts the signal sets for a current on that range (the range's resistor as calibrated, ieRes[r]; null: nominal)
+int32_t gstatRange(float amps, const float *ieRes);
+float gstatVolts(float amps, int32_t range, const float *ieRes);
+// the cyclic sweep (0x1e01): v[0] -> v[1] -> v[2] (-> v[1] -> v[2] ...) -> v[3], `cycles` times; rates[i] V/s for
+// the three segments; no holds at the vertices
+bool rupdnSignal(const Calibration &c, uint8_t tag, const float v[4], const float rates[3], float period, int32_t cycles,
+                 QByteArray *out, QString *error);
 // a linear sweep (0x1b01)
 bool rampSignal(const Calibration &c, uint8_t tag, float vInit, float vFinal, float rate, float period,
                 QByteArray *out, QString *error);
@@ -236,6 +247,7 @@ struct DataPoint {
     int ieRange = 0;
     float t = 0, vsig = 0, im = 0, vf = 0, vu = 0, ach = 0, temp = 0, q = 0;
     uint16_t overload = 0, stopTest = 0;
+    int32_t segment = 0;   // CV points (0x1301): the curve the point belongs to, from 0 (the .DTA's CURVEn - 1)
 };
 bool parseDataPoint(const QByteArray &frame, DataPoint *p);
 // one sample of an impedance acquisition (code 0x0d01)
@@ -259,6 +271,7 @@ struct Plan {
     QVector<QByteArray> stopDone, teardownDone;   // the same after the instrument ended the acquisition (0x050a)
     uint8_t signalTag = 0, dtaqTag = 0;
     Create signalKind = MakeConst, dtaqKind = MakeChrono;
+    int32_t ctrlMode = 1;             // the control mode the plan runs in (0x040d: 0 galvanostat, 1 potentiostat)
     bool eis = false;
     QVector<double> frequencies;      // EIS: one acquisition per frequency
     float amplitude = 0;              // EIS: V
@@ -297,6 +310,13 @@ struct PlanOptions {
     // electrode area (12-18: 1 mA/cm² × 1.53 cm² = 1.53 mA); ours sits at the instrument's largest current, so it
     // never ends a run, only guards against a short
     float caCurrentLimit = 1.0f;
+    // the control mode the instrument is in (as Framework, 0x040d is sent only when it changes; Framework assumes the
+    // potentiostat after opening it, as here); -1: not known, always sent
+    int32_t ctrlModeNow = 1;
+    // constant current: the instrument's own stop when the potential leaves ±this (V; Framework's Limit V)
+    float cpVoltLimit = 10.0f;
+    // galvanostatic signals: each current range's resistor against its nominal value (read at connect); null: nominal
+    const float *ieRes = nullptr;
 };
 
 
@@ -329,6 +349,14 @@ bool caPlan(const Calibration &c, const float v[3], const float t[3], float peri
 // the open circuit as Framework's Corrosion Potential runs it (duration and period as the user gives them; Framework
 // samples every period + 0.01 s and so do we)
 bool ocpPlan(const Calibration &c, float seconds, float period, const PlanOptions &o, Plan *p, QString *error);
+// constant current as Framework's Chronopotentiometry runs it: three currents (A) for t[k] s each
+bool cpPlan(const Calibration &c, const float amps[3], const float t[3], float period, const PlanOptions &o, Plan *p,
+            QString *error);
+// cyclic voltammetry as Framework runs it: v[0] -> v[1] -> v[2] (-> v[1] ...) -> v[3] (absolute V), `cycles` times
+bool cvPlan(const Calibration &c, const float v[4], float rate, float period, int32_t cycles, const PlanOptions &o,
+            Plan *p, QString *error);
+// 0x040d after ThermoSelect when the plan's control mode differs from the instrument's (now < 0: not known)
+void applyCtrlMode(QVector<QByteArray> *setup, int32_t want, int32_t now);
 // the codes a plan may contain (for the list of confirmed messages)
 QVector<uint16_t> planCodes();
 

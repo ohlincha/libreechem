@@ -67,6 +67,9 @@ battery cycler possibly later). C++17/Qt6 (like LibreDrop); installers by GitHub
   Status 2026-12-17: `g1010enc` (signals Const/Dstep/Ramp/Updn, acquisitions, EIS per frequency, start/stop/close)
   equals the vendor software's messages in every VM run (private harness beryllium `re/vmcheck.py`); plans: CA/hold =
   Dstep, OCP = Const + Ocv (cell off), EIS = SetVoltage + DtaqEis per frequency, LSV = Ramp, one CV cycle = Updn;
-  repeated CV and constant current refused. `g1010probe --encode` prints any of them. Still guesses until the real
+  2026-12-18: measuring on; CA, OCP, CV (`cvPlan`: Rupdn 0x1e01 + acquisition 0x0321, points 0x1301 with the curve
+  at 0x30) and constant current (`cpPlan`: Dstep galvanostatic, ChronoPot; `gstatRange`/`gstatVolts` with the
+  IERANGERES resistors) equal Framework's real-instrument runs (private `tools/seqcheck.py`); 0x040d sent only when
+  the mode changes (device tracks it, -1 after connect). LSV, pulses, repeated CP reversals refused. `g1010probe --encode` prints any of them. Still guesses until the real
   recording (`re/check-1218.sh SESSION DTADIR R`): the 0x0901/0x0d01 data layouts, 0x0491's meaning, 0x0485 calibration.
 - Follow `../knowledge/design/gui-guidelines.md`; About names C. André Ohlin, Umeå University.

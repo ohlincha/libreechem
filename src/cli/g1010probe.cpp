@@ -151,8 +151,34 @@ int encodeOnly(const QString &json) {
         po.lineHz = num("lineHz", 50);
         po.caCurrentLimit = float(num("caLimitA", 1.0));   // the recording: Framework's Limit I × area
         po.ieRange = o.value(QStringLiteral("ieRange")).toInt(-1);
+        po.ctrlModeNow = o.value(QStringLiteral("ctrlModeNow")).toInt(1);
         Plan p;
         ok = caPlan(c, v, tt, float(num("interval", 0.1)), po, &p, &error);
+        if (ok) {
+            const bool done = o.value(QStringLiteral("done")).toBool(true);
+            out = p.setup + p.start + (done ? p.stopDone : p.stop) + (done ? p.teardownDone : p.teardown);
+        }
+    } else if (t == QLatin1String("cpseq") || t == QLatin1String("cvseq")) {   // Framework's CP / CV, whole runs (12-18)
+        PlanOptions po;
+        po.firstTag = sigTag;
+        po.lineHz = num("lineHz", 50);
+        po.ctrlModeNow = o.value(QStringLiteral("ctrlModeNow")).toInt(1);
+        po.ieRange = o.value(QStringLiteral("ieRange")).toInt(-1);
+        po.cpVoltLimit = float(num("vLimit", 10));
+        float res[16];
+        const QJsonArray ra = o.value(QStringLiteral("ieRes")).toArray();
+        for (int r = 0; r < 16; ++r) res[r] = r < ra.size() ? float(ra[r].toDouble()) : 1.0f;
+        if (ra.size() == 16) po.ieRes = res;
+        Plan p;
+        if (t == QLatin1String("cpseq")) {
+            const float a[3] = {float(num("i0", 0)), float(num("i1", 0)), float(num("i2", 0))};
+            const float tt[3] = {float(num("t0", 1)), float(num("t1", 1)), float(num("t2", 1))};
+            ok = cpPlan(c, a, tt, float(num("interval", 0.1)), po, &p, &error);
+        } else {
+            const float v[4] = {float(num("vInit", 0)), float(num("v1", 0.2)), float(num("v2", -0.2)), float(num("vFinal", 0))};
+            ok = cvPlan(c, v, float(num("rate", 0.05)), float(num("interval", 0.04)), o.value(QStringLiteral("cycles")).toInt(1),
+                        po, &p, &error);
+        }
         if (ok) {
             const bool done = o.value(QStringLiteral("done")).toBool(true);
             out = p.setup + p.start + (done ? p.stopDone : p.stop) + (done ? p.teardownDone : p.teardown);
@@ -201,6 +227,7 @@ int encodeOnly(const QString &json) {
         if (t == QLatin1String("hold")) s.kind = Technique::Hold;
         else if (t == QLatin1String("ocp")) s.kind = Technique::Ocp;
         else if (t == QLatin1String("cv") || t == QLatin1String("lsv")) s.kind = Technique::Sweep;
+        else if (t == QLatin1String("current")) s.kind = Technique::Current;
         else if (t == QLatin1String("eis")) s.kind = Technique::Eis;
         else {
             std::fprintf(stderr, "unknown technique %s\n", qPrintable(t));

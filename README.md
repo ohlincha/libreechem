@@ -4,9 +4,9 @@ Open software for electrochemistry instruments: **LibreEchem** (potentiostats, t
 **LibreCycler** (battery cyclers, Neware first) and **DTA Converter** (Gamry .DTA files to Excel and CSV). The
 programs share one core and open each other's files.
 
-**Latest release: [0.7.8](https://github.com/ohlincha/libreechem/releases/latest)** (18 December 2026): LibreCycler
-merges BTS's own files of long-running tests (their cycles are counted as in the file, not by the unit's loop counter,
-which had kept them apart). 0.7.7: LibreEchem finds the Interface 1010E under each interface its driver offers.
+**Latest release: [0.7.9](https://github.com/ohlincha/libreechem/releases/latest)** (18 December 2026): LibreEchem
+runs cyclic voltammetry and constant current on the Interface 1010E, with the messages the vendor software sends
+(not yet run on the instrument). 0.7.8: LibreCycler merges BTS's own files of long-running tests.
 
 ![DTA Converter](docs/screenshot.png)
 
@@ -125,8 +125,9 @@ cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build build &
 
 Tested with: the lab's Gamry Interface 1010E data files (345 files: impedance, CV, chronoamperometry,
 chronopotentiometry, LSV, charge/discharge), public sample files and the simulator. The 1010E: LibreEchem connects
-and identifies it (tested against the vendor software's messages, not yet on the instrument); measuring on it is
-being added. Until then, measure with Gamry's software and analyse the files in LibreEchem.
+and identifies it; open circuit, constant potential, impedance, cyclic voltammetry and constant current send the
+same messages as the vendor software did on the instrument (checked against a recording; our own runs on the
+instrument are still to come). Linear sweeps and pulse methods are not available on it yet.
 LibreCycler: tested with public Neware sample files (BTS 7.6, 8.0, 9.0, 9.1), the lab's Neware files and its simulator.
 Listen: decoder checked on captures of the lab's two Neware units (8 and 24 channels) and against the BTS screen; live
 capture tested on Linux (loopback), not yet on the BTS PCs (Windows, Npcap).

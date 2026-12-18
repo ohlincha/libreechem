@@ -538,7 +538,7 @@ private slots:
         QCOMPARE(getInt(m, 0x10), 201);                        // 0.4 V in 2 mV steps, both ends
         QCOMPARE(getFloat(m, 0x1c), 0.0f);
         QVERIFY(!rampSignal(cal(), 3, 0.2f, -0.2f, 1e-30f, 0.04f, &m, &e));
-        QVERIFY(create(Create(0x0351), 4).isEmpty());
+        QVERIFY(create(Create(0x0355), 4).isEmpty());   // a sweep type never seen from the vendor software
     }
 
     // impedance timing: the worked example (1 kHz) and the frame layout
@@ -668,9 +668,123 @@ private slots:
         s.kind = echem::Technique::Ocp;
         QVERIFY2(planStep(s, 0, cal(), PlanOptions(), &p, &e), qPrintable(e));
         QCOMPARE(p.dtaqKind, MakeOcv);
+        s.kind = echem::Technique::Current;   // Framework's chronopotentiometry: galvanostatic, then the mode back
+        s.value = 1e-3;
+        QVERIFY2(planStep(s, 0, cal(), PlanOptions(), &p, &e), qPrintable(e));
+        QCOMPARE(p.ctrlMode, 0);
+        QCOMPARE(p.expectedPoints, 100u);
+        int at = -1;
+        for (int k = 0; k < p.setup.size(); ++k)
+            if (getShort(p.setup[k], 4) == CtrlMode) at = k;
+        QVERIFY(at > 0);
+        QCOMPARE(getShort(p.setup[at - 1], 4), uint16_t(ThermoSelect));
+        QCOMPARE(getInt(p.setup[at], 8), 0);
+        PlanOptions gal;
+        gal.ctrlModeNow = 0;   // already galvanostatic: not sent again
+        QVERIFY2(planStep(s, 0, cal(), gal, &p, &e), qPrintable(e));
+        for (const QByteArray &m : p.setup) QVERIFY(getShort(m, 4) != CtrlMode);
+        s.kind = echem::Technique::Hold;   // and a potentiostatic step after it sends the mode back
+        QVERIFY2(planStep(s, 0, cal(), gal, &p, &e), qPrintable(e));
+        bool back = false;
+        for (const QByteArray &m : p.setup) back |= getShort(m, 4) == CtrlMode && getInt(m, 8) == 1;
+        QVERIFY(back);
         s.kind = echem::Technique::Current;
-        QVERIFY(!planStep(s, 0, cal(), PlanOptions(), &p, &e));   // not yet
+        s.reverseS = 5;   // +I for 5 s, then -I for 5 s
+        s.cycles = 1;
+        QVERIFY2(planStep(s, 0, cal(), PlanOptions(), &p, &e), qPrintable(e));
+        QCOMPARE(p.expectedPoints, 100u);
+        s.cycles = 3;     // repeated reversals: more than three levels
+        QVERIFY(!planStep(s, 0, cal(), PlanOptions(), &p, &e));
+        s.cycles = 1, s.reverseS = 0, s.pulses = 2;
+        QVERIFY(!planStep(s, 0, cal(), PlanOptions(), &p, &e));
+        s.pulses = 0, s.value = 5;   // above the largest range
+        QVERIFY(!planStep(s, 0, cal(), PlanOptions(), &p, &e));
+        s.value = 1e-3;
         QVERIFY(!planStep(s, 0, Calibration(), PlanOptions(), &p, &e));
+    }
+
+    // galvanostatic control: the range for a current and the volts the signal sets (our own numbers)
+    void galvanostatic() {
+        QCOMPARE(gstatRange(1e-3f, nullptr), 10);   // 3 mA range (300 ohm)
+        QCOMPARE(gstatRange(5e-3f, nullptr), 10);
+        QCOMPARE(gstatRange(1e-5f, nullptr), 8);    // 30 uA range
+        QCOMPARE(gstatRange(-2e-6f, nullptr), 7);
+        QCOMPARE(gstatRange(2.0f, nullptr), -1);
+        QVERIFY(std::fabs(gstatVolts(1e-3f, 10, nullptr) - 0.3f) < 1e-6f);
+        float res[16];
+        for (float &r : res) r = 1.0f;
+        res[10] = 1.01f;   // the range's resistor 1 % above nominal
+        QVERIFY(std::fabs(gstatVolts(-1e-3f, 10, res) + 0.303f) < 1e-6f);
+        const float a[3] = {0, 1e-3f, -5e-3f}, t[3] = {5, 5, 5};
+        Plan p;
+        QString e;
+        PlanOptions o;
+        o.cpVoltLimit = 2.0f;
+        QVERIFY2(cpPlan(cal(), a, t, 0.1f, o, &p, &e), qPrintable(e));
+        QByteArray sig;
+        for (const QByteArray &m : p.setup) if (getShort(m, 4) == 0x1901) sig = m;
+        QCOMPARE(getInt(sig, 0x2c), 10);   // the current range in the signal
+        // levels 0, 0.3, -1.5 V: middle -0.6 V
+        QVERIFY(std::fabs(getFloat(sig, 0x08) - 0.6f) < 1e-5f);
+        QVERIFY(std::fabs(getFloat(sig, 0x10) + 0.9f) < 1e-5f);
+        QVERIFY(std::fabs(getFloat(sig, 0x24) + 0.6f) < 1e-5f);
+        bool chronoPot = false, limits = false;
+        for (const QByteArray &m : p.setup) {
+            chronoPot |= getShort(m, 4) == MakeChrono && getInt(m, 0x10) == ChronoPot;
+            limits |= getShort(m, 4) == 0x0902 && getFloat(m, 0x28) == -2.0f && getFloat(m, 0x2c) == 2.0f;
+        }
+        QVERIFY(chronoPot);
+        QVERIFY(limits);
+    }
+
+    // Framework's CV signal (0x1e01) with our own numbers: 0 -> 0.2 -> -0.2 -> 0 V, 50 mV/s, 2 mV, two cycles
+    void rupdn() {
+        Calibration c = cal();
+        c.coarse = 1.0f;
+        QByteArray m;
+        QString e;
+        const float v[4] = {0.0f, 0.2f, -0.2f, 0.0f}, r[3] = {0.05f, 0.05f, 0.05f};
+        QVERIFY2(rupdnSignal(c, 3, v, r, 0.04f, 2, &m, &e), qPrintable(e));
+        QCOMPARE(m.size(), 132);
+        QCOMPARE(getShort(m, 4), uint16_t(0x1e01));
+        QCOMPARE(getFloat(m, 0x0c), 0.2f);
+        QCOMPARE(getFloat(m, 0x10), -0.2f);
+        for (int k = 0; k < 9; ++k) QCOMPARE(getInt(m, 0x18 + 4 * k), 1);
+        const float step = getFloat(m, 0x3c);
+        QVERIFY(std::fabs(step - 0.002f) < 1e-7f);
+        QCOMPARE(getFloat(m, 0x40), -step);
+        QCOMPARE(getFloat(m, 0x44), step);
+        QCOMPARE(getFloat(m, 0x48), step * 0.55f + 0.2f);   // the window around each vertex
+        QCOMPARE(getFloat(m, 0x4c), 0.2f - step * 0.55f);
+        QCOMPARE(getInt(m, 0x64), 2);
+        QCOMPARE(getFloat(m, 0x6c), 0.0f);
+        QCOMPARE(getInt(m, 0x74), 1);
+        QVERIFY(std::fabs(getFloat(m, 0x80) - 0.04f) < 1e-6f);
+        // two rising segments (0 -> 0.2 -> 0.3): the vendor's DLL swaps the apexes once (0 -> 0.3 -> 0.2)
+        const float up[4] = {0.0f, 0.2f, 0.3f, 0.0f};
+        QVERIFY2(rupdnSignal(c, 3, up, r, 0.04f, 1, &m, &e), qPrintable(e));
+        QCOMPARE(getFloat(m, 0x0c), 0.3f);
+        QCOMPARE(getFloat(m, 0x10), 0.2f);
+        const float flat[4] = {0.1f, 0.1f, 0.1f, 0.1f};
+        QVERIFY(!rupdnSignal(c, 3, flat, r, 0.04f, 1, &m, &e));
+        QVERIFY(!rupdnSignal(c, 3, v, r, 0.04f, 0, &m, &e));
+        // the whole CV: reads without a licence request, the sweep before the potentiostat block, the CV acquisition
+        Plan p;
+        PlanOptions o;
+        o.ctrlModeNow = 0;   // after a constant-current step
+        o.ieRange = 10;
+        QVERIFY2(cvPlan(cal(), v, 0.05f, 0.04f, 2, o, &p, &e), qPrintable(e));
+        QCOMPARE(getShort(p.setup[0], 4), uint16_t(0x049c));
+        QCOMPARE(getShort(p.setup[3], 4), uint16_t(MakeRupdn));
+        QCOMPARE(getShort(p.setup[4], 4), uint16_t(0x1e01));
+        bool mode = false, cvDtaq = false;
+        for (const QByteArray &f : p.setup) {
+            mode |= getShort(f, 4) == CtrlMode && getInt(f, 8) == 1;
+            cvDtaq |= getShort(f, 4) == MakeCvDtaq;
+        }
+        QVERIFY(mode);
+        QVERIFY(cvDtaq);
+        QCOMPARE(getShort(p.teardownDone.last(), 4), uint16_t(MakeCvDtaq + 2));
     }
 
     // while measuring is off, no experiment message leaves, whatever the encoder makes
@@ -696,8 +810,8 @@ private slots:
     }
 
     void experimentsOff() {
-        // measuring is on, but only with messages the vendor software was seen to send: sweeps and constant current
-        // (never recorded on the instrument) are refused, and nothing is sent before the connect sequence is through
+        // measuring is on, but only with messages the vendor software was seen to send: linear sweeps (never recorded
+        // on the instrument) are refused, and nothing is sent before the connect sequence is through
         QVERIFY(echem::G1010Instrument::experimentsEnabled());
         echem::G1010Link link(std::make_unique<Fake>());
         QString e;
@@ -810,7 +924,23 @@ private slots:
             Plan p;
             QString e;
             QVERIFY2(planStep(s, 0, cal(), PlanOptions(), &p, &e), qPrintable(e));
-            QCOMPARE(echem::G1010Instrument::planConfirmed(p), t != echem::Technique::Sweep);
+            QVERIFY(echem::G1010Instrument::planConfirmed(p));
+        }
+        {   // constant current (CP) and CV are recorded; a linear sweep is not
+            echem::Step s;
+            s.vsOcp = false;
+            s.kind = echem::Technique::Current;
+            s.value = 1e-4;
+            s.duration = 10;
+            s.interval = 0.1;
+            Plan p;
+            QString e;
+            QVERIFY2(planStep(s, 0, cal(), PlanOptions(), &p, &e), qPrintable(e));
+            QVERIFY(echem::G1010Instrument::planConfirmed(p));
+            s.kind = echem::Technique::Sweep;
+            s.lsv = true;
+            QVERIFY2(planStep(s, 0, cal(), PlanOptions(), &p, &e), qPrintable(e));
+            QVERIFY(!echem::G1010Instrument::planConfirmed(p));
         }
         const QSet<uint16_t> &ok = echem::G1010Instrument::confirmedCodes();
         EisChoice ch;
@@ -860,6 +990,12 @@ private slots:
         p[0x28] = 0x1f, p[0x29] = char(0xff);
         QVERIFY(parseDataPoint(p, &d));
         QCOMPARE(d.overload, uint16_t(0));
+        p[4] = 0x13;   // a CV point: the same layout, the curve at 0x30
+        putInt(p, 0x30, 2);
+        QVERIFY(parseDataPoint(p, &d));
+        QCOMPARE(d.segment, 2);
+        QCOMPARE(d.vf, 0.0999f);
+        QCOMPARE(d.q, 0.0f);
     }
 };
 
