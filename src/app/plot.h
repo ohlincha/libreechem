@@ -23,6 +23,7 @@ public:
         double size = 0;         // marker radius (0: automatic)
         bool ring = false;       // markers as open rings (a point read off another series)
         bool rightAxis = false;  // use the secondary vertical scale
+        QVector<QColor> pointColor;   // per point: its own colour (e.g. a gradient by order); empty: the series colour
     };
     explicit Plot(QWidget *parent = nullptr);
     void setSeries(const QVector<Series> &s);

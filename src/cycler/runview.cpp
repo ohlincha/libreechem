@@ -204,7 +204,8 @@ RunView::RunView(const QString &name, bool live, QWidget *parent) : QWidget(pare
     controls->addWidget(new QLabel(QStringLiteral("–"), this));
     controls->addWidget(last_);
     follow_ = new QCheckBox(QStringLiteral("Latest 5"), this);
-    follow_->setChecked(live);
+    follow_->setChecked(false);   // all cycles by default, live runs too (12-19: "it only picks up the last five")
+    Q_UNUSED(live);
     follow_->setToolTip(QStringLiteral("Follow the latest five cycles in voltage profiles and time plots."));
     controls->addWidget(follow_);
     controls->addSpacing(14);
@@ -726,12 +727,28 @@ void RunView::redraw() {
         Plot::Series cycles{{}, t.faint, false, true, QStringLiteral("Cycles")};
         // means as points with error bars: no line joining them (a line is only the fitted model, 12-19)
         Plot::Series means{{}, t.series(0), false, true, QStringLiteral("Mean ± SD")};
-        Plot::Series again{{}, t.series(1), false, true, QStringLiteral("Repeated later (recovery)")};   // a current run before, after faster ones
+        means.ring = true;   // open: the cycles' colours show through
+        Plot::Series again{{}, t.text, false, true, QStringLiteral("Repeated later (recovery)")};
+        again.ring = true;   // a current run before, after faster ones
+        // each cycle coloured by its place at its rate, first (yellow) to last (purple): a drift within a rate shows as
+        // a colour trend, scatter as mixed colours (12-19)
+        auto order = [](double f) {
+            const QColor a(0xFD, 0xE7, 0x25), b(0xF0, 0x60, 0x5D), c(0x9C, 0x17, 0x9E);
+            const QColor &x = f < 0.5 ? a : b, &y = f < 0.5 ? b : c;
+            const double u = f < 0.5 ? f * 2 : (f - 0.5) * 2;
+            return QColor::fromRgbF(x.redF() + u * (y.redF() - x.redF()), x.greenF() + u * (y.greenF() - x.greenF()),
+                                    x.blueF() + u * (y.blueF() - x.blueF()));
+        };
+        cycles.label = QStringLiteral("Cycles, yellow first → purple last");
+        cycles.color = order(0.5);
+        cycles.size = 3.2;
         for (const auto &l : det_.rateLevels) {
             QVector<double> q;
-            for (int k = 0; k < l.cycles.size(); ++k)
+            const int nk = int(l.cycles.size());
+            for (int k = 0; k < nk; ++k)
                 if (inRange(l.cycles[k])) {
                     cycles.pts << QPointF(l.i * xs, l.q[k] * qs);
+                    cycles.pointColor << order(nk > 1 ? double(k) / (nk - 1) : 0.0);
                     q << l.q[k];
                 }
             if (q.isEmpty()) continue;
@@ -803,12 +820,24 @@ void RunView::redraw() {
         plot_->setLabels(QStringLiteral("Cycle"), QStringLiteral("Efficiency (%)"));
     } else if (v == VProfiles) {
         const auto profiles = voltageProfiles(data_, first_->value(), last_->value());
+        // up to five cycles: a colour each, named; more: coloured by cycle number, yellow first to purple last, the
+        // first and last named
+        auto order = [](double f) {
+            const QColor a(0xFD, 0xE7, 0x25), b(0xF0, 0x60, 0x5D), c(0x9C, 0x17, 0x9E);
+            const QColor &x = f < 0.5 ? a : b, &y = f < 0.5 ? b : c;
+            const double u = f < 0.5 ? f * 2 : (f - 0.5) * 2;
+            return QColor::fromRgbF(x.redF() + u * (y.redF() - x.redF()), x.greenF() + u * (y.greenF() - x.greenF()),
+                                    x.blueF() + u * (y.blueF() - x.blueF()));
+        };
+        const bool few = profiles.size() <= 5;
+        const int n = int(profiles.size());
         int k = 0;
         for (auto it = profiles.cbegin(); it != profiles.cend(); ++it, ++k) {
             bool labelled = false;
             for (const Profile &p : it.value()) {
-                const QString label = !labelled && profiles.size() <= 5 ? QString::number(it.key()) : QString();
-                Plot::Series x{{}, t.series(k), true, false, label};
+                const bool named = few || k == 0 || k == n - 1;
+                const QString label = !labelled && named ? QStringLiteral("Cycle %1").arg(it.key()) : QString();
+                Plot::Series x{{}, few ? t.series(k) : order(n > 1 ? double(k) / (n - 1) : 0.0), true, false, label};
                 for (int j = 0; j < p.q.size(); ++j) x.pts << QPointF(p.q[j] * qs, p.v[j]);
                 s << x;
                 labelled = true;
