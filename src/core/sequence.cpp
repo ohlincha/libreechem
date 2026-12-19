@@ -180,7 +180,7 @@ SequenceStep rest(double maxS = 3600, double settle = 1) {
     q.step.settleMvPerMin = settle;
     return q;
 }
-SequenceStep spectrum(const QString &name, double fStart = 1e6, double fEnd = 0.1) {
+SequenceStep spectrum(const QString &name, double fStart = 1e5, double fEnd = 0.1) {
     SequenceStep q;
     q.step.kind = Technique::Eis;
     q.step.name = name;
@@ -260,12 +260,12 @@ Sequence defaultSequence(int page) {
     case PageConductivity:
         s.name = QStringLiteral("Conductivity");
         s.simCell = SimInstrument::BlockingCell;
-        s.steps << rest(600) << spectrum(QStringLiteral("Impedance spectrum"), 1e6, 10);
+        s.steps << rest(600) << spectrum(QStringLiteral("Impedance spectrum"), 1e5, 10);
         break;
     case PageMacMullin:   // MacMullin: one spectrum per stack; the operator changes the stack between runs
         s.name = QStringLiteral("MacMullin stack");
         s.simCell = SimInstrument::BlockingCell;
-        s.steps << rest(600) << spectrum(QStringLiteral("Impedance spectrum"), 1e6, 10);
+        s.steps << rest(600) << spectrum(QStringLiteral("Impedance spectrum"), 1e5, 10);
         break;
     case PageTransference: {   // Bruce–Vincent
         s.name = QStringLiteral("Transference number");
@@ -381,12 +381,12 @@ Sequence defaultSequence(int page) {
     case PageCellConstant:
         s.name = QStringLiteral("Cell constant");
         s.simCell = SimInstrument::BlockingCell;
-        s.steps << spectrum(QStringLiteral("Impedance spectrum"), 1e6, 10);
+        s.steps << spectrum(QStringLiteral("Impedance spectrum"), 1e5, 10);
         break;
     case PageInstrument:
         s.name = QStringLiteral("Instrument check");
         s.simCell = SimInstrument::ResistorCell;
-        s.steps << spectrum(QStringLiteral("Impedance spectrum"), 1e6, 1);
+        s.steps << spectrum(QStringLiteral("Impedance spectrum"), 1e5, 1);
         break;
     default:
         if (!extraSequence(page, &s)) return singleTechnique(Technique::Eis);
@@ -421,7 +421,7 @@ bool extraSequence(int page, Sequence *out) {
     case PageDrt:   // distribution of relaxation times
         s.name = QStringLiteral("Relaxation times (DRT)");
         s.simCell = SimInstrument::SodiumCell;
-        s.steps << rest(1800) << spectrum(QStringLiteral("Impedance spectrum"), 1e6, 0.1);
+        s.steps << rest(1800) << spectrum(QStringLiteral("Impedance spectrum"), 1e5, 0.1);
         return true;
     case PageCdl:   // double-layer capacitance: a window without reactions, several rates
         s.name = QStringLiteral("Double-layer capacitance");
@@ -505,7 +505,7 @@ bool extraSequence(int page, Sequence *out) {
         for (double t : {25.0, 35.0, 45.0, 55.0, 65.0, 75.0}) {
             SequenceStep r = rest(1800);
             r.step.name = QStringLiteral("Settle at %1 °C").arg(t);
-            SequenceStep e = spectrum(QStringLiteral("Spectrum %1 °C").arg(t), 1e6, 10);
+            SequenceStep e = spectrum(QStringLiteral("Spectrum %1 °C").arg(t), 1e5, 10);
             e.step.tempC = t;
             s.steps << r << e;
         }

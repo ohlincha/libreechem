@@ -1,4 +1,6 @@
 #include "app/remote.h"
+#include "app/plot.h"
+#include "app/sispinbox.h"
 
 #include <QAbstractButton>
 #include <QAbstractSpinBox>
@@ -302,8 +304,8 @@ QWidget *RemoteControl::find(const QJsonObject &req, QString *error) const {
             if (!match) continue;
         }
         if (!label.isEmpty()) {
-            const QLabel *l = labelOf(w);
-            if (!l || plain(l->text()) != label) continue;
+            const QLabel *l = labelOf(w);   // a control's label, or its name ("set methodList ...")
+            if ((!l || plain(l->text()) != label) && w->objectName().toLower() != label) continue;
         }
         if (name.isEmpty() && text.isEmpty() && label.isEmpty()) continue;
         hits << w;
@@ -463,7 +465,14 @@ QJsonObject RemoteControl::handle(const QJsonObject &req) {
         }
         if (auto *s = qobject_cast<QAbstractSpinBox *>(w)) {
             const QString t = v.isDouble() ? QString::number(v.toDouble(), 'g', 12) : v.toString();
-            if (auto *d = qobject_cast<QDoubleSpinBox *>(s)) {
+            if (auto *si = qobject_cast<SiSpinBox *>(s)) {   // read as typed: "100k", "50 kHz", "1e5", "500m"
+                QString typed = t;
+                int pos = 0;
+                if (si->validate(typed, pos) != QValidator::Acceptable)
+                    return fail(QStringLiteral("not accepted: %1 (allowed %2 to %3)")
+                                    .arg(t, si->textFromValue(si->minimum()), si->textFromValue(si->maximum())));
+                si->setValue(si->valueFromText(typed));
+            } else if (auto *d = qobject_cast<QDoubleSpinBox *>(s)) {
                 bool good = false;
                 const double x = QLocale().toDouble(t, &good);
                 const double y = good ? x : t.toDouble(&good);
@@ -532,7 +541,35 @@ QJsonObject RemoteControl::handle(const QJsonObject &req) {
         o[QStringLiteral("path")] = path;
         return o;
     }
+    if (cmd == QLatin1String("zoom")) {   // {"cmd":"zoom","plot":0,"reset":true} or "x":[x0,x1],"y":[y0,y1]; no "plot": list them
+        QList<Plot *> plots;
+        for (Plot *pl : activeWindow()->findChildren<Plot *>())
+            if (pl->isVisible()) plots << pl;
+        if (!req.contains(QStringLiteral("plot"))) {
+            QJsonArray a;
+            for (int k = 0; k < plots.size(); ++k)
+                a << QJsonObject{{QStringLiteral("plot"), k}, {QStringLiteral("zoomed"), plots[k]->zoomed()},
+                                 {QStringLiteral("width"), plots[k]->width()}, {QStringLiteral("height"), plots[k]->height()}};
+            QJsonObject o = ok();
+            o[QStringLiteral("plots")] = a;
+            return o;
+        }
+        const int k = req.value(QStringLiteral("plot")).toInt(-1);
+        if (k < 0 || k >= plots.size()) return fail(QStringLiteral("no such plot (see {\"cmd\":\"zoom\"})"));
+        Plot *pl = plots[k];
+        if (req.value(QStringLiteral("reset")).toBool()) {
+            pl->resetView();
+        } else {
+            const QJsonArray x = req.value(QStringLiteral("x")).toArray(), y = req.value(QStringLiteral("y")).toArray();
+            if (x.size() != 2 || y.size() != 2) return fail(QStringLiteral("zoom needs \"reset\":true or \"x\":[x0,x1],\"y\":[y0,y1]"));
+            flash(pl);
+            pl->zoomTo(x[0].toDouble(), x[1].toDouble(), y[0].toDouble(), y[1].toDouble());
+        }
+        QJsonObject o = ok();
+        o[QStringLiteral("zoomed")] = pl->zoomed();
+        return o;
+    }
     if (commandHook)
         if (const auto r = commandHook(req)) return *r;
-    return fail(QStringLiteral("unknown command; known: status, list, click, set, menu, open, screenshot"));
+    return fail(QStringLiteral("unknown command; known: status, list, click, set, menu, open, screenshot, zoom"));
 }

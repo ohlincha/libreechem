@@ -1,4 +1,5 @@
 #include "calibrationdialog.h"
+#include "app/sispinbox.h"
 
 #include "core/g1010dev.h"
 #include "core/g1010enc.h"
@@ -64,13 +65,13 @@ CalibrationDialog::CalibrationDialog(std::shared_ptr<echem::Instrument> inst, QW
     leads->setFixedHeight(leads->horizontalHeader()->height() + 5 * leads->rowHeight(0) + 4);
     cellL->addWidget(leads, 1);
     auto *form = new QFormLayout;
-    ohms_ = new QDoubleSpinBox(cell);
+    ohms_ = new SiSpinBox(cell);
     ohms_->setRange(1, 1e7);
     ohms_->setDecimals(1);
     ohms_->setSuffix(QStringLiteral(" Ω"));
     ohms_->setValue(2000);
     form->addRow(QStringLiteral("Resistor"), ohms_);
-    farads_ = new QDoubleSpinBox(cell);
+    farads_ = new SiSpinBox(cell);
     farads_->setRange(0, 1000);
     farads_->setDecimals(1);
     farads_->setSuffix(QStringLiteral(" pF"));

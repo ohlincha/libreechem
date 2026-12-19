@@ -1,4 +1,5 @@
 #include "circuitview.h"
+#include "app/sispinbox.h"
 #include "app/pages.h"
 #include "app/transientpages.h"
 #include "app/corrosionpages.h"
@@ -251,7 +252,7 @@ void Page::note(const QString &text) {
 
 QDoubleSpinBox *Page::number(const QString &key, double def, double lo, double hi, int decimals, const QString &suffix,
                              const QString &special) {
-    auto *b = new QDoubleSpinBox(this);
+    auto *b = new SiSpinBox(this);
     b->setRange(lo, hi);
     b->setDecimals(decimals);
     b->setSuffix(suffix);
@@ -1610,7 +1611,7 @@ private:
         it->setToolTip(p);
         it->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable);
         table_->setItem(row, 0, it);
-        auto *sp = new QDoubleSpinBox(this);
+        auto *sp = new SiSpinBox(this);
         sp->setRange(0, 100000);
         sp->setDecimals(3);
         sp->setSuffix(QStringLiteral(" mV/s"));

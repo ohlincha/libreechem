@@ -96,6 +96,7 @@ struct SettleState {
     double potential = kNaN;       // V, the last point
     bool minimumMet = false;       // a minute has passed
     bool stable = false;           // both: the rest is about to end
+    double reference = NAN;   // V: the potential a minute back; stable while the latest stays within ±limit of it
 };
 SettleState settleState(const QVector<Point> &pts, double limitMvPerMin);
 

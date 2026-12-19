@@ -1,4 +1,5 @@
 #include "app/acqviews.h"
+#include "app/sispinbox.h"
 
 #include "app/plot.h"
 #include "app/theme.h"
@@ -342,7 +343,7 @@ SetupView::SetupView(QWidget *parent) : QWidget(parent) {
     electrolyte_->setPlaceholderText(QStringLiteral("e.g. 1 M NaPF6 in PC"));
     separator_ = new QLineEdit(right);
     separator_->setPlaceholderText(QStringLiteral("e.g. GF/A, 260 µm"));
-    area_ = new QDoubleSpinBox(right);
+    area_ = new SiSpinBox(right);
     area_->setRange(0.001, 1000);
     area_->setDecimals(3);
     area_->setSuffix(QStringLiteral(" cm²"));
@@ -564,7 +565,7 @@ void SetupView::rebuildSettings() {
     // each field writes through the step's index, looked up when it changes (never a pointer kept into the sequence)
     auto num = [&](const QString &label, double v, double lo, double hi, int dec, const QString &suffix,
                    std::function<void(SequenceStep &, double)> set) {
-        auto *b = new QDoubleSpinBox(settings_);
+        auto *b = new SiSpinBox(settings_);
         b->setRange(lo, hi);
         b->setDecimals(dec);
         b->setSuffix(suffix);
@@ -596,8 +597,8 @@ void SetupView::rebuildSettings() {
         num(QStringLiteral("Stable below"), s->settleMvPerMin, 0, 100, 2, QStringLiteral(" mV/min"), [](SequenceStep &q_, double x) { q_.step.settleMvPerMin = x; });
         break;
     case Technique::Eis:
-        num(QStringLiteral("From"), s->fStart, 1e-4, 1e6, 4, QStringLiteral(" Hz"), [](SequenceStep &q_, double x) { q_.step.fStart = x; });
-        num(QStringLiteral("To"), s->fEnd, 1e-4, 1e6, 4, QStringLiteral(" Hz"), [](SequenceStep &q_, double x) { q_.step.fEnd = x; });
+        num(QStringLiteral("From"), s->fStart, 1e-4, 1e5, 4, QStringLiteral(" Hz"), [](SequenceStep &q_, double x) { q_.step.fStart = x; });
+        num(QStringLiteral("To"), s->fEnd, 1e-4, 1e5, 4, QStringLiteral(" Hz"), [](SequenceStep &q_, double x) { q_.step.fEnd = x; });
         num(QStringLiteral("Points/decade"), s->perDecade, 1, 100, 0, QString(), [](SequenceStep &q_, double x) { q_.step.perDecade = x; });
         num(QStringLiteral("Amplitude"), s->vacMv, 0.1, 1000, 1, QStringLiteral(" mV rms"), [](SequenceStep &q_, double x) { q_.step.vacMv = x; });
         num(QStringLiteral("DC potential"), s->vdc * 1e3, -10000, 10000, 1, QStringLiteral(" mV"), [](SequenceStep &q_, double x) { q_.step.vdc = x / 1e3; });
@@ -874,6 +875,22 @@ MeasureView::MeasureView(QWidget *parent) : QWidget(parent) {
     plotInfo_ = new QLabel(pc);
     plotInfo_->setProperty("role", "mono");
     pt->addWidget(plotTitle_, 1);
+    // impedance: Nyquist or Bode (a resistor's spectrum is one spot in Nyquist)
+    nyquistBtn_ = new QPushButton(QStringLiteral("Nyquist"), pc);
+    bodeBtn_ = new QPushButton(QStringLiteral("Bode"), pc);
+    for (auto [b, v] : {std::pair{nyquistBtn_, 1}, std::pair{bodeBtn_, 2}}) {
+        b->setCheckable(true);
+        b->setVisible(false);
+        b->setProperty("seg", true);
+        b->setProperty("small", true);
+        pt->addWidget(b);
+        connect(b, &QPushButton::clicked, this, [this, v = v] {
+            eisView_ = v;
+            plot_->resetView();
+            redraw();
+        });
+    }
+    pt->addSpacing(12);
     pt->addWidget(plotInfo_);
     pv->addLayout(pt);
     plot_ = new Plot(pc);
@@ -934,6 +951,10 @@ void MeasureView::begin(const Sequence &seq, const CellRecord &cell, const QStri
     holdPts_.clear();
     readings_.clear();
     running_ = true;
+    eisView_ = 0;
+    stoppedAt_ = -1;
+    stopReason_.clear();
+    totalPoints_ = 0;
     plotInfo_->setStyleSheet(QString());
     runBar_->setValue(0);
     startedMs_ = QDateTime::currentMSecsSinceEpoch();
@@ -971,12 +992,18 @@ void MeasureView::end(bool completed, const QString &error) {
     redraw();
     finish_->setEnabled(false);
     stop_->setEnabled(false);
+    // a stopped run keeps its step marked as the one that did not finish (red, with the reason)
+    if (!completed) {
+        stoppedAt_ = std::clamp(step_, 0, int(seq_.steps.size()) - 1);
+        stopReason_ = error.isEmpty() ? QStringLiteral("Stopped") : error;
+    }
     step_ = int(seq_.steps.size());
     markSteps();
     runBar_->setValue(completed ? 1000 : runBar_->value());
-    runStep_->setText(completed ? QStringLiteral("Finished") : QStringLiteral("Stopped"));
+    runStep_->setText(completed ? QStringLiteral("Finished") : QStringLiteral("Stopped: ") + stopReason_);
     log(completed ? QStringLiteral("Finished") : error.isEmpty() ? QStringLiteral("Stopped") : QStringLiteral("Stopped: ") + error);
-    results_->setVisible(seq_.page >= 0 || !seq_.topic.isEmpty());
+    results_->setVisible(totalPoints_ > 0 && (seq_.page >= 0 || !seq_.topic.isEmpty()));
+    if (!completed && pts_.isEmpty()) plot_->setPlaceholder(QStringLiteral("Stopped: ") + stopReason_);
     // plainly over the plot: the run is over (a frozen plot otherwise looks like a hang)
     const Theme &t = Theme::current();
     const QString when = QDateTime::currentDateTime().toString(QStringLiteral("HH:mm"));
@@ -1067,6 +1094,7 @@ void MeasureView::onPoint(int k, const Point &p) {
         prevT_ = p.t;
     }
     pts_ << p;
+    ++totalPoints_;
     QStringList r;
     if (kind_ == Technique::Eis) {
         r << QStringLiteral("f  %1").arg(engineering(p.f, QStringLiteral("Hz")))
@@ -1098,14 +1126,16 @@ void MeasureView::markSteps() {
     const Theme &t = Theme::current();
     for (int k = 0; k < seq_.steps.size(); ++k) {
         const SequenceStep &q = seq_.steps[k];
-        const QString mark = k < step_ ? QStringLiteral("✓") : QString::number(k + 1);
+        const bool failed = k == stoppedAt_, skipped = stoppedAt_ >= 0 && k > stoppedAt_;
+        const QString mark = failed ? QStringLiteral("✗") : skipped ? QStringLiteral("–") : k < step_ ? QStringLiteral("✓") : QString::number(k + 1);
         auto *it = new QListWidgetItem(stepList_);
         auto *w = new QLabel;
         w->setTextFormat(Qt::RichText);
-        const QColor c = k < step_ ? t.green : k == step_ ? t.accent : t.faint;
+        const QColor c = failed ? t.bad : skipped ? t.faint : k < step_ ? t.green : k == step_ ? t.accent : t.faint;
         w->setText(QStringLiteral("<table><tr><td style='padding:2px 10px 0 4px'><b style='color:%1'>%2</b></td><td>%3<br>"
                                   "<span style='color:%4;font-size:12px'>%5</span></td></tr></table>")
-                       .arg(c.name(), mark, q.step.name.toHtmlEscaped(), t.muted.name(), stepSummary(q).toHtmlEscaped()));
+                       .arg(c.name(), mark, q.step.name.toHtmlEscaped(), (failed ? t.bad : t.muted).name(),
+                            (failed ? stopReason_ : stepSummary(q)).toHtmlEscaped()));
         w->setWordWrap(true);
         w->setContentsMargins(4, 4, 4, 4);
         if (k == step_) w->setStyleSheet(QStringLiteral("background:%1;border-radius:8px").arg(QColor(t.accent.red(), t.accent.green(), t.accent.blue(), 36).name(QColor::HexArgb)));
@@ -1127,15 +1157,60 @@ void MeasureView::redraw() {
     const bool hours = tMax > 2 * 3600;
     const double ts = hours ? 3600 : 60;
     const QString tl = hours ? QStringLiteral("Time (h)") : QStringLiteral("Time (min)");
+    double minSpan = 0;
+    bool band = false, bodeNow = false;
+    QVector<Plot::Series> extra;
     switch (kind_) {
     case Technique::Ocp:
         for (const Point &p : pts_) s.pts << QPointF(p.t / ts, p.v * 1e3);
         plot_->setLabels(tl, QStringLiteral("E (mV)"));
+        // a stable cell looks flat: the axis spans at least twice the drift allowed in a minute (and 1 mV), so
+        // microvolt noise is not drawn as a steep rise (12-19)
+        if (step_ >= 0 && step_ < seq_.steps.size())
+            minSpan = std::max(1.0, 2 * seq_.steps[step_].step.settleMvPerMin);
+        // the green bar: where the potential may be now and the cell still count as stable
+        if (settling(seq_, step_, kind_)) {
+            const SettleState st = settleState(pts_, seq_.steps[step_].step.settleMvPerMin);
+            if (std::isfinite(st.reference)) {
+                const double ref = st.reference * 1e3, lim = st.limit;
+                band = true;
+                plot_->setYBand(true, ref - lim, ref + lim, QStringLiteral("stable range ±%1 mV/min").arg(lim, 0, 'g', 3));
+            }
+        }
         break;
-    case Technique::Eis:
-        for (const Point &p : pts_) s.pts << QPointF(p.z.real(), -p.z.imag());
-        plot_->setLabels(QStringLiteral("Z′ (Ω)"), QStringLiteral("−Z″ (Ω)"));
+    case Technique::Eis: {
+        bool bode = eisView_ == 2;
+        if (eisView_ == 0 && pts_.size() >= 3) {   // automatic: Bode when the points cluster on one spot
+            double lo = INFINITY, hi = -INFINITY, zmax = 0;
+            for (const Point &p : pts_) {
+                for (double v : {p.z.real(), -p.z.imag()})
+                    if (std::isfinite(v)) lo = std::min(lo, v), hi = std::max(hi, v);
+                zmax = std::max(zmax, std::abs(p.z));
+            }
+            bode = zmax > 0 && hi - lo < 0.05 * zmax;
+        }
+        nyquistBtn_->setChecked(!bode);
+        bodeBtn_->setChecked(bode);
+        if (!bode) {
+            for (const Point &p : pts_) s.pts << QPointF(p.z.real(), -p.z.imag());
+            plot_->setLabels(QStringLiteral("Z′ (Ω)"), QStringLiteral("−Z″ (Ω)"));
+            break;
+        }
+        Plot::Series ph;
+        ph.color = t.series(1);
+        ph.markers = true;
+        ph.rightAxis = true;
+        ph.label = QStringLiteral("−phase");
+        s.label = QStringLiteral("|Z|");
+        for (const Point &p : pts_) {
+            s.pts << QPointF(p.f, std::abs(p.z));
+            ph.pts << QPointF(p.f, -std::arg(p.z) * 180 / M_PI);
+        }
+        extra << ph;
+        bodeNow = true;
+        plot_->setLabels(QStringLiteral("f (Hz)"), QStringLiteral("|Z| (Ω)"));
         break;
+    }
     case Technique::Hold:
         for (const Point &p : pts_) s.pts << QPointF(p.t / ts, p.i * 1e6);
         plot_->setLabels(tl, QStringLiteral("I (µA)"));
@@ -1149,10 +1224,19 @@ void MeasureView::redraw() {
         plot_->setLabels(QStringLiteral("E (V)"), QStringLiteral("I (µA)"));
         break;
     }
-    plot_->setEqualScale(kind_ == Technique::Eis);
-    plot_->setSeries({s});
+    nyquistBtn_->setVisible(kind_ == Technique::Eis);
+    bodeBtn_->setVisible(kind_ == Technique::Eis);
+    plot_->setEqualScale(kind_ == Technique::Eis && !bodeNow);
+    plot_->setLog(bodeNow, bodeNow);
+    plot_->setRightLinear(bodeNow);
+    plot_->setRightLabel(bodeNow ? QStringLiteral("−phase (°)") : QString());
+    plot_->setMinYSpan(minSpan);
+    if (!band) plot_->setYBand(false);
+    plot_->setSeries(QVector<Plot::Series>{s} + extra);
     plot_->setLatest(running_ && !s.pts.isEmpty(), s.pts.isEmpty() ? QPointF() : s.pts.last());
-    plot_->setPlaceholder(pts_.isEmpty() ? QStringLiteral("Waiting for the first point") : QString());
+    plot_->setPlaceholder(!pts_.isEmpty() ? QString()
+                          : stoppedAt_ >= 0 ? QStringLiteral("Stopped: ") + stopReason_
+                                            : QStringLiteral("Waiting for the first point"));
     plotTitle_->setText(stepTitle_);
     if (!pts_.isEmpty()) {
         const Point &p = pts_.last();

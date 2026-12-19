@@ -320,6 +320,7 @@ SettleState settleState(const QVector<Point> &pts, double limitMvPerMin) {
     for (int k = std::max(0, from); k < pts.size(); ++k)
         if (std::isfinite(pts[k].v) && (from < 0 || last.t - pts[k].t <= 60)) lo = std::min(lo, pts[k].v), hi = std::max(hi, pts[k].v);
     if (hi >= lo) st.spread = (hi - lo) * 1e3;
+    st.reference = from >= 0 ? pts[from].v : pts.first().v;
     if (from >= 0) {
         const double dt = last.t - pts[from].t;
         st.drift = std::abs(last.v - pts[from].v) * 1e3 / (dt / 60);
