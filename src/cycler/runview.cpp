@@ -13,6 +13,7 @@
 #include <QDoubleSpinBox>
 #include <QFileDialog>
 #include <QStackedWidget>
+#include <QShortcut>
 #include <QDate>
 #include <QCoreApplication>
 #include <QFile>
@@ -215,6 +216,12 @@ RunView::RunView(const QString &name, bool live, QWidget *parent) : QWidget(pare
     mass_->setSpecialValueText(QStringLiteral("Unknown"));
     mass_->setToolTip(QStringLiteral("Mass of active material for specific capacity."));
     controls->addWidget(mass_);
+    // Enter, Escape or a click anywhere else leaves the field (12-19: "if you click on it you can't get out")
+    connect(mass_, &QDoubleSpinBox::editingFinished, mass_, [this] { mass_->clearFocus(); });
+    setFocusPolicy(Qt::ClickFocus);
+    plot_->setFocusPolicy(Qt::ClickFocus);
+    auto *esc = new QShortcut(QKeySequence(Qt::Key_Escape), mass_, nullptr, nullptr, Qt::WidgetWithChildrenShortcut);
+    connect(esc, &QShortcut::activated, mass_, [this] { mass_->clearFocus(); });
     refSettings_ = new QWidget(this);
     auto *ref = new QHBoxLayout(refSettings_);
     ref->setContentsMargins(8, 0, 0, 0);
