@@ -374,6 +374,30 @@ Findings checkCurve(const Curve &c) {
     return out;
 }
 
+int trimPoorEnds(const Spectrum &s, const QVector<cplx> &zFit, double *fmin, double *fmax) {
+    QVector<int> idx;   // the points in range, by frequency
+    for (int i = 0; i < s.freq.size() && i < zFit.size(); ++i)
+        if (s.freq[i] >= *fmin * 0.999 && s.freq[i] <= *fmax * 1.001) idx << i;
+    const int n = int(idx.size());
+    if (n < 8) return 0;
+    std::sort(idx.begin(), idx.end(), [&](int a, int b) { return s.freq[a] < s.freq[b]; });
+    QVector<double> dev(n);
+    for (int k = 0; k < n; ++k) dev[k] = std::abs(zFit[idx[k]] - s.z[idx[k]]) / std::max(std::abs(s.z[idx[k]]), 1e-300);
+    QVector<double> sorted = dev;
+    std::sort(sorted.begin(), sorted.end());
+    const double median = sorted[n / 2], limit = std::max(0.05, 3 * median);
+    int a = 0, b = n - 1;
+    const int most = n / 4;
+    while (b - a > n - 1 - most && (dev[a] > limit || dev[b] > limit)) {
+        if (dev[b] >= dev[a]) --b;
+        else ++a;
+    }
+    // only a run at an end: a point that fits well before a failing one stays out too (the run is cut at its start)
+    *fmin = s.freq[idx[a]];
+    *fmax = s.freq[idx[b]];
+    return a + n - 1 - b;
+}
+
 int autoFitRange(const Spectrum &s, const KkResult &kk, double *fmin, double *fmax) {
     const int n = int(s.freq.size());
     if (n == 0) return 0;

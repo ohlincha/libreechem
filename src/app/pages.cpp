@@ -726,6 +726,34 @@ protected:
                 if (!start[k].fixed) start[k].value = g2[k];
         }
         fit_ = fit(c_, e_.s, start, fmin_, fmax_);
+        // automatic range: end points the circuit cannot follow are left out too, and the fit repeated without them
+        // (12-19, the AC dummy cell: 20-100 kHz off by 6-28 %, the cables; they made the mean deviation 3.2 %)
+        if (auto_->isChecked() && fit_.ok) {
+            QVector<double> vals;
+            for (const Parameter &p : fit_.params) vals << p.value;
+            QVector<cplx> zf;
+            for (double f : e_.s.freq) zf << c_.impedance(f, vals);
+            const double a0 = fmin_, b0 = fmax_;
+            const int more = trimPoorEnds(e_.s, zf, &fmin_, &fmax_);
+            if (more > 0) {
+                QVector<Parameter> again = fit_.params;
+                const FitResult f2 = fit(c_, e_.s, again, fmin_, fmax_);
+                if (f2.ok && f2.meanError < fit_.meanError) {
+                    fit_ = f2;
+                    QStringList where;
+                    if (fmax_ < b0) where << QStringLiteral("above %1").arg(engineering(fmax_, QStringLiteral("Hz")));
+                    if (fmin_ > a0) where << QStringLiteral("below %1").arg(engineering(fmin_, QStringLiteral("Hz")));
+                    const QString t = QStringLiteral("%1 points %2 are left out: the circuit does not follow them (at high "
+                                                     "frequency often the cables).").arg(more).arg(where.join(QStringLiteral(" and ")));
+                    rangeNote_ = rangeNote_.isEmpty() ? t : rangeNote_ + QLatin1Char(' ') + t;
+                    QSignalBlocker a(lo_), b(hi_);
+                    lo_->setValue(fmin_);
+                    hi_->setValue(fmax_);
+                } else {
+                    fmin_ = a0, fmax_ = b0;
+                }
+            }
+        }
         result_.findings << checkFit(c_, fit_);
         if (!rangeNote_.isEmpty()) result_.findings.prepend(Finding{Finding::Note, rangeNote_, {}});
         if (!shapeNote_.isEmpty()) result_.findings.prepend(Finding{Finding::Note, shapeNote_, {}});
