@@ -24,6 +24,7 @@ public:
     void setData(echem::CyclerData data, const QStringList &files, bool unfinished = false,
                  const QVector<echem::Finding> &liveFindings = {});
     void showView(int view);
+    void renderFindings();
     void exportExcel();
 
 signals:

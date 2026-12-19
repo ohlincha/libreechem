@@ -4,7 +4,9 @@ Open software for electrochemistry instruments: **LibreEchem** (potentiostats, t
 **LibreCycler** (battery cyclers, Neware first) and **DTA Converter** (Gamry .DTA files to Excel and CSV). The
 programs share one core and open each other's files.
 
-**Latest release: [0.7.19](https://github.com/ohlincha/libreechem/releases/latest)** (19 December 2026): LibreCycler fits
+**Latest release: [0.7.20](https://github.com/ohlincha/libreechem/releases/latest)** (19 December 2026): LibreCycler's
+findings follow the tab (the plot's own first, then the whole test); rate means as points (only the fit is a line);
+the repeated slow rate is named and its recovery reported. 0.7.19: LibreCycler fits
 the rate capability (Tian et al., Nat. Commun. 10 (2019) 1933): low-rate capacity, characteristic time τ and exponent
 n with uncertainties, the curve drawn through the rates, and advice when the rates miss the knee. 0.7.18: impedance fits
 from the 1010E's dummy cells: the simplest adequate circuit (a resistor is R, not two arcs at their limits), end points
