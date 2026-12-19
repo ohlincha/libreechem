@@ -259,6 +259,7 @@ RunView::RunView(const QString &name, bool live, QWidget *parent) : QWidget(pare
         updateCycleRange();
         plot_->resetView();
         redraw();
+        renderFindings();
     });
     connect(export_, &QPushButton::clicked, this, &RunView::exportExcel);
     connect(copy_, &QPushButton::clicked, this, &RunView::copyResult);
@@ -297,6 +298,51 @@ void RunView::setData(CyclerData data, const QStringList &files, bool unfinished
         mass_->setValue(data_.activeMassG * 1e3);
     }
     analyse();
+}
+
+// the findings that concern the tab shown first, then those about the whole test (12-19: fade and formation warnings
+// read as if they were about the rate plot)
+void RunView::renderFindings() {
+    const Theme &t = Theme::current();
+    const int view = views_->tabData(views_->currentIndex()).toInt();
+    QStringList keys;
+    switch (view) {
+    case VRate: keys = {QStringLiteral("rate"), QStringLiteral("current changes"), QStringLiteral("currents"), QStringLiteral("recover")}; break;
+    case VCapacity:
+    case VFade: keys = {QStringLiteral("fade"), QStringLiteral("retention"), QStringLiteral("reference"), QStringLiteral("trend"),
+                        QStringLiteral("capacity rises"), QStringLiteral("80 %"), QStringLiteral("formation")}; break;
+    case VEfficiency: keys = {QStringLiteral("coulombic"), QStringLiteral("efficiency"), QStringLiteral("formation")}; break;
+    case VResistance: keys = {QStringLiteral("resistance")}; break;
+    case VDqdv:
+    case VPeaks: keys = {QStringLiteral("dq/dv"), QStringLiteral("peak")}; break;
+    case VProfiles: keys = {QStringLiteral("voltage"), QStringLiteral("hysteresis")}; break;
+    default: break;
+    }
+    auto concerns = [&](const Finding &f) {
+        const QString x = f.text.toLower();
+        return std::any_of(keys.cbegin(), keys.cend(), [&](const QString &k) { return x.contains(k); });
+    };
+    auto block = [&](bool mine) {
+        QString html;
+        for (const Finding::Level lv : {Finding::Stop, Finding::Warning, Finding::Note})
+            for (const Finding &f : result_.findings) {
+                if (f.level != lv || concerns(f) != mine) continue;
+                const QColor c = lv == Finding::Stop ? t.bad : lv == Finding::Warning ? t.warn : t.muted;
+                html += QStringLiteral("<p><b style='color:%1'>%2</b> %3").arg(c.name(), levelName(lv), esc(f.text));
+                if (!f.advice.isEmpty()) html += QStringLiteral("<br><span style='color:%1'>What to do:</span> %2").arg(t.accent.name(), esc(f.advice));
+                html += QStringLiteral("</p>");
+            }
+        return html;
+    };
+    const QString mine = keys.isEmpty() ? QString() : block(true), rest = block(false);
+    const QString tab = views_->tabText(views_->currentIndex());
+    QString html;
+    if (!mine.isEmpty())
+        html += QStringLiteral("<p style='color:%1;font-weight:600'>%2</p>").arg(t.text.name(), tab.toHtmlEscaped()) + mine;
+    if (!rest.isEmpty())
+        html += (mine.isEmpty() ? QString() : QStringLiteral("<p style='color:%1;font-weight:600'>Whole test</p>").arg(t.muted.name())) +
+                (keys.isEmpty() ? block(true) + rest : rest);
+    findings_->setHtml(html);
 }
 
 void RunView::showView(int view) {
@@ -556,16 +602,7 @@ void RunView::analyse() {
             values_->setItem(k, 0, new QTableWidgetItem(result_.values[k].name));
             values_->setItem(k, 1, new QTableWidgetItem(formatQuantity(result_.values[k])));
         }
-    QString html;
-    for (const Finding::Level lv : {Finding::Stop, Finding::Warning, Finding::Note})
-        for (const Finding &f : result_.findings) {
-            if (f.level != lv) continue;
-            const QColor c = lv == Finding::Stop ? t.bad : lv == Finding::Warning ? t.warn : t.muted;
-            html += QStringLiteral("<p><b style='color:%1'>%2</b> %3").arg(c.name(), levelName(lv), esc(f.text));
-            if (!f.advice.isEmpty()) html += QStringLiteral("<br><span style='color:%1'>What to do:</span> %2").arg(t.accent.name(), esc(f.advice));
-            html += QStringLiteral("</p>");
-        }
-    findings_->setHtml(html);
+    renderFindings();
     auto rows = cycleSteps(data_, det_, unfinished_);
     const auto firstActive = std::find_if(rows.begin(), rows.end(), [](const CycleSteps &row) {
         return row.chargeAh > 0 || row.dischargeAh > 0;
@@ -645,8 +682,9 @@ void RunView::redraw() {
         const bool cRate = data_.nominalAh > 0;
         const double xs = cRate ? 1 / data_.nominalAh : 1e3;
         Plot::Series cycles{{}, t.faint, false, true, QStringLiteral("Cycles")};
-        Plot::Series means{{}, t.series(0), true, true, QStringLiteral("Mean ± SD")};
-        Plot::Series again{{}, t.series(1), false, true, QStringLiteral("Again, later")};   // a current run before
+        // means as points with error bars: no line joining them (a line is only the fitted model, 12-19)
+        Plot::Series means{{}, t.series(0), false, true, QStringLiteral("Mean ± SD")};
+        Plot::Series again{{}, t.series(1), false, true, QStringLiteral("Repeated later (recovery)")};   // a current run before, after faster ones
         for (const auto &l : det_.rateLevels) {
             QVector<double> q;
             for (int k = 0; k < l.cycles.size(); ++k)

@@ -942,6 +942,24 @@ Result cycling(const CyclingInput &in, CyclingDetail *detail) {
             l.sd = l.q.size() > 1 ? std::sqrt(ss / (l.q.size() - 1)) : 0;
         }
         det.rateFit = fitRateCapability(det.rateLevels);
+        // a current repeated after faster ones: how much of its first visit's capacity comes back
+        for (const auto &l : det.rateLevels) {
+            if (!l.again) continue;
+            const auto first = std::find_if(det.rateLevels.cbegin(), det.rateLevels.cend(),
+                                            [&](const auto &f) { return !f.again && std::abs(l.i / f.i - 1) <= 0.15; });
+            if (first == det.rateLevels.cend() || !(first->mean > 0)) continue;
+            const double rec = l.mean / first->mean;
+            r.values << Quantity{QStringLiteral("Recovery at %1 mA after the faster rates").arg(l.i * 1e3, 0, 'g', 3), QStringLiteral("%"),
+                                 std::round(rec * 1000) / 10, 0};
+            r.findings << make(rec < 0.95 ? Finding::Warning : Finding::Note,
+                               QStringLiteral("Repeated rate %1 mA recovers %2 % of its first capacity: %3")
+                                   .arg(l.i * 1e3, 0, 'g', 3).arg(rec * 100, 0, 'f', 1)
+                                   .arg(rec < 0.95   ? QStringLiteral("the fast rates did lasting harm (or the cell fades).")
+                                        : rec > 1.03 ? QStringLiteral("more than at first, so the cell was still forming when the test began.")
+                                                     : QStringLiteral("the fast rates did no lasting harm.")),
+                               rec < 0.95 ? QStringLiteral("Compare with the fade at a constant rate before blaming the fast rates.")
+                                          : QString());
+        }
         for (const auto &l : det.rateLevels) {
             const QString cr = d.nominalAh > 0 ? QStringLiteral(" (%1 C)").arg(l.i / d.nominalAh, 0, 'g', 2) : QString();
             r.values << Quantity{QStringLiteral("Capacity %1at %2 mA%3 (%4 cycles)").arg(l.again ? QStringLiteral("again ") : QString())
@@ -974,7 +992,7 @@ Result cycling(const CyclingInput &in, CyclingDetail *detail) {
         } else if (rf.levels >= 4 && rf.drop < 0.15) {
             r.findings << make(Finding::Note,
                                QStringLiteral("The capacity falls only %1 % from the slowest to the fastest rate (%2 C-equivalent): "
-                                              "rate is not yet limiting, so no rate-capability fit (τ is well below %3 min).")
+                                              "rate is not yet limiting, so no rate-capability fit (τ is shorter than %3 min).")
                                    .arg(rf.drop * 100, 0, 'f', 1).arg(rf.rmax, 0, 'g', 2).arg(60 / rf.rmax, 0, 'g', 2),
                                QStringLiteral("Add faster rates to find where the capacity falls off."));
         } else if (rf.levels > 0 && rf.levels < 4) {
