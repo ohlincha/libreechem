@@ -65,18 +65,30 @@ CalibrationDialog::CalibrationDialog(std::shared_ptr<echem::Instrument> inst, QW
     leads->setFixedHeight(leads->horizontalHeader()->height() + 5 * leads->rowHeight(0) + 4);
     cellL->addWidget(leads, 1);
     auto *form = new QFormLayout;
+    form->setLabelAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+    form->setRowWrapPolicy(QFormLayout::DontWrapRows);
     ohms_ = new SiSpinBox(cell);
     ohms_->setRange(1, 1e7);
     ohms_->setDecimals(1);
     ohms_->setSuffix(QStringLiteral(" Ω"));
     ohms_->setValue(2000);
-    form->addRow(QStringLiteral("Resistor"), ohms_);
+    {   // the label centred on its field
+        auto *l = new QLabel(QStringLiteral("Resistor"), cell);
+        l->setMinimumHeight(ohms_->sizeHint().height());
+        l->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+        form->addRow(l, ohms_);
+    }
     farads_ = new SiSpinBox(cell);
     farads_->setRange(0, 1000);
     farads_->setDecimals(1);
     farads_->setSuffix(QStringLiteral(" pF"));
     farads_->setValue(2.5);   // the 2 kOhm calibration cell's capacitor, from its EIS
-    form->addRow(QStringLiteral("In parallel"), farads_);
+    {   // the label centred on its field
+        auto *l = new QLabel(QStringLiteral("In parallel"), cell);
+        l->setMinimumHeight(farads_->sizeHint().height());
+        l->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+        form->addRow(l, farads_);
+    }
     form->addRow(QString(), new QLabel(QStringLiteral("Calibration cell in the shielded box, lid closed."), cell));
     cellL->addLayout(form, 1);
     root->addWidget(cell);
@@ -84,7 +96,7 @@ CalibrationDialog::CalibrationDialog(std::shared_ptr<echem::Instrument> inst, QW
     auto *rangesBox = new QGroupBox(QStringLiteral("2  Current ranges"), this);
     auto *rangesL = new QVBoxLayout(rangesBox);
     ranges_ = new QTableWidget(9, 4, rangesBox);
-    ranges_->setHorizontalHeaderLabels({QStringLiteral("Full scale"), QStringLiteral("Suitable resistor"), QStringLiteral("This resistor"),
+    ranges_->setHorizontalHeaderLabels({QStringLiteral("Full scale"), QStringLiteral("Suitable resistor"), QStringLiteral("With this cell"),
                                         QStringLiteral("Status")});
     ranges_->verticalHeader()->hide();
     ranges_->setEditTriggers(QAbstractItemView::NoEditTriggers);
@@ -157,7 +169,7 @@ void CalibrationDialog::refresh() {
         any = any || suits;
         const QString cells[4] = {si(fs, QStringLiteral("A")),
                                   si(0.01414 / fs, QStringLiteral("Ω")) + QStringLiteral(" – ") + si(1.414 * double(echem::g1010::kEisMaxAmplitude) / (0.05 * fs), QStringLiteral("Ω")),
-                                  suits ? QStringLiteral("Calibrates") : QStringLiteral("—"),
+                                  suits ? QStringLiteral("✓") : QStringLiteral("—"),
                                   calibrated.contains(r) ? (inst_ && inst_->simulated() ? QStringLiteral("Calibrated (simulated)")
                                                                                         : QStringLiteral("Calibrated"))
                                                          : QStringLiteral("Not calibrated")};

@@ -386,6 +386,13 @@ SetupView::SetupView(QWidget *parent) : QWidget(parent) {
     start_->setObjectName(QStringLiteral("measure"));
     rv->insertWidget(rv->indexOf(box) + 1, start_);
     rv->insertWidget(rv->indexOf(start_) + 1, startWhy_);
+    // Source: simulator or instrument, as in LibreCycler (the window puts its picker and Connect here)
+    auto *srcHead = section(QStringLiteral("Source"), right);
+    sourceBox_ = new QWidget(right);
+    auto *sl = new QHBoxLayout(sourceBox_);
+    sl->setContentsMargins(0, 0, 0, 0);
+    rv->insertWidget(rv->indexOf(startWhy_) + 1, srcHead);
+    rv->insertWidget(rv->indexOf(srcHead) + 1, sourceBox_);
     h->addWidget(right);
 
     connect(methods_, &QListWidget::currentRowChanged, this, [this](int row) {

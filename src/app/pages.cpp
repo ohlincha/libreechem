@@ -547,8 +547,10 @@ public:
         circuit_ = circuitCombo(this, "fit/circuit", "R0-p(R1,Q1)");
         step(QStringLiteral("Circuit"), circuit_);
         form_->addRow(QString(), circuitTools(circuit_, this));
-        use_ = new QLabel(this);
+        use_ = new QLabel(this);   // what the circuit describes: a caption under its drawing
         use_->setWordWrap(true);
+        use_->setProperty("role", "muted");
+        use_->setAlignment(Qt::AlignHCenter);
         form_->addRow(QString(), use_);
         auto_ = new QCheckBox(QStringLiteral("Automatic (leaves out failing ends)"), this);
         auto_->setChecked(true);
