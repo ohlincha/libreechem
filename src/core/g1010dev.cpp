@@ -889,6 +889,7 @@ bool G1010Instrument::runEis(Plan *pp, const Step &s, const std::function<void(c
                 pt.f = r.frequency;
                 pt.z = z;
                 pt.t = 0;
+                pt.range = ch.ieRange;   // the current range this frequency was measured on
                 onPoint(pt);
             }
         }
