@@ -589,6 +589,9 @@ void SetupView::rebuildSettings() {
         });
         form_->addRow(QString(), c);
     };
+    auto plausible = [](QDoubleSpinBox *b, double lo, double hi) {
+        if (auto *si = qobject_cast<SiSpinBox *>(b)) si->setPlausible(lo, hi);
+    };
     const Step *s = &q.step;   // for reading the current values only
     switch (s->kind) {
     case Technique::Ocp:
@@ -597,10 +600,11 @@ void SetupView::rebuildSettings() {
         num(QStringLiteral("Stable below"), s->settleMvPerMin, 0, 100, 2, QStringLiteral(" mV/min"), [](SequenceStep &q_, double x) { q_.step.settleMvPerMin = x; });
         break;
     case Technique::Eis:
-        num(QStringLiteral("From"), s->fStart, 1e-4, 1e5, 4, QStringLiteral(" Hz"), [](SequenceStep &q_, double x) { q_.step.fStart = x; });
-        num(QStringLiteral("To"), s->fEnd, 1e-4, 1e5, 4, QStringLiteral(" Hz"), [](SequenceStep &q_, double x) { q_.step.fEnd = x; });
+        // usual ranges (outside them the field warns, e.g. a typed m for M): spectra 1 mHz to 100 kHz, 1-50 mV rms
+        plausible(num(QStringLiteral("From"), s->fStart, 1e-4, 1e5, 4, QStringLiteral(" Hz"), [](SequenceStep &q_, double x) { q_.step.fStart = x; }), 1e-3, 1e5);
+        plausible(num(QStringLiteral("To"), s->fEnd, 1e-4, 1e5, 4, QStringLiteral(" Hz"), [](SequenceStep &q_, double x) { q_.step.fEnd = x; }), 1e-3, 1e5);
         num(QStringLiteral("Points/decade"), s->perDecade, 1, 100, 0, QString(), [](SequenceStep &q_, double x) { q_.step.perDecade = x; });
-        num(QStringLiteral("Amplitude"), s->vacMv, 0.1, 1000, 1, QStringLiteral(" mV rms"), [](SequenceStep &q_, double x) { q_.step.vacMv = x; });
+        plausible(num(QStringLiteral("Amplitude"), s->vacMv, 0.1, 1000, 1, QStringLiteral(" mV rms"), [](SequenceStep &q_, double x) { q_.step.vacMv = x; }), 1, 50);
         num(QStringLiteral("DC potential"), s->vdc * 1e3, -10000, 10000, 1, QStringLiteral(" mV"), [](SequenceStep &q_, double x) { q_.step.vdc = x / 1e3; });
         if (std::isfinite(s->msTo)) {   // Mott-Schottky: the DC potential steps to here
             num(QStringLiteral("DC potential to"), s->msTo * 1e3, -10000, 10000, 1, QStringLiteral(" mV"), [](SequenceStep &q_, double x) { q_.step.msTo = x / 1e3; });

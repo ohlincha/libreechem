@@ -393,6 +393,7 @@ QJsonObject RemoteControl::handle(const QJsonObject &req) {
                     if (lw->item(k2)->flags() & Qt::ItemIsSelectable) items << lw->item(k2)->text();
                 c[QStringLiteral("items")] = items;
             }
+            if (auto *si = qobject_cast<SiSpinBox *>(w); si && !si->warning().isEmpty()) c[QStringLiteral("warning")] = si->warning();
             if (!w->isEnabled()) c[QStringLiteral("enabled")] = false;
             controls << c;
         }
@@ -467,12 +468,13 @@ QJsonObject RemoteControl::handle(const QJsonObject &req) {
         if (auto *s = qobject_cast<QAbstractSpinBox *>(w)) {
             const QString t = v.isDouble() ? QString::number(v.toDouble(), 'g', 12) : v.toString();
             if (auto *si = qobject_cast<SiSpinBox *>(s)) {   // read as typed: "100k", "50 kHz", "1e5", "500m"
-                QString typed = t;
-                int pos = 0;
-                if (si->validate(typed, pos) != QValidator::Acceptable)
-                    return fail(QStringLiteral("not accepted: %1 (allowed %2 to %3)")
-                                    .arg(t, si->textFromValue(si->minimum()), si->textFromValue(si->maximum())));
-                si->setValue(si->valueFromText(typed));
+                if (!si->typeText(t)) return fail(QStringLiteral("not accepted: %1").arg(si->warning().isEmpty() ? t : si->warning()));
+                if (!si->warning().isEmpty()) {   // taken, with a warning (an unusual value, a likely m/M slip)
+                    emit s->editingFinished();
+                    QJsonObject o = ok();
+                    o[QStringLiteral("warning")] = si->warning();
+                    return o;
+                }
             } else if (auto *d = qobject_cast<QDoubleSpinBox *>(s)) {
                 bool good = false;
                 const double x = QLocale().toDouble(t, &good);

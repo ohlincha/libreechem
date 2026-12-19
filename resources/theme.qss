@@ -220,3 +220,5 @@ QTreeWidget#cycleTree {
 }
 QTreeWidget#cycleTree::item { min-height: 21px; padding: 0 10px 0 4px; }
 QTreeWidget#cycleTree QHeaderView::section { padding-right: 10px; }
+
+QDoubleSpinBox[warn="true"] { border: 1px solid {{warn}}; }
