@@ -404,7 +404,7 @@ void Plot::paintEvent(QPaintEvent *) {
                 continue;
             }
             const bool faded = i < s.faded.size() && s.faded[i];
-            QColor c = s.color;
+            QColor c = i < s.pointColor.size() && s.pointColor[i].isValid() ? s.pointColor[i] : s.color;
             if (faded) c.setAlphaF(0.3);
             p.setPen(QPen(c, 1.2));
             p.setBrush(faded ? QBrush(Qt::NoBrush) : QBrush(c));
