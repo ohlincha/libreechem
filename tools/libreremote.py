@@ -10,6 +10,7 @@ The program must run with --remote (or Settings > Remote control ticked). The wi
   libreremote.py set "Scan rate" 50        {"cmd":"set","label":"Scan rate","value":"50"}
   libreremote.py menu File Open            {"cmd":"menu","path":["File","Open"]}
   libreremote.py open a.DTA b.DTA          {"cmd":"open","files":[absolute paths]}
+  libreremote.py zoom [N [reset | x0 x1 y0 y1]]  plots, or zoom/reset plot N (axis units as drawn)
   libreremote.py shot out.png              {"cmd":"screenshot","path":"<absolute out.png>"}
   libreremote.py -                         requests from stdin, one JSON object per line
 A control is named by "name" (objectName), "text" (button or tab text) or "label" (the label in front of a
@@ -63,6 +64,14 @@ def request(args):
         return {"cmd": "menu", "path": rest}
     if cmd == "open":
         return {"cmd": "open", "files": [os.path.abspath(f) for f in rest]}
+    if cmd == "zoom":
+        if not rest:
+            return {"cmd": "zoom"}
+        if len(rest) == 2 and rest[1] == "reset":
+            return {"cmd": "zoom", "plot": int(rest[0]), "reset": True}
+        if len(rest) == 5:
+            v = [float(x) for x in rest[1:]]
+            return {"cmd": "zoom", "plot": int(rest[0]), "x": v[0:2], "y": v[2:4]}
     if cmd == "shot" and rest:
         return {"cmd": "screenshot", "path": os.path.abspath(rest[0])}
     sys.exit(__doc__)

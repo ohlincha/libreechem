@@ -29,9 +29,16 @@ public:
     void setRightLabel(const QString &label);
     void setInteractionEnabled(bool enabled) { m_interactive = enabled; }
     void resetView();
+    bool zoomed() const { return m_view.has_value(); }
+    void zoomTo(double x0, double x1, double y0, double y1);   // axis units as drawn (remote control)
     void setLabels(const QString &x, const QString &y);
     void setLog(bool x, bool y);
+    void setRightLinear(bool on) { m_rightLinear = on; update(); }   // the right axis stays linear when y is log (Bode phase)
     void setEqualScale(bool on);   // same units per pixel on both axes (Nyquist)
+    void setMinYSpan(double span) { m_minYSpan = span; update(); }   // > 0: the left y axis spans at least this (noise stays flat)
+    // a green bar along the y axis over [lo, hi] (e.g. the range a resting potential may stay in and count as stable);
+    // the y axis always shows all of it
+    void setYBand(bool on, double lo = 0, double hi = 0, const QString &tip = QString());
     void setXMax(double x);        // > 0: the x axis ends there (zoom on the high-frequency part)
     void setPlaceholder(const QString &t);
     void setXCategories(const QStringList &c);   // x = 0, 1, 2 ... labelled with these (samples, layer counts)
@@ -60,7 +67,8 @@ private:
     int m_leftMargin = 78, m_rightMargin = 78;
     double tx(double v) const { return m_logX ? std::log10(v) : v; }
     double ty(double v) const { return m_logY ? std::log10(v) : v; }
-    bool usable(const QPointF &p) const;
+    bool usable(const QPointF &p, bool right = false) const;
+    double tyAxis(double v, bool right) const { return right && m_rightLinear ? v : ty(v); }
     void bounds();
     double px(double x) const;
     double py(double y, bool right = false) const;
@@ -78,7 +86,15 @@ private:
     double m_xMax = 0;
     double m_x0 = 0, m_x1 = 1, m_y0 = 0, m_y1 = 1;
     double m_right0 = 0, m_right1 = 1;
-    bool m_interactive = false, m_dragging = false;
+    bool m_interactive = true, m_dragging = false;   // zoom and pan in every plot (12-19)
+    bool m_boxing = false;      // right-drag or Shift+drag: a box to zoom into
+    QPointF m_boxFrom;
+    QRectF m_resetRect;         // the "Auto scale" button, shown while zoomed
     std::optional<ViewBounds> m_view;   // axis units (log-transformed when applicable), y increasing upwards
     QPointF m_mouse{-1, -1};
+    double m_minYSpan = 0;
+    bool m_bandOn = false;
+    double m_bandLo = 0, m_bandHi = 0;
+    QString m_bandTip;
+    bool m_rightLinear = false;
 };

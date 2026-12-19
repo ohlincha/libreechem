@@ -62,6 +62,7 @@ QFrame#segment { background: {{panel2}}; border: 1px solid {{border2}}; border-r
 QPushButton[seg="true"] { min-height: 38px; max-height: 38px; padding: 0 16px; border-radius: 9px; border: 0;
                           background: transparent; color: {{text}}; font-size: 16px; font-weight: 600; }
 QPushButton[seg="true"]:hover { background: {{border}}; }
+QPushButton[seg="true"][small="true"] { min-height: 28px; max-height: 28px; padding: 0 12px; font-size: 13px; border: 1px solid {{border2}}; }
 QPushButton[seg="true"]:checked { background: {{accent}}; color: {{onAccent}}; font-weight: 700; }
 
 QFrame[card="true"] { background: {{panel}}; border: 1px solid {{border}}; border-radius: 16px; }

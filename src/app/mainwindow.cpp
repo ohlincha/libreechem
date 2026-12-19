@@ -1,5 +1,6 @@
 #include "calibrationdialog.h"
 #include "app/mainwindow.h"
+#include "core/g1010enc.h"
 #include "app/remote.h"
 
 #include "app/acqviews.h"
@@ -450,6 +451,17 @@ void MainWindow::startRun() {
     if (!inst_ || (runner_ && runner_->running())) return;
     const echem::Sequence seq = setup_->sequence();
     const CellRecord cell = setup_->cell();
+    // refused before anything runs (not after the rest: 12-19, a 1 MHz spectrum refused after a minute's rest)
+    for (const auto &q : seq.steps) {
+        const echem::Step &st = q.step;
+        const bool eis = st.kind == echem::Technique::Eis || q.eisEveryS > 0;
+        if (eis && (st.fStart > echem::g1010::kEisMaxFrequency * 1.000001 || st.fEnd > echem::g1010::kEisMaxFrequency * 1.000001)) {
+            QMessageBox::warning(this, QStringLiteral("Start"),
+                                 QStringLiteral("%1: the highest frequency is 100 kHz (the highest LibreEchem has checked on "
+                                                "the 1010E so far). Set From to 100 kHz or lower.").arg(st.name));
+            return;
+        }
+    }
     if (inst_->simulated()) {
         for (const auto &step : seq.steps) {
             if (!SimInstrument::validSampleCount(step.step)) {

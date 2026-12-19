@@ -90,6 +90,11 @@ private:
     QWidget *settleBox_ = nullptr;
     QTimer *drawLater_ = nullptr;   // the last points of a burst drawn too (the redraw is throttled)
     bool running_ = false;
+    QPushButton *nyquistBtn_ = nullptr, *bodeBtn_ = nullptr;
+    int eisView_ = 0;          // 0: automatic (Bode when the Nyquist points sit on one spot), 1: Nyquist, 2: Bode
+    int stoppedAt_ = -1;      // the step a stop or refusal ended the run in (-1: none)
+    QString stopReason_;
+    int totalPoints_ = 0;     // over the whole run: no results offered for a run that measured nothing
     QLabel *settle_ = nullptr;
     QLabel *runTitle_, *runStep_, *plotTitle_, *plotInfo_, *cellTitle_, *cellInfo_, *instrument_;
     QProgressBar *runBar_;
