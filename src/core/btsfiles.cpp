@@ -4,6 +4,7 @@
 
 #include <QDateTime>
 #include <QDir>
+#include <QRegularExpression>
 #include <QDirIterator>
 #include <QFile>
 #include <QFileInfo>
@@ -582,7 +583,19 @@ bool BtsFileHistory::mergeMatched(const QString &path, Seen &s, const CyclerData
                                   BtsListener &l, std::mutex &mx) {
     std::lock_guard<std::mutex> g(mx);
     std::optional<BtsTestKey> key;
+    bool byName = false;
     if (!key && id.testId) key = l.matchById(id.unit, id.channel, id.testId);
+    if (!key) {
+        // versions 11-17 carry no identity in their records; BTS names the file
+        // <yyyymmdd_hhmmss>_<device>_<sub-unit>_<channel>_<test ID>.ndc (12-18: 20260529_094529_250024_2_6_255 is 24-2-6,
+        // test 255)
+        static const QRegularExpression named(QStringLiteral("^\\d{8}_\\d{6}_\\d+_(\\d+)_(\\d+)_(\\d+)$"));
+        const auto m = named.match(QFileInfo(path).completeBaseName());
+        if (m.hasMatch()) {
+            key = l.matchById(m.captured(1).toInt(), m.captured(2).toInt(), m.captured(3).toUInt());
+            byName = bool(key);
+        }
+    }
     if (!key) key = l.matchByContent(d);
     if (!key) {
         s.pending = true;
@@ -590,7 +603,7 @@ bool BtsFileHistory::mergeMatched(const QString &path, Seen &s, const CyclerData
     }
     CyclerData copy = d;
     copy.path = path;
-    if (!l.mergeInto(*key, copy)) {
+    if (!l.mergeInto(*key, copy, byName)) {
         const auto duplicate = std::adjacent_find(copy.seq.cbegin(), copy.seq.cend());
         if (duplicate != copy.seq.cend())
             problem(path, QStringLiteral("%1 has duplicate record numbers and was kept separate.").arg(QFileInfo(path).fileName()));
