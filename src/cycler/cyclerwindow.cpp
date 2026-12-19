@@ -407,6 +407,13 @@ void CyclerWindow::startSimulation() {
     sch.steps[2].vLimit = vLow_->value();
     sch.steps[1].duration = sch.steps[3].duration = restMin_->value() * 60;
     if (restMin_->value() == 0) sch.steps.remove(3), sch.steps.remove(1);
+    // a rate test in the simulator (screenshots, tests): LIBRECYCLER_SIM_RATES=0.2,0.5,1,2,5 (factors of the panel's
+    // rate), three cycles each
+    if (qEnvironmentVariableIsSet("LIBRECYCLER_SIM_RATES")) {
+        const QStringList f = qEnvironmentVariable("LIBRECYCLER_SIM_RATES").split(QLatin1Char(','), Qt::SkipEmptyParts);
+        for (const QString &x : f) sch.rateBlocks << qMakePair(3, x.toDouble());
+        sch.cycles = int(f.size()) * 3;
+    }
     // where it is saved
     QString name = cell_->text().trimmed();
     if (name.isEmpty()) name = QStringLiteral("Simulated cell");

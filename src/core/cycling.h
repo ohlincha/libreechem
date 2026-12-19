@@ -56,6 +56,12 @@ struct CyclingDetail {
     // run (the formation cycle apart); again: a current run before (a return, e.g. to the first rate after the fastest)
     struct RateLevel { double i = 0; QVector<int> cycles; QVector<double> q; double mean = 0, sd = 0; bool again = false; };
     QVector<RateLevel> rateLevels;
+    // rate capability fitted to the first visit of each current (Tian et al., Nat. Commun. 10 (2019) 1933,
+    // doi:10.1038/s41467-019-09792-9): Q(R) = Qm [1 - (R tau)^n (1 - exp(-(R tau)^-n))], R = I / Q the measured rate
+    // (1/h). 1/tau: the rate where the capacity has fallen to 1/e of Qm; n = 1/2 for diffusion-limited electrodes
+    struct RateFit { bool ok = false; double qm = 0, qmErr = 0, tau = 0, tauErr = 0, n = 0, nErr = 0, rms = 0, drop = 0, rmax = 0; int levels = 0; };
+    RateFit rateFit;
+    static double rateModel(double r, double qm, double tau, double n);
     struct Gap { double at = 0, length = 0; int cycle = 0; };
     QVector<Gap> gaps;          // interruptions: no record for longer than the test's rhythm explains
     double fadePerCycle = kNaN; // fraction of the reference capacity lost per cycle (fit over the last cycles at one rate)
@@ -70,6 +76,7 @@ struct CyclingDetail {
 };
 
 Result cycling(const CyclingInput &in, CyclingDetail *detail = nullptr);
+CyclingDetail::RateFit fitRateCapability(const QVector<CyclingDetail::RateLevel> &levels);
 
 bool hasCyclingColumns(const CyclerData &d);
 // True at the first record and where a new step begins. Requires cycle and kind columns.
