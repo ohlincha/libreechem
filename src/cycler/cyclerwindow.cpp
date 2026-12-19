@@ -134,6 +134,7 @@ CyclerWindow::CyclerWindow() {
     connect(tabs_, &QTabWidget::tabCloseRequested, this, &CyclerWindow::closeRun);
     connect(tabs_, &QTabWidget::currentChanged, this, [this] {
         updateBanner();
+        updateSummary();
         if (!session_) return;
         for (auto &[key, tab] : liveTabs_)
             if (tab.view == tabs_->currentWidget()) refreshLiveRun(key, tab);
@@ -305,7 +306,17 @@ QWidget *CyclerWindow::buildRight() {
     lb->addLayout(liveDetails_);
     l->addWidget(liveBox_);
 
-    l->addStretch(1);
+    summaryBox_ = new QWidget(w);
+    auto *sl = new QVBoxLayout(summaryBox_);
+    sl->setContentsMargins(0, 8, 0, 0);
+    sl->addWidget(section(QStringLiteral("Summary"), summaryBox_));
+    summary_ = new QLabel(summaryBox_);
+    summary_->setTextFormat(Qt::RichText);
+    summary_->setWordWrap(true);
+    summary_->setAlignment(Qt::AlignTop | Qt::AlignLeft);
+    summary_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Ignored);   // the space left over, never more
+    sl->addWidget(summary_, 1);
+    l->addWidget(summaryBox_, 1);
     connect(measure_, &QPushButton::clicked, this, [this] {
         if (srcLive_->isChecked()) startLive();
         else startSimulation();
@@ -325,6 +336,9 @@ RunView *CyclerWindow::addRun(const QString &title, RunSource source) {
     tabs_->setCurrentIndex(i);
     if (requestedView_ >= 0) view->showView(requestedView_);
     connect(view, &RunView::message, statusBar(), [this](const QString &text) { statusBar()->showMessage(text, 5000); });
+    connect(view, &RunView::summaryChanged, this, [this, view] {
+        if (tabs_->currentWidget() == view) updateSummary();
+    });
     return view;
 }
 
@@ -358,6 +372,15 @@ CyclerWindow::RunSource CyclerWindow::sessionSource() const {
     case LiveSession::Simulated: return RunSource::Simulator;
     }
     return RunSource::File;
+}
+
+void CyclerWindow::updateSummary() {
+    const auto *view = qobject_cast<RunView *>(tabs_->currentWidget());
+    const QString html = view ? view->summaryHtml() : QString();
+    summary_->setText(html);
+    // an empty box keeps its place (it holds the panel's free space); its heading only with something under it
+    for (QObject *c : summaryBox_->children())
+        if (auto *h = qobject_cast<QLabel *>(c); h && h != summary_) h->setVisible(!html.isEmpty());
 }
 
 void CyclerWindow::updateBanner() {
