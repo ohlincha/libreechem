@@ -16,6 +16,7 @@
 #include <QJsonDocument>
 #include <QLabel>
 #include <QLineEdit>
+#include <QListWidget>
 #include <QLocalServer>
 #include <QLocalSocket>
 #include <QMainWindow>
@@ -43,7 +44,11 @@ QString plain(QString s) {
     s.remove(QStringLiteral("..."));
     s = s.trimmed();
     while (s.endsWith(QLatin1Char(':'))) s.chop(1);
-    return s.simplified().toLower();
+    s = s.simplified().toLower();
+    // a numbered step ("1  Set up") answers to its name alone
+    static const QRegularExpression step(QStringLiteral("^\\d+\\s+(?=\\D)"));
+    s.remove(step);
+    return s;
 }
 
 QString kind(const QWidget *w) {
@@ -55,6 +60,7 @@ QString kind(const QWidget *w) {
     if (qobject_cast<const QLineEdit *>(w)) return QStringLiteral("text");
     if (qobject_cast<const QPlainTextEdit *>(w) || qobject_cast<const QTextEdit *>(w)) return QStringLiteral("textarea");
     if (qobject_cast<const QTabBar *>(w)) return QStringLiteral("tabs");
+    if (qobject_cast<const QListWidget *>(w)) return QStringLiteral("list");
     return {};
 }
 
@@ -65,6 +71,7 @@ QString valueOf(const QWidget *w) {
     if (auto *p = qobject_cast<const QPlainTextEdit *>(w)) return p->toPlainText();
     if (auto *t = qobject_cast<const QTextEdit *>(w)) return t->toPlainText();
     if (auto *b = qobject_cast<const QTabBar *>(w)) return b->tabText(b->currentIndex());
+    if (auto *l = qobject_cast<const QListWidget *>(w)) return l->currentItem() ? l->currentItem()->text() : QString();
     return {};
 }
 
@@ -377,6 +384,12 @@ QJsonObject RemoteControl::handle(const QJsonObject &req) {
                 for (int k2 = 0; k2 < tb->count(); ++k2) items << tb->tabText(k2);
                 c[QStringLiteral("items")] = items;
             }
+            if (auto *lw = qobject_cast<QListWidget *>(w)) {   // selectable items only (headings left out)
+                QJsonArray items;
+                for (int k2 = 0; k2 < lw->count() && k2 < 200; ++k2)
+                    if (lw->item(k2)->flags() & Qt::ItemIsSelectable) items << lw->item(k2)->text();
+                c[QStringLiteral("items")] = items;
+            }
             if (!w->isEnabled()) c[QStringLiteral("enabled")] = false;
             controls << c;
         }
@@ -416,6 +429,19 @@ QJsonObject RemoteControl::handle(const QJsonObject &req) {
                 if (auto *b2 = qobject_cast<QAbstractButton *>(p.data())) b2->click();
             });
             return ok();
+        }
+        if (auto *lw = qobject_cast<QListWidget *>(w)) {
+            for (int j = 0; j < lw->count(); ++j)
+                if ((lw->item(j)->flags() & Qt::ItemIsSelectable) && plain(lw->item(j)->text()) == plain(v.toString())) {
+                    QPointer<QListWidget> pl = lw;
+                    QTimer::singleShot(0, this, [pl, j] {
+                        if (!pl) return;
+                        pl->setCurrentRow(j);
+                        emit pl->itemClicked(pl->item(j));
+                    });
+                    return ok();
+                }
+            return fail(QStringLiteral("no such item"));
         }
         if (auto *c = qobject_cast<QComboBox *>(w)) {
             int k = v.isDouble() ? v.toInt() : -1;

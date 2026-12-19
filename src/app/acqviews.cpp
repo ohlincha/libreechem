@@ -6,6 +6,8 @@
 #include <QCheckBox>
 #include <QComboBox>
 #include <QTimer>
+#include <QHash>
+#include <QKeyEvent>
 #include <QDateTime>
 #include <QDoubleSpinBox>
 #include <QFormLayout>
@@ -121,21 +123,100 @@ SetupView::SetupView(QWidget *parent) : QWidget(parent) {
     auto *lv = new QVBoxLayout(left);
     lv->setContentsMargins(16, 14, 16, 14);
     lv->addWidget(section(QStringLiteral("Method"), left));
+    // type to narrow the list: names, abbreviations and other names of the methods
+    auto *search = new QLineEdit(left);
+    search->setObjectName(QStringLiteral("methodSearch"));
+    search->setPlaceholderText(QStringLiteral("Search: CV, EIS, GITT, transference…"));
+    search->setClearButtonEnabled(true);
+    lv->addWidget(search);
     methods_ = new QListWidget(left);
     methods_->setObjectName(QStringLiteral("methodList"));
     const QVector<MethodEntry> entries = methodEntries();
-    auto header = [this](const QString &t) {
-        auto *it = new QListWidgetItem(t, methods_);
+    auto header = [this](const QString &t, bool first) {
+        auto *it = new QListWidgetItem(t.toUpper(), methods_);
         it->setFlags(Qt::NoItemFlags);
-        it->setForeground(Theme::current().muted);
-        QFont f = Theme::ui(12, QFont::DemiBold);
-        it->setFont(f);
+        it->setForeground(Theme::current().text);
+        it->setFont(Theme::ui(13, QFont::Bold));
+        it->setSizeHint(QSize(10, first ? 28 : 40));   // space above each group
+        it->setTextAlignment(Qt::AlignLeft | Qt::AlignBottom);
+        it->setData(Qt::UserRole + 1, true);   // a heading
     };
     for (int i = 0; i < entries.size(); ++i) {
-        if (i == 0 || entries[i].group != entries[i - 1].group) header(entries[i].group);
-        auto *it = new QListWidgetItem(entries[i].title, methods_);
+        if (i == 0 || entries[i].group != entries[i - 1].group) header(entries[i].group, i == 0);
+        auto *it = new QListWidgetItem(QStringLiteral("    ") + entries[i].title, methods_);   // indented under its heading
         it->setData(Qt::UserRole, i);
+        it->setToolTip(entries[i].title);
     }
+    // other names a user may type (abbreviations, the vendor's names, the quantity measured)
+    static const QHash<QString, QString> also{
+        {QStringLiteral("Impedance spectrum"), QStringLiteral("eis peis impedance nyquist bode spectrum fit circuit")},
+        {QStringLiteral("Relaxation times (DRT)"), QStringLiteral("drt distribution relaxation times impedance eis")},
+        {QStringLiteral("Conductivity"), QStringLiteral("ionic conductivity electrolyte eis bulk resistance")},
+        {QStringLiteral("Conductivity vs temperature"), QStringLiteral("arrhenius vtf activation energy temperature conductivity")},
+        {QStringLiteral("MacMullin stack"), QStringLiteral("macmullin tortuosity separator stack")},
+        {QStringLiteral("Transference number"), QStringLiteral("bruce vincent bruce-vincent bruce–vincent transference t+ transport number polarisation")},
+        {QStringLiteral("Stability window"), QStringLiteral("electrochemical stability window esw lsv linear sweep")},
+        {QStringLiteral("Cyclic voltammetry"), QStringLiteral("cv cyclic voltammetry voltammogram randles sevcik scan rates")},
+        {QStringLiteral("Double-layer capacitance"), QStringLiteral("cdl double layer capacitance ecsa cv")},
+        {QStringLiteral("Electron transfer rate"), QStringLiteral("nicholson laviron k0 electron transfer kinetics cv")},
+        {QStringLiteral("Pulse voltammetry"), QStringLiteral("dpv swv differential pulse square wave")},
+        {QStringLiteral("Chronoamperometry"), QStringLiteral("ca chronoamperometry cottrell potential step hold potentiostatic")},
+        {QStringLiteral("Chronocoulometry"), QStringLiteral("cc chronocoulometry anson charge")},
+        {QStringLiteral("Galvanostatic cycling"), QStringLiteral("gcpl plating stripping symmetric cell galvanostatic cp current")},
+        {QStringLiteral("Charge–discharge"), QStringLiteral("charge discharge gcd capacity battery cycling")},
+        {QStringLiteral("GITT / PITT"), QStringLiteral("gitt pitt titration diffusion coefficient")},
+        {QStringLiteral("Tafel"), QStringLiteral("tafel corrosion current icorr polarisation")},
+        {QStringLiteral("Polarisation resistance"), QStringLiteral("lpr rp linear polarisation resistance stern geary")},
+        {QStringLiteral("Cyclic polarisation"), QStringLiteral("pitting cyclic polarisation potentiodynamic")},
+        {QStringLiteral("Corrosion potential"), QStringLiteral("ecorr ocp open circuit corrosion potential")},
+        {QStringLiteral("Rotating disc"), QStringLiteral("rde rotating disc disk levich koutecky")},
+        {QStringLiteral("Mott–Schottky"), QStringLiteral("mott schottky flat band semiconductor capacitance")},
+        {QStringLiteral("Charge transfer"), QStringLiteral("charge transfer resistance rct exchange current")},
+        {QStringLiteral("Cell constant"), QStringLiteral("cell constant kcl standard conductivity")},
+        {QStringLiteral("Instrument check"), QStringLiteral("dummy cell instrument check resistor calibration")},
+        {QStringLiteral("Open circuit"), QStringLiteral("ocp ocv open circuit potential voltage rest")},
+        {QStringLiteral("Impedance (single)"), QStringLiteral("eis peis impedance single")},
+        {QStringLiteral("Constant potential"), QStringLiteral("ca potentiostatic hold constant potential")},
+        {QStringLiteral("Constant current"), QStringLiteral("cp galvanostatic chronopotentiometry constant current")},
+        {QStringLiteral("Sweep (single)"), QStringLiteral("lsv cv sweep linear single")}};
+    connect(search, &QLineEdit::textChanged, this, [this, entries](const QString &text) {
+        const QStringList words = text.toLower().split(QRegularExpression(QStringLiteral("[\\s,]+")), Qt::SkipEmptyParts);
+        QListWidgetItem *heading = nullptr;
+        bool headingUsed = false;
+        auto closeGroup = [&] {
+            if (heading) heading->setHidden(!headingUsed);
+        };
+        QListWidgetItem *firstHit = nullptr;
+        for (int r = 0; r < methods_->count(); ++r) {
+            QListWidgetItem *it = methods_->item(r);
+            if (it->data(Qt::UserRole + 1).toBool()) {
+                closeGroup();
+                heading = it, headingUsed = false;
+                continue;
+            }
+            const MethodEntry &e = entries[it->data(Qt::UserRole).toInt()];
+            const QString hay = (e.title + QLatin1Char(' ') + e.group + QLatin1Char(' ') + also.value(e.title)).toLower();
+            const bool hit = std::all_of(words.cbegin(), words.cend(), [&](const QString &w) { return hay.contains(w); });
+            it->setHidden(!hit);
+            if (hit) {
+                headingUsed = true;
+                if (!firstHit) firstHit = it;
+            }
+        }
+        closeGroup();
+        if (firstHit && !words.isEmpty()) methods_->scrollToItem(firstHit);
+    });
+    // Enter takes the first method shown; Down moves into the list
+    connect(search, &QLineEdit::returnPressed, this, [this] {
+        for (int r = 0; r < methods_->count(); ++r)
+            if (!methods_->item(r)->isHidden() && methods_->item(r)->data(Qt::UserRole).isValid()) {
+                methods_->setCurrentRow(r);
+                methods_->setFocus();
+                return;
+            }
+    });
+    search->installEventFilter(this);
+    methodSearch_ = search;
     // the list is long: it scrolls inside its own box (never sideways), the window does not
     methods_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     methods_->setTextElideMode(Qt::ElideRight);
@@ -265,12 +346,23 @@ SetupView::SetupView(QWidget *parent) : QWidget(parent) {
     area_->setRange(0.001, 1000);
     area_->setDecimals(3);
     area_->setSuffix(QStringLiteral(" cm²"));
+    electrodes_->lineEdit()->setPlaceholderText(QStringLiteral("e.g. Working | counter | reference"));
+    // a cell's details belong to it: a name used before brings its own back, a new name starts empty (12-19: details
+    // of an earlier cell showed on a fresh run)
+    auto loadCell = [this](const QString &name) {
+        QSettings st;
+        const QString g = QStringLiteral("cells/%1/").arg(name.trimmed().isEmpty() ? QStringLiteral("Cell") : name.trimmed());
+        const bool known = st.contains(g + QStringLiteral("area"));
+        electrodes_->setCurrentIndex(-1);
+        electrodes_->setCurrentText(known ? st.value(g + QStringLiteral("electrodes")).toString() : QString());
+        electrolyte_->setText(known ? st.value(g + QStringLiteral("electrolyte")).toString() : QString());
+        separator_->setText(known ? st.value(g + QStringLiteral("separator")).toString() : QString());
+        area_->setValue(known ? st.value(g + QStringLiteral("area")).toDouble() : 1.0);
+    };
     QSettings s;
     cellName_->setText(s.value("cell/name").toString());
-    electrodes_->setCurrentText(s.value("cell/electrodes", QStringLiteral("Na | Na")).toString());
-    electrolyte_->setText(s.value("cell/electrolyte").toString());
-    separator_->setText(s.value("cell/separator").toString());
-    area_->setValue(s.value("cell/area", 1.131).toDouble());
+    loadCell(cellName_->text());
+    connect(cellName_, &QLineEdit::editingFinished, this, [this, loadCell] { loadCell(cellName_->text()); });
     cf->addRow(QStringLiteral("Electrodes"), electrodes_);
     cf->addRow(QStringLiteral("Electrolyte"), electrolyte_);
     cf->addRow(QStringLiteral("Separator"), separator_);
@@ -318,10 +410,11 @@ SetupView::SetupView(QWidget *parent) : QWidget(parent) {
     connect(start_, &QPushButton::clicked, this, [this] {
         QSettings s;
         s.setValue("cell/name", cellName_->text());
-        s.setValue("cell/electrodes", electrodes_->currentText());
-        s.setValue("cell/electrolyte", electrolyte_->text());
-        s.setValue("cell/separator", separator_->text());
-        s.setValue("cell/area", area_->value());
+        const QString g = QStringLiteral("cells/%1/").arg(cellName_->text().trimmed().isEmpty() ? QStringLiteral("Cell") : cellName_->text().trimmed());
+        s.setValue(g + QStringLiteral("electrodes"), electrodes_->currentText());
+        s.setValue(g + QStringLiteral("electrolyte"), electrolyte_->text());
+        s.setValue(g + QStringLiteral("separator"), separator_->text());
+        s.setValue(g + QStringLiteral("area"), area_->value());
         emit startRequested();
     });
     connect(cellName_, &QLineEdit::textChanged, this, [this] { updateChecks(); });
@@ -335,6 +428,18 @@ SetupView::SetupView(QWidget *parent) : QWidget(parent) {
     }
     const auto selected = std::find_if(entries.cbegin(), entries.cend(), [&](const MethodEntry &e) { return methodKey(e) == key; });
     selectMethod(selected == entries.cend() ? 0 : int(selected - entries.cbegin()));
+}
+
+bool SetupView::eventFilter(QObject *o, QEvent *e) {
+    if (o == methodSearch_ && e->type() == QEvent::KeyPress && static_cast<QKeyEvent *>(e)->key() == Qt::Key_Down) {
+        for (int r = 0; r < methods_->count(); ++r)
+            if (!methods_->item(r)->isHidden() && methods_->item(r)->data(Qt::UserRole).isValid()) {
+                methods_->setCurrentRow(r);
+                methods_->setFocus();
+                return true;
+            }
+    }
+    return QWidget::eventFilter(o, e);
 }
 
 CellRecord SetupView::cell() const {
@@ -732,6 +837,27 @@ MeasureView::MeasureView(QWidget *parent) : QWidget(parent) {
     instrument_->setProperty("role", "mono");
     instrument_->setTextFormat(Qt::PlainText);
     lv->addWidget(instrument_);
+    // a rest until stable: why it is still waiting (drifting, or the first minute), and how long it may take
+    drawLater_ = new QTimer(this);
+    drawLater_->setSingleShot(true);
+    drawLater_->setInterval(250);
+    connect(drawLater_, &QTimer::timeout, this, [this] {
+        lastDraw_ = QDateTime::currentMSecsSinceEpoch();
+        redraw();
+    });
+    settleBox_ = new QWidget(left);
+    auto *sv = new QVBoxLayout(settleBox_);
+    sv->setContentsMargins(0, 8, 0, 0);
+    sv->setSpacing(4);
+    sv->addWidget(section(QStringLiteral("Stability"), settleBox_));
+    settle_ = new QLabel(settleBox_);
+    settle_->setTextFormat(Qt::RichText);
+    settle_->setWordWrap(true);
+    settle_->setToolTip(QStringLiteral("The rest ends once the potential changes less than the limit over a minute, "
+                                       "after the first minute. Finish step now ends it at once."));
+    sv->addWidget(settle_);
+    settleBox_->hide();
+    lv->addWidget(settleBox_);
     lv->addStretch(1);
     h->addWidget(left);
 
@@ -807,14 +933,19 @@ void MeasureView::begin(const Sequence &seq, const CellRecord &cell, const QStri
     pts_.clear();
     holdPts_.clear();
     readings_.clear();
+    running_ = true;
+    plotInfo_->setStyleSheet(QString());
     runBar_->setValue(0);
     startedMs_ = QDateTime::currentMSecsSinceEpoch();
     runTitle_->setText(seq.name);
     cellTitle_->setText(cell.name);
     QStringList info;
-    info << QStringLiteral("%1 · %2 · %3").arg(cell.electrodes, cell.electrolyte.isEmpty() ? QStringLiteral("electrolyte not given") : cell.electrolyte,
-                                                engineering(cell.areaCm2 * 1e-4, QStringLiteral("m²")).replace(QStringLiteral("m²"), QStringLiteral("m²")));
-    info.last() = QStringLiteral("%1 · %2 · %3 cm²").arg(cell.electrodes, cell.electrolyte.isEmpty() ? QStringLiteral("electrolyte not given") : cell.electrolyte).arg(cell.areaCm2);
+    // only what was given (nothing left over from another cell)
+    QStringList parts;
+    if (!cell.electrodes.trimmed().isEmpty()) parts << cell.electrodes.trimmed();
+    if (!cell.electrolyte.trimmed().isEmpty()) parts << cell.electrolyte.trimmed();
+    parts << QStringLiteral("%1 cm²").arg(cell.areaCm2);
+    info << parts.join(QStringLiteral(" · "));
     info << QStringLiteral("Started %1 · estimated finish %2").arg(hhmm(0), hhmm(expected_ / speed_));
     cellInfo_->setText(info.join('\n'));
     log_->clear();
@@ -836,6 +967,7 @@ void MeasureView::attach(Runner *r) {
 }
 
 void MeasureView::end(bool completed, const QString &error) {
+    running_ = false;
     redraw();
     finish_->setEnabled(false);
     stop_->setEnabled(false);
@@ -845,6 +977,11 @@ void MeasureView::end(bool completed, const QString &error) {
     runStep_->setText(completed ? QStringLiteral("Finished") : QStringLiteral("Stopped"));
     log(completed ? QStringLiteral("Finished") : error.isEmpty() ? QStringLiteral("Stopped") : QStringLiteral("Stopped: ") + error);
     results_->setVisible(seq_.page >= 0 || !seq_.topic.isEmpty());
+    // plainly over the plot: the run is over (a frozen plot otherwise looks like a hang)
+    const Theme &t = Theme::current();
+    const QString when = QDateTime::currentDateTime().toString(QStringLiteral("HH:mm"));
+    plotInfo_->setText(completed ? QStringLiteral("FINISHED %1").arg(when) : QStringLiteral("STOPPED %1").arg(when));
+    plotInfo_->setStyleSheet(QStringLiteral("color:%1;font-weight:bold;").arg((completed ? t.green : t.bad).name()));
 }
 
 void MeasureView::log(const QString &t) {
@@ -869,7 +1006,58 @@ void MeasureView::onStep(int k, const QString &title) {
     stepTitle_ = title;
     log(title);
     markSteps();
+    showSettle();
     redraw();
+}
+
+namespace {
+bool settling(const echem::Sequence &seq, int step, Technique kind) {
+    return step >= 0 && step < seq.steps.size() && kind == Technique::Ocp && seq.steps[step].step.kind == Technique::Ocp &&
+           seq.steps[step].step.settleMvPerMin > 0;
+}
+QString clock(double s) {
+    const qint64 n = qint64(std::max(0.0, s));
+    return n >= 3600 ? QStringLiteral("%1:%2:%3").arg(n / 3600).arg(n / 60 % 60, 2, 10, QLatin1Char('0')).arg(n % 60, 2, 10, QLatin1Char('0'))
+                     : QStringLiteral("%1:%2").arg(n / 60).arg(n % 60, 2, 10, QLatin1Char('0'));
+}
+}  // namespace
+
+void MeasureView::showSettle() {
+    const bool on = settling(seq_, step_, kind_);
+    settleBox_->setVisible(on);
+    if (!on) return;
+    const Theme &t = Theme::current();
+    const Step &st = seq_.steps[step_].step;
+    const SettleState ss = settleState(pts_, st.settleMvPerMin);
+    QString head, colour;
+    if (pts_.isEmpty()) head = QStringLiteral("Starting"), colour = t.muted.name();
+    else if (ss.stable) head = QStringLiteral("Stable: the rest ends"), colour = t.green.name();
+    else if (!std::isfinite(ss.drift) || !ss.minimumMet) head = QStringLiteral("First minute: measuring the drift"), colour = t.muted.name();
+    else head = QStringLiteral("Still drifting"), colour = t.warn.name();
+    const auto mv = [](double x, int d) { return std::isfinite(x) ? QString::number(x, 'f', d) : QStringLiteral("—"); };
+    QStringList lines;
+    lines << QStringLiteral("<b style='color:%1'>%2</b>").arg(colour, head);
+    lines << QStringLiteral("Drift %1 mV/min, needs &lt; %2").arg(mv(ss.drift, ss.drift < 10 ? 2 : 1), QString::number(st.settleMvPerMin));
+    lines << QStringLiteral("Spread %1 mV over the last minute").arg(mv(ss.spread, ss.spread < 10 ? 2 : 1));
+    lines << QStringLiteral("%1 of at most %2").arg(clock(ss.elapsed), clock(st.duration));
+    settle_->setText(lines.join(QStringLiteral("<br>")));
+}
+
+QJsonObject MeasureView::waitState() const {
+    if (!settling(seq_, step_, kind_)) return {};
+    const Step &st = seq_.steps[step_].step;
+    const SettleState ss = settleState(pts_, st.settleMvPerMin);
+    const auto num = [](double x) { return std::isfinite(x) ? QJsonValue(x) : QJsonValue(); };
+    return QJsonObject{{QStringLiteral("step"), st.name},
+                       {QStringLiteral("state"), ss.stable ? QStringLiteral("stable")
+                                                 : !ss.minimumMet || !std::isfinite(ss.drift) ? QStringLiteral("first minute")
+                                                                                               : QStringLiteral("drifting")},
+                       {QStringLiteral("drift_mV_per_min"), num(ss.drift)},
+                       {QStringLiteral("limit_mV_per_min"), st.settleMvPerMin},
+                       {QStringLiteral("spread_mV"), num(ss.spread)},
+                       {QStringLiteral("potential_V"), num(ss.potential)},
+                       {QStringLiteral("elapsed_s"), ss.elapsed},
+                       {QStringLiteral("max_s"), st.duration}};
 }
 
 void MeasureView::onPoint(int k, const Point &p) {
@@ -885,14 +1073,23 @@ void MeasureView::onPoint(int k, const Point &p) {
           << QStringLiteral("|Z| %1").arg(engineering(std::abs(p.z), QStringLiteral("Ω")));
     }
     r << QStringLiteral("E  %1").arg(engineering(p.v, QStringLiteral("V"))) << QStringLiteral("I  %1").arg(engineering(p.i, QStringLiteral("A")));
-    if (p.range >= 0) r << QStringLiteral("Range %1").arg(engineering(std::pow(10.0, p.range - 12), QStringLiteral("A"), 1));
+    if (p.range >= 0) {   // Gamry's range n: full scale 10^(n-12) A, written as 10 mA, 100 µA, 1 nA
+        static const char *const prefix[] = {"p", "n", "µ", "m", ""};
+        const int e = p.range - 12, group = int(std::floor(e / 3.0));
+        const int mant = int(std::lround(std::pow(10.0, e - 3 * group)));
+        if (group >= -4 && group <= 0)
+            r << QStringLiteral("Range %1 %2A").arg(mant).arg(QString::fromUtf8(prefix[group + 4]));
+    }
     instrument_->setText(r.join('\n'));
+    showSettle();
     readings_ = QStringLiteral("E %1 · I %2").arg(engineering(p.v, QStringLiteral("V")), engineering(p.i, QStringLiteral("A")));
     emit readingsChanged();
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
     if (now - lastDraw_ > 200) {
         lastDraw_ = now;
         redraw();
+    } else if (!drawLater_->isActive()) {
+        drawLater_->start();
     }
 }
 
@@ -954,6 +1151,7 @@ void MeasureView::redraw() {
     }
     plot_->setEqualScale(kind_ == Technique::Eis);
     plot_->setSeries({s});
+    plot_->setLatest(running_ && !s.pts.isEmpty(), s.pts.isEmpty() ? QPointF() : s.pts.last());
     plot_->setPlaceholder(pts_.isEmpty() ? QStringLiteral("Waiting for the first point") : QString());
     plotTitle_->setText(stepTitle_);
     if (!pts_.isEmpty()) {

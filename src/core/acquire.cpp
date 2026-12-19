@@ -301,4 +301,31 @@ bool writeDta(const QString &path, const Step &s, const QVector<Point> &pts, con
     return true;
 }
 
+SettleState settleState(const QVector<Point> &pts, double limitMvPerMin) {
+    SettleState st;
+    st.limit = limitMvPerMin;
+    if (pts.isEmpty()) return st;
+    const Point &last = pts.last();
+    st.elapsed = std::isfinite(last.t) ? last.t - (std::isfinite(pts.first().t) ? std::min(0.0, pts.first().t) : 0) : 0;
+    st.potential = last.v;
+    st.minimumMet = last.t >= 60;
+    // the last minute: from the latest point at least 55 s back (the instrument's window), else all
+    int from = -1;
+    for (int k = int(pts.size()) - 1; k >= 0; --k)
+        if (std::isfinite(pts[k].t) && last.t - pts[k].t >= 55) {
+            from = k;
+            break;
+        }
+    double lo = INFINITY, hi = -INFINITY;
+    for (int k = std::max(0, from); k < pts.size(); ++k)
+        if (std::isfinite(pts[k].v) && (from < 0 || last.t - pts[k].t <= 60)) lo = std::min(lo, pts[k].v), hi = std::max(hi, pts[k].v);
+    if (hi >= lo) st.spread = (hi - lo) * 1e3;
+    if (from >= 0) {
+        const double dt = last.t - pts[from].t;
+        st.drift = std::abs(last.v - pts[from].v) * 1e3 / (dt / 60);
+    }
+    st.stable = st.minimumMet && std::isfinite(st.drift) && st.drift < limitMvPerMin;
+    return st;
+}
+
 }  // namespace echem

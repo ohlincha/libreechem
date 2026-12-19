@@ -36,6 +36,11 @@ public:
     void setPlaceholder(const QString &t);
     void setXCategories(const QStringList &c);   // x = 0, 1, 2 ... labelled with these (samples, layer counts)
     void clear();
+    // a live plot: the latest point marked with a red open circle on top (seen where new data retraces old)
+    void setLatest(bool on, QPointF at = {}, bool rightAxis = false);
+    // Settings ▸ Show measured points: a marker at each point of every line, in every plot (remembered)
+    static bool showPoints();
+    static void setShowPoints(bool on);
     QSize sizeHint() const override { return {700, 420}; }
     QSize minimumSizeHint() const override { return {300, 200}; }
 
@@ -65,6 +70,8 @@ private:
     };
     void anchorView();
     QVector<Series> m_s;
+    bool m_latestOn = false, m_latestRight = false;
+    QPointF m_latest;
     QStringList m_cat;
     QString m_xl, m_yl, m_rightLabel, m_placeholder;
     bool m_logX = false, m_logY = false, m_equal = false;
