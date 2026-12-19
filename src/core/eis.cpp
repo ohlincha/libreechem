@@ -1108,6 +1108,12 @@ KkResult linKK(const Spectrum &s) {
     // elements would be over-fitting), the one that follows the data best is kept (fewest failing points, then the
     // smallest mean residual; an exact RC circuit otherwise fails by up to 3 % at an unlucky M)
     bool have = false;
+    // an ideal RC (a dummy cell) needs a time constant between the grid's: μ then swings below c long before any
+    // over-fitting, and at an unlucky M the arc's peak fails by 2-3 % (12-19, Gamry's AC dummy cell: 13 points failed
+    // at M = 11 and none at M = 12). So the search goes on to at least 2.5 elements per decade (at most one per three
+    // points): still far too few to follow noise
+    const double decades = std::log10(fmax / fmin);
+    mStop = std::max(mStop, std::min(std::max(3, n / 3), int(std::ceil(2.5 * decades))));
     for (int m = std::min(mStart, mStop); m <= mStop; ++m) {
         QVector<double> x;
         double mu = 1;

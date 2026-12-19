@@ -4,7 +4,10 @@ Open software for electrochemistry instruments: **LibreEchem** (potentiostats, t
 **LibreCycler** (battery cyclers, Neware first) and **DTA Converter** (Gamry .DTA files to Excel and CSV). The
 programs share one core and open each other's files.
 
-**Latest release: [0.7.17](https://github.com/ohlincha/libreechem/releases/latest)** (19 December 2026): number fields in
+**Latest release: [0.7.18](https://github.com/ohlincha/libreechem/releases/latest)** (19 December 2026): impedance fits
+from the 1010E's dummy cells: the simplest adequate circuit (a resistor is R, not two arcs at their limits), end points
+the circuit cannot follow (cables at high frequency) left out automatically, a steadier Kramers–Kronig check, values in
+SI units (2.51 ± 0.19 pF), |Z| shown first for a resistor; EIS files carry Idc, Vdc and time. 0.7.17: number fields in
 SI units ("100 kHz", type 100k, 1e5 or 500m); zoom in every plot (wheel, Ctrl/Shift per axis, right-drag box, Auto
 scale); live Nyquist/Bode; a green stable range on the rest plot; spectra start at 100 kHz, checked before Start; a
 stopped step is marked with its reason. 0.7.16: LibreEchem from

@@ -780,6 +780,8 @@ bool G1010Instrument::runEis(Plan *pp, const Step &s, const std::function<void(c
     }
     // 2. the potentiostat at the DC potential, MeasureI for the DC current
     const float vdc = float(p.vdc + (p.vsOcp ? eoc : 0.0));
+    QElapsedTimer spectrumClock;   // Time in the file: s since the spectrum started
+    spectrumClock.start();
     if (!potentialsWithin(cal_.model, float(vdc - 1.414 * p.vac), float(vdc + 1.414 * p.vac), error)) return false;
     for (const QByteArray &f : eisMainBlock(vdc, p.zGuess))
         if (!link_->send(f, nullptr, 5000, error)) return false;
@@ -888,7 +890,9 @@ bool G1010Instrument::runEis(Plan *pp, const Step &s, const std::function<void(c
                 Point pt;
                 pt.f = r.frequency;
                 pt.z = z;
-                pt.t = 0;
+                pt.t = spectrumClock.elapsed() / 1000.0;
+                pt.i = r.idc;          // the DC current measured with this frequency
+                pt.v = double(vdc);    // the DC potential applied (vs reference), as Framework's Vdc column
                 pt.range = ch.ieRange;   // the current range this frequency was measured on
                 onPoint(pt);
             }

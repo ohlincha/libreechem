@@ -36,5 +36,9 @@ constexpr double kStrayCapacitance = 20e-12;
 // The fit range: leaves out the points at either end that fail the Kramers-Kronig check or that the cables' stray
 // capacitance dominates; everything when too little is left. Returns how many points were left out.
 int autoFitRange(const Spectrum &s, const KkResult &kk, double *fmin, double *fmax);
+// after a first fit over [fmin, fmax]: the end points the circuit cannot follow (deviation above 5 % and above three
+// times the median, e.g. a cable artefact at the highest frequencies) left out too, at most a quarter of the points;
+// returns how many were left out
+int trimPoorEnds(const Spectrum &s, const QVector<cplx> &zFit, double *fmin, double *fmax);
 
 }  // namespace echem
