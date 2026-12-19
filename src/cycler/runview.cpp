@@ -12,6 +12,7 @@
 #include <QDir>
 #include <QDoubleSpinBox>
 #include <QFileDialog>
+#include <QStackedWidget>
 #include <QDate>
 #include <QCoreApplication>
 #include <QFile>
@@ -221,8 +222,11 @@ RunView::RunView(const QString &name, bool live, QWidget *parent) : QWidget(pare
     refCycle_ = cycleBox(this, QStringLiteral("Retention reference cycle"));
     refCycle_->setSpecialValueText(QStringLiteral("After formation"));
     ref->addWidget(refCycle_);
-    controls->addWidget(refSettings_);
-    refSettings_->hide();
+    // the tab's own settings share one slot as wide as the widest, so the row never moves (12-19)
+    tabSettings_ = new QStackedWidget(this);
+    tabSettings_->addWidget(new QWidget(tabSettings_));
+    tabSettings_->addWidget(refSettings_);
+    controls->addWidget(tabSettings_);
     dqSettings_ = new QWidget(this);
     auto *dq = new QHBoxLayout(dqSettings_);
     dq->setContentsMargins(8, 0, 0, 0);
@@ -233,8 +237,7 @@ RunView::RunView(const QString &name, bool live, QWidget *parent) : QWidget(pare
     dqBin_ = decimal(this, 1, 50, 5, QStringLiteral(" mV"));
     dqBin_->setDecimals(0);
     dq->addWidget(dqBin_);
-    controls->addWidget(dqSettings_);
-    dqSettings_->hide();
+    tabSettings_->addWidget(dqSettings_);
     ruler_ = new CycleRuler(this);
     ruler_->hide();
     controls->addWidget(ruler_, 1);
@@ -267,8 +270,7 @@ RunView::RunView(const QString &name, bool live, QWidget *parent) : QWidget(pare
 
     connect(views_, &QTabBar::currentChanged, this, [this](int i) {
         const int view = views_->tabData(i).toInt();
-        dqSettings_->setVisible(view == VDqdv);
-        refSettings_->setVisible(view == VFade);
+        tabSettings_->setCurrentWidget(view == VDqdv ? dqSettings_ : view == VFade ? refSettings_ : tabSettings_->widget(0));
         updateCycleRange();
         plot_->resetView();
         redraw();
@@ -401,7 +403,7 @@ void RunView::updateCycleControls() {
     first_->setEnabled(range);
     last_->setEnabled(range);
     follow_->setEnabled(range && profilesOrTime);
-    follow_->setVisible(profilesOrTime);
+    follow_->setVisible(true);   // always in its place (disabled where it does not apply)
     dqCycle_->setEnabled(hasCycles_);
     ruler_->setVisible(range);
 }

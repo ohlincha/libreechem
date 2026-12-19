@@ -57,6 +57,7 @@ private:
     QVector<echem::PeakTrack> tracks_;
     echem::Result result_;
     QString summary_;
+    class QStackedWidget *tabSettings_ = nullptr;
     bool unfinished_ = false, massEdited_ = false, initialCycleExpanded_ = false;
     bool manualRange_ = false, dqCycleEdited_ = false;
     int firstCycle_ = 0, lastCycle_ = 0, manualFirst_ = 0, manualLast_ = 0;
