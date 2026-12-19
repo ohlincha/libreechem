@@ -202,8 +202,10 @@ public:
     // a file of one of the tests heard (a Neware .ndax with the same test ID and channel): its records fill the gaps,
     // matched by sequence number. Returns false if the file belongs to no test heard.
     bool merge(const CyclerData &file, BtsTestKey *matched = nullptr);
-    // the same for a file whose test is known (matched by the two functions below)
-    bool mergeInto(const BtsTestKey &k, const CyclerData &file);
+    // the same for a file whose test is known (matched by the two functions below). byName: the test was named by
+    // the file's own name (device_sub-unit_channel_test ID); then the file may end before the first record heard (BTS
+    // adds records every 5 minutes), provided it ends before it in number and time
+    bool mergeInto(const BtsTestKey &k, const CyclerData &file, bool byName = false);
     void forgetFile(const BtsTestKey &key, const QString &path);
     // the test heard with this sub-unit, channel and test ID (none if no test or more than one fits)
     std::optional<BtsTestKey> matchById(int unit, int channel, quint32 testId) const;

@@ -926,7 +926,7 @@ void BtsListener::forgetFile(const BtsTestKey &key, const QString &path) {
     if (changed) ++t.version;
 }
 
-bool BtsListener::mergeInto(const BtsTestKey &k, const CyclerData &file) {
+bool BtsListener::mergeInto(const BtsTestKey &k, const CyclerData &file, bool byName) {
     const auto found = tests_.find(k);
     if (found == tests_.end() || file.isEmpty() || (file.testId > 0 && file.testId != k.testId)) return false;
     const qsizetype n = file.size();
@@ -953,7 +953,15 @@ bool BtsListener::mergeInto(const BtsTestKey &k, const CyclerData &file) {
         if (!cycleOffset) cycleOffset = qint64(h.cycle) - file.cycle[j];
         timeOffsets << h.t - file.t[j];
     }
-    if (!cycleOffset || timeOffsets.isEmpty()) return false;
+    if (timeOffsets.isEmpty()) {
+        // no record in both: only for a file named after this test, ending before the first record heard (in number
+        // and in test time, a few seconds' slack); the unit and the file count test time alike (12-18, test 255)
+        if (!byName) return false;
+        const auto heard = std::find_if(t.rows.cbegin(), t.rows.cend(), [](const auto &kv) { return !kv.second.fromFile; });
+        if (heard == t.rows.cend() || file.seq.last() >= qint64(heard->first) || file.t.last() > heard->second.t + 2)
+            return false;
+        timeOffsets << 0.0;
+    }
     std::sort(timeOffsets.begin(), timeOffsets.end());
     if (timeOffsets.last() - timeOffsets.first() > 2.0) return false;
     const double tOff = timeOffsets[timeOffsets.size() / 2];

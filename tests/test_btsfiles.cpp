@@ -390,6 +390,28 @@ private slots:
         QCOMPARE(m.cycle[12], 3);   // record 13: the next charge
     }
 
+    // a file named after the test may end before the first record heard (BTS adds records every 5 minutes): merged
+    // when named, not by content alone, and not if it reaches past the records heard (12-19, BTS PC)
+    void namedFileBeforeHeard() {
+        QVector<BtsRecord> file, heard;
+        for (quint32 q = 1; q <= 10; ++q) file << rec(2, 101, q);
+        for (quint32 q = 11; q <= 15; ++q) heard << rec(2, 101, q);
+        BtsListener l;
+        hear(l, heard);
+        const BtsTestKey k{{0xC0A80125, 1, 2}, 101};
+        CyclerData d = btsRecordsToData(file);
+        d.path = QStringLiteral("20260529_094529_250024_1_2_101.ndc");
+        QVERIFY(!l.mergeInto(k, d));
+        QVERIFY(l.mergeInto(k, d, true));
+        QCOMPARE(l.data(k).size(), 15);
+        BtsListener l2;
+        hear(l2, heard);
+        QVector<BtsRecord> later;
+        for (quint32 q = 16; q <= 20; ++q) later << rec(2, 101, q);
+        CyclerData d2 = btsRecordsToData(later);
+        QVERIFY(!l2.mergeInto(k, d2, true));
+    }
+
     // BTS_DIR=BTSServer80 folder + BTS_CAPTURE=a.pcapng (private): the capture heard, then BTS's own files read as
     // LibreCycler does on the BTS PC; prints what each test got
     void realFolder() {

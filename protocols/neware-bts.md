@@ -146,7 +146,7 @@ byte positions, not record numbers), about 20 s later adds them to the test's .n
 file to `…tmp.raw`, deleted later. An .ndax export holds the same .ndc parts. LibreCycler does not rely on the names:
 an .ndc of file type 1 is read as data (version 2 records carry test ID, sub-unit and channel; versions 5 and 11 to 17
 do not, and 11 to 17 need the runInfo (type 18) and step (type 7) parts beside them, found by name prefix and type),
-and matched to a test heard when at least three records of the same number agree in voltage and current (and no
+and matched to a test heard by the identity in its records (version 2) or in its name (sub-unit, channel, test ID; checked 12-18: `…_250024_2_6_255` is 24-2-6, test 255; such a file may end before the first record heard), or when at least three records of the same number agree in voltage and current (and no
 other test fits). The .raw files are scanned for layout-A records passing every check (marker, current range, clock,
 step type); if none pass, the file is skipped without a message. Seen 12-18 on the downstairs BTS: version 11 data
 files lie beside `…_runInfo.ndc`, `…_step.ndc`, `…_log.ndc` and `…_es.ndc` (all updated as the test runs). Their
