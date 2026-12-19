@@ -568,7 +568,7 @@ void CyclerWindow::updateButtons() {
     srcLive_->setEnabled(!run && !listening);
     if (replayAct_) replayAct_->setEnabled(!run && !listening);
     cell_->setReadOnly(run || session_ || srcLive_->isChecked());
-    cell_->setPlaceholderText(srcLive_->isChecked() ? (session_ ? QStringLiteral("Multiple channels") : QString())
+    cell_->setPlaceholderText(srcLive_->isChecked() ? (session_ ? QStringLiteral("Multiple channels") : QStringLiteral("From the cycler"))
                                                     : QStringLiteral("Cell name"));
 }
 

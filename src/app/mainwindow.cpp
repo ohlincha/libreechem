@@ -315,6 +315,13 @@ MainWindow::MainWindow() {
     });
     connect(instrumentBox_, &QComboBox::currentIndexChanged, this, [this] { updateHeader(); });
     connect(setup_, &SetupView::startRequested, this, &MainWindow::startRun);
+    connect(measure_, &MeasureView::startRequested, this, &MainWindow::startRun);
+    connect(setup_, &SetupView::stopRequested, this, [this] {
+        if (runner_) runner_->stop();
+    });
+    connect(setup_, &SetupView::finishStepRequested, this, [this] {
+        if (runner_) runner_->finishStep();
+    });
     connect(measure_, &MeasureView::stopRequested, this, [this] {
         if (runner_) runner_->stop();
     });
@@ -435,6 +442,8 @@ void MainWindow::updateHeader() {
     else if (!inst_->simulated() && !echem::G1010Instrument::experimentsEnabled())
         setup_->setCanStart(false, QStringLiteral("Measurements on the Interface 1010E are not available in this version."));
     else setup_->setCanStart(!running, running ? QStringLiteral("A run is in progress.") : QString());
+    setup_->setRunning(running);
+    measure_->setCanStart(inst_ && !running && (inst_->simulated() || echem::G1010Instrument::experimentsEnabled()));
     QStringList left;
     if (inst_) {
         left << inst_->name();
