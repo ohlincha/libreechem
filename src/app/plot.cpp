@@ -1,3 +1,5 @@
+#include <QSettings>
+#include <QApplication>
 #include "app/plot.h"
 
 #include <QFontDatabase>
@@ -356,8 +358,9 @@ void Plot::paintEvent(QPaintEvent *) {
             p.setPen(fg);
             p.drawText(QPointF(px(q.x()) + 10, py(q.y(), s.rightAxis) + 18), s.text[i]);
         }
-        if (!s.markers) continue;
-        const double rad = s.size > 0 ? s.size : s.pts.size() > 400 ? 1.6 : 3.2;
+        const bool asPoints = !s.markers && s.line && showPoints();   // Settings ▸ Show measured points
+        if (!s.markers && !asPoints) continue;
+        const double rad = s.size > 0 ? s.size : asPoints || s.pts.size() > 400 ? (s.pts.size() > 2000 ? 1.4 : 2.2) : 3.2;
         for (int i = 0; i < s.pts.size(); ++i) {
             const QPointF q = s.pts[i];
             if (!usable(q)) continue;
@@ -380,6 +383,12 @@ void Plot::paintEvent(QPaintEvent *) {
                 p.drawEllipse(z, rad + 3, rad + 3);
             }
         }
+    }
+    if (m_latestOn && usable(m_latest)) {   // the latest point, on top of everything
+        const QPointF z(px(m_latest.x()), py(m_latest.y(), m_latestRight));
+        p.setPen(QPen(QColor(230, 40, 40), 2.2));
+        p.setBrush(Qt::NoBrush);
+        p.drawEllipse(z, 7, 7);
     }
     p.setClipping(false);
     // legend on a box, in the corner with the fewest data under it (top left when that is free); entries wrap onto
@@ -546,4 +555,27 @@ void Plot::mouseReleaseEvent(QMouseEvent *e) {
 void Plot::mouseDoubleClickEvent(QMouseEvent *e) {
     if (m_interactive && e->button() == Qt::LeftButton && area().contains(e->position())) resetView();
     else QWidget::mouseDoubleClickEvent(e);
+}
+
+void Plot::setLatest(bool on, QPointF at, bool rightAxis) {
+    m_latestOn = on;
+    m_latest = at;
+    m_latestRight = rightAxis;
+    update();
+}
+
+namespace {
+int g_points = -1;   // -1: not read yet
+}
+
+bool Plot::showPoints() {
+    if (g_points < 0) g_points = QSettings().value(QStringLiteral("gui/showPoints"), false).toBool() ? 1 : 0;
+    return g_points == 1;
+}
+
+void Plot::setShowPoints(bool on) {
+    g_points = on ? 1 : 0;
+    QSettings().setValue(QStringLiteral("gui/showPoints"), on);
+    for (QWidget *w : QApplication::allWidgets())
+        if (auto *pl = qobject_cast<Plot *>(w)) pl->update();
 }

@@ -86,6 +86,19 @@ struct Point {
                                            // v is the staircase potential, i the difference current
 };
 
+// a rest until stable: how it stands (the rule both the instrument and the simulator end the rest by: the change of
+// potential over the last minute, per minute, below the limit, once a minute has passed)
+struct SettleState {
+    double elapsed = 0;            // s since the rest began
+    double limit = 0;              // mV/min
+    double drift = kNaN;           // mV/min over the last minute (NaN before a minute of points)
+    double spread = kNaN;          // mV: highest minus lowest potential over the last minute (how much it fluctuates)
+    double potential = kNaN;       // V, the last point
+    bool minimumMet = false;       // a minute has passed
+    bool stable = false;           // both: the rest is about to end
+};
+SettleState settleState(const QVector<Point> &pts, double limitMvPerMin);
+
 class Instrument {
 public:
     virtual ~Instrument() = default;

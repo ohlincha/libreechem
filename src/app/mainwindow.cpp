@@ -259,11 +259,12 @@ MainWindow::MainWindow() {
     auto *sl = new QHBoxLayout(segment);
     sl->setContentsMargins(4, 4, 4, 4);
     sl->setSpacing(2);
-    for (const QString &t : {QStringLiteral("Set up"), QStringLiteral("Measure"), QStringLiteral("Results")}) {
+    // the main steps, numbered as the work runs: set up, measure, look at the results
+    for (const QString &t : {QStringLiteral("1  Set up"), QStringLiteral("2  Measure"), QStringLiteral("3  Results")}) {
         auto *b = new QPushButton(t, segment);
         b->setProperty("seg", true);
         b->setCheckable(true);
-        b->setMinimumWidth(92);
+        b->setMinimumWidth(120);
         const int v = int(seg_.size());
         connect(b, &QPushButton::clicked, this, [this, v] { showView(v); });
         sl->addWidget(b);
@@ -352,7 +353,8 @@ MainWindow::MainWindow() {
                            {QStringLiteral("instrument"), instrumentBox_->currentText()},
                            {QStringLiteral("connection"), pill_->text().remove(QRegularExpression(QStringLiteral("<[^>]*>")))
                                                               .replace(QStringLiteral("&nbsp;"), QStringLiteral(" ")).simplified()},
-                           {QStringLiteral("running"), bool(runner_ && runner_->running())}};
+                           {QStringLiteral("running"), bool(runner_ && runner_->running())},
+                           {QStringLiteral("rest"), measure_->waitState()}};
     };
     auto *help = menuBar()->addMenu(QStringLiteral("&Help"));
     QAction *h = help->addAction(QStringLiteral("Help for this method"), this, [this] { HelpWindow::show(page()->helpTopic(), this); });

@@ -927,6 +927,46 @@ Result cyclicVoltammetry(const CvInput &in, CvDetail *detail) {
         else if (!shares.isEmpty()) first << shares.takeFirst();
     }
     r.values = first + rest + diff + shares + peaks;
+    // no peaks and every voltammogram a straight line through its points: a resistor (a dummy cell, a calibration
+    // resistor); its resistance is the result, not a failure (12-19, the 2 kOhm cell)
+    if (r.values.isEmpty()) {
+        bool straight = !rows.isEmpty();
+        double rSum = 0, rSq = 0;
+        int nR = 0;
+        for (const Curve &c : rows) {
+            double sx = 0, sy = 0, sxx = 0, sxy = 0, syy = 0;
+            int n = 0;
+            for (int k = 0; k < c.v.size() && k < c.i.size(); ++k) {
+                const double x = c.v[k], y = c.i[k];
+                if (!std::isfinite(x) || !std::isfinite(y)) continue;
+                sx += x, sy += y, sxx += x * x, sxy += x * y, syy += y * y;
+                ++n;
+            }
+            if (n < 20) {
+                straight = false;
+                break;
+            }
+            const double vx = sxx - sx * sx / n, vy = syy - sy * sy / n, cxy = sxy - sx * sy / n;
+            const double r2 = vx > 0 && vy > 0 ? cxy * cxy / (vx * vy) : 0;
+            const double slope = vx > 0 ? cxy / vx : 0;   // A/V
+            if (!(r2 > 0.9995) || !(slope > 0)) {
+                straight = false;
+                break;
+            }
+            rSum += 1 / slope, rSq += 1 / (slope * slope), ++nR;
+        }
+        if (straight && nR > 0) {
+            const double mean = rSum / nR;
+            const double sd = nR > 1 ? std::sqrt(std::max(0.0, (rSq - rSum * rSum / nR) / (nR - 1))) : 0;
+            r.values << Quantity{QStringLiteral("Resistance (straight line)"), QStringLiteral("Ω"), mean, sd};
+            r.findings.erase(std::remove_if(r.findings.begin(), r.findings.end(),
+                                            [](const Finding &f) { return f.text.contains(QStringLiteral("No peak: ")); }),
+                             r.findings.end());
+            r.findings << make(Finding::Note,
+                               QStringLiteral("The voltammogram is a straight line: the cell behaves as a resistor of %1 Ω "
+                                              "(a dummy cell or resistor). No peaks are expected.").arg(mean, 0, 'g', 5));
+        }
+    }
     if (r.values.isEmpty())
         r.findings << make(Finding::Stop, QStringLiteral("No peak found in any voltammogram."),
                            QStringLiteral("A peak needs the current to fall again before the vertex: extend the potential range."));

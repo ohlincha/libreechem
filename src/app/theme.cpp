@@ -1,4 +1,5 @@
 #include "app/theme.h"
+#include "app/plot.h"
 #include <QAction>
 #include <QActionGroup>
 #include <QMenu>
@@ -177,4 +178,9 @@ void Theme::addAppearanceMenu(QMenuBar *bar, QWidget *window) {
             window->update();
         });
     }
+    // every plot: a marker at each measured point (on top of the line)
+    QAction *pts = settings->addAction(QStringLiteral("Show measured &points"));
+    pts->setCheckable(true);
+    pts->setChecked(Plot::showPoints());
+    QObject::connect(pts, &QAction::toggled, window, [](bool on) { Plot::setShowPoints(on); });
 }

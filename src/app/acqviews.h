@@ -1,4 +1,6 @@
 #pragma once
+class QTimer;
+#include <QJsonObject>
 // Set up (a method as a sequence of steps, the cell, the selected step's settings, Start) and Measure (the run: live
 // plot, log, the steps with their progress, Finish step now / Stop).
 #include "app/runner.h"
@@ -41,12 +43,16 @@ public:
 signals:
     void startRequested();
 
+protected:
+    bool eventFilter(QObject *o, QEvent *e) override;   // Down in the method search moves into the list
+
 private:
     void rebuildSteps();
     void rebuildSettings();
     void updateChecks();
     int current() const;
     QListWidget *methods_, *steps_;
+    QLineEdit *methodSearch_ = nullptr;
     QLabel *seqTitle_, *seqInfo_, *checks_, *stepTitle_, *startWhy_;
     QWidget *settings_;
     QFormLayout *form_ = nullptr;
@@ -66,6 +72,7 @@ public:
     void attach(Runner *r);
     void end(bool completed, const QString &error);
     QString readings() const { return readings_; }   // "E 10.00 mV · I 30.81 µA" for the status bar
+    QJsonObject waitState() const;   // a rest until stable: how it stands (empty otherwise); for remote status
 signals:
     void stopRequested();
     void finishStepRequested();
@@ -78,7 +85,12 @@ private:
     void log(const QString &t);
     void redraw();
     void markSteps();
+    void showSettle();
     echem::Sequence seq_;
+    QWidget *settleBox_ = nullptr;
+    QTimer *drawLater_ = nullptr;   // the last points of a burst drawn too (the redraw is throttled)
+    bool running_ = false;
+    QLabel *settle_ = nullptr;
     QLabel *runTitle_, *runStep_, *plotTitle_, *plotInfo_, *cellTitle_, *cellInfo_, *instrument_;
     QProgressBar *runBar_;
     QListWidget *stepList_;
