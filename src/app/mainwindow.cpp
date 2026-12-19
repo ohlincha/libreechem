@@ -657,12 +657,9 @@ void MainWindow::refresh() {
     } else if (r.values.isEmpty() && !blocks(r.findings)) {
         headline_->setText(QStringLiteral("Incomplete"));
     } else if (!r.reportable() && !blocks(r.findings)) {
-        headline_->setText(QStringLiteral("<span style='color:#be1e1e'>No result</span> "
-                                          "<span style='font-weight:normal;font-size:small'>— the value could not be worked out "
-                                          "from these inputs</span>"));
+        headline_->setText(QStringLiteral("<span style='color:#be1e1e'>No result</span>"));
     } else if (!r.reportable()) {
-        headline_->setText(QStringLiteral("<span style='color:#be1e1e'>Not reportable</span> "
-                                          "<span style='font-weight:normal;font-size:small'>— the reasons are listed</span>"));
+        headline_->setText(QStringLiteral("<span style='color:#be1e1e'>Not reportable</span>"));
     } else {
         const Quantity &q = r.values.first();
         const QString who = p->sample().isEmpty() ? QString() : QStringLiteral(" <span style='font-weight:normal'>(%1)</span>").arg(esc(p->sample()));
@@ -685,8 +682,7 @@ void MainWindow::refresh() {
         for (const Finding &f : r.findings) stops += f.level == Finding::Stop, warns += f.level == Finding::Warning;
         const Theme &th = Theme::current();
         if (stops)
-            html += QStringLiteral("<p style='margin:0 0 8px 0;font-size:15px'><b style='color:%1'>Not usable.</b> "
-                                   "Each point in red says what to change before measuring again.</p>").arg(th.bad.name());
+            html += QStringLiteral("<p style='margin:0 0 8px 0;font-size:15px'><b style='color:%1'>Not usable.</b></p>").arg(th.bad.name());
         else if (warns && r.reportable())
             html += QStringLiteral("<p style='margin:0 0 8px 0;font-size:15px'><b style='color:%1'>Usable, with care.</b> "
                                    "Report the warnings with the value.</p>").arg(th.warn.name());
