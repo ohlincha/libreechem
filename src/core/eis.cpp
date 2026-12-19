@@ -373,8 +373,11 @@ Choice chooseCircuit(const Spectrum &s, double fmin, double fmax) {
     Choice best;
     double bestBic = std::numeric_limits<double>::max();
     bool bestDetermined = false;
+    // simplest first: a resistor (a dummy cell, a calibration resistor; 12-19 a 2 kOhm cell got R0-p(R1,Q1)-p(R2,Q2)
+    // with R0 at 1e-305), a resistor with a capacitor across or in series, then the electrochemical shapes
     static const QStringList candidates = {
-        QStringLiteral("R0-Q1"),          QStringLiteral("R0-p(R1,Q1)"),          QStringLiteral("R0-p(R1,Q1)-Q2"),
+        QStringLiteral("R0"),             QStringLiteral("p(R0,C1)"),             QStringLiteral("R0-C1"),
+        QStringLiteral("R0-p(R1,C1)"),    QStringLiteral("R0-Q1"),          QStringLiteral("R0-p(R1,Q1)"),          QStringLiteral("R0-p(R1,Q1)-Q2"),
         QStringLiteral("R0-p(R1,Q1)-W1"), QStringLiteral("R0-p(R1-W1,Q1)"),       QStringLiteral("R0-p(R1,Q1)-p(R2,Q2)"),
         QStringLiteral("R0-p(R1,Q1)-p(R2,Q2)-Q3"), QStringLiteral("R0-p(R1,Q1)-p(R2,Q2)-W1")};
     for (const QString &text : candidates) {
@@ -387,9 +390,12 @@ Choice chooseCircuit(const Spectrum &s, double fmin, double fmax) {
         if (!r.ok || !(r.chi2 >= 0)) continue;
         const int npts = 2 * r.points, k = int(start.size());
         const double bic = npts * std::log(std::max(r.chi2, 1e-300) / npts) + k * std::log(double(npts));
-        bool determined = r.determined && r.converged;   // the same limits as checkFit
+        // determined (the same limits as checkFit) and adequate (within 5 % on average): a resistor fitted to an arc is
+        // determined but not adequate
+        bool determined = r.determined && r.converged && r.meanError < 0.05;
         for (const Parameter &p : r.params)
-            if (!p.fixed && (p.kind == Parameter::Positive ? !(p.error <= 0.5 * p.value) : !(p.error <= 0.1))) determined = false;
+            if (!p.fixed && (p.atLimit || (p.kind == Parameter::Positive ? !(p.error <= 0.5 * p.value) : !(p.error <= 0.1))))
+                determined = false;
         // a circuit whose parameters are all determined beats one that is not; then the lower BIC
         if ((determined && !bestDetermined) || (determined == bestDetermined && bic < bestBic)) {
             bestBic = bic;

@@ -1,5 +1,8 @@
 #include "circuitview.h"
 #include "app/sispinbox.h"
+#include "app/format.h"
+#include <QHash>
+#include <QRegularExpression>
 #include "app/pages.h"
 #include "app/transientpages.h"
 #include "app/corrosionpages.h"
@@ -36,6 +39,50 @@
 using namespace echem;
 
 static constexpr double kPi = 3.14159265358979323846;
+
+namespace {
+// a fitted parameter as a person writes it: an SI prefix on its unit, the uncertainty in the same unit and rounded to
+// one or two digits, the value to the same place ("2000.09 Ω" ± "0.18 Ω", "2.5 pF" ± "0.2 pF"); a value run to zero
+// at a bound reads 0 (not 9.86e-305)
+std::pair<QString, QString> fitParamText(const echem::Parameter &p) {
+    const bool prefixed = !p.unit.isEmpty() && p.kind == echem::Parameter::Positive;
+    if (p.atLimit && std::abs(p.value) < 1e-30) return {prefixed ? QStringLiteral("0 ") + p.unit : QStringLiteral("0"), QString()};
+    if (!prefixed) {
+        if (p.error > 0 && std::isfinite(p.error)) {
+            const QStringList t = formatValue(echem::Quantity{QString(), QString(), p.value, p.error}).split(QStringLiteral(" ± "));
+            if (t.size() == 2 && !t[0].contains(QLatin1Char('(')))
+                return {t[0], t[1]};
+        }
+        return {QString::number(p.value, 'g', 5), QString::number(p.error, 'g', 2)};
+    }
+    static const char *const names[] = {"p", "n", "µ", "m", "", "k", "M", "G"};
+    const double a = std::abs(p.value);
+    int ex = a != 0 && std::isfinite(a) && (a >= 1e5 || a < 1) ? int(std::floor(std::log10(a) / 3)) * 3 : 0;
+    ex = std::clamp(ex, -12, 9);
+    const double sc = std::pow(10.0, ex);
+    const QString unit = QString::fromUtf8(names[ex / 3 + 4]) + p.unit;
+    if (p.error > 0 && std::isfinite(p.error)) {
+        const QStringList t = formatValue(echem::Quantity{QString(), QString(), p.value / sc, p.error / sc}).split(QStringLiteral(" ± "));
+        if (t.size() == 2 && !t[0].contains(QLatin1Char('(')) && !t[1].contains(QChar(0x00D7)))
+            return {t[0] + QLatin1Char(' ') + unit, t[1] + QLatin1Char(' ') + unit};
+        return {QString::number(p.value / sc, 'g', 5) + QLatin1Char(' ') + unit, QString::number(p.error / sc, 'g', 2) + QLatin1Char(' ') + unit};
+    }
+    return {QString::number(p.value / sc, 'g', 5) + QLatin1Char(' ') + unit, QString()};
+}
+// a value typed into the table: "2000", "2 k", "2.5 pF", "1e-5"
+double parseFitParam(const QString &text, bool *ok) {
+    static const QRegularExpression re(QStringLiteral("^\\s*([-+]?(?:\\d+\\.?\\d*|\\.\\d+)(?:[eE][-+]?\\d+)?)\\s*([pnuµmkMG]?)"));
+    const auto m = re.match(QString(text).replace(QLatin1Char(','), QLatin1Char('.')));
+    *ok = m.hasMatch();
+    if (!*ok) return 0;
+    double v = m.captured(1).toDouble(ok);
+    const QString pre = m.captured(2);
+    // a prefix only when a unit follows it or it stands alone: "2 m" is 2e-3, "2 mΩ" too; "2 S·sⁿ" has none
+    static const QHash<QString, double> scale{{"p", 1e-12}, {"n", 1e-9}, {"u", 1e-6}, {"µ", 1e-6}, {"m", 1e-3}, {"k", 1e3}, {"M", 1e6}, {"G", 1e9}};
+    if (!pre.isEmpty()) v *= scale.value(pre, 1);
+    return v;
+}
+}  // namespace
 
 namespace {
 const QColor cData(31, 102, 180), cFit(220, 110, 20), cSecond(40, 150, 90), cRef(150, 150, 150);
@@ -383,6 +430,15 @@ QVector<View> spectrumViews(const EisData &e, const KkResult &kk, const Circuit 
         lim2.pts << QPointF(lo, -2) << QPointF(hi, -2);
         res.series << re << im << lim << lim2;
     }
+    // a resistor's spectrum is one spot in Nyquist: |Z| first then (the tab shown first)
+    double rlo = INFINITY, rhi = -INFINITY, ilo = INFINITY, ihi = -INFINITY, zmax = 0;
+    for (const cplx &z : e.s.z) {
+        if (!std::isfinite(std::abs(z))) continue;
+        rlo = std::min(rlo, z.real()), rhi = std::max(rhi, z.real());
+        ilo = std::min(ilo, -z.imag()), ihi = std::max(ihi, -z.imag());
+        zmax = std::max(zmax, std::abs(z));
+    }
+    if (e.s.z.size() >= 3 && zmax > 0 && std::max(rhi - rlo, ihi - ilo) < 0.05 * zmax) return {mod, ph, ny, res};
     return {ny, mod, ph, res};
 }
 
@@ -540,6 +596,15 @@ public:
                     lastCircuit_ = circuitText(circuit_);
                     shapeNote_ = QStringLiteral("Circuit chosen as the simplest of %1 that describes the data; change it "
                                                 "if the system calls for another.").arg(ch.tried);
+                    // a resistor (with at most the cables' stray capacitance): say so plainly
+                    if ((ch.circuit == QLatin1String("R0") || ch.circuit == QLatin1String("p(R0,C1)")) && !ch.fit.params.isEmpty()) {
+                        const Parameter &r = ch.fit.params[0];
+                        QString t = QStringLiteral("The cell behaves as a resistor: R = %1 ± %2 Ω; no arcs are expected.")
+                                        .arg(r.value, 0, 'f', r.value >= 100 ? 1 : 3).arg(r.error, 0, 'g', 2);
+                        if (ch.fit.params.size() > 1)
+                            t += QStringLiteral(" C1 (%1 pF) is stray capacitance, e.g. the cables'.").arg(ch.fit.params[1].value * 1e12, 0, 'g', 2);
+                        shapeNote_ = t;
+                    }
                 }
             }
             recompute();
@@ -577,7 +642,7 @@ public:
                 else fixed_.remove(name);
             } else if (it->column() == 1) {
                 bool ok = false;
-                const double v = it->text().toDouble(&ok);
+                const double v = parseFitParam(it->text(), &ok);
                 Parameter::Kind kind = Parameter::Positive;
                 for (const Parameter &p : c_.parameters())
                     if (p.name == name) kind = p.kind;
@@ -705,10 +770,11 @@ private:
                 n->setText(subscriptNames(p.name));
                 n->setToolTip(p.unit);
                 n->setFlags(Qt::ItemIsEnabled);
-                auto *v = new QTableWidgetItem(fit_.ok ? QString::number(p.value, 'g', 5) : QString());
+                const auto [vt, et] = fitParamText(p);
+                auto *v = new QTableWidgetItem(fit_.ok ? vt : QString());
                 auto *e = new QTableWidgetItem(!fit_.ok || p.fixed ? QString()
                                                : p.atLimit                  ? QStringLiteral("at limit")
-                                               : p.error > 0                ? QString::number(p.error, 'g', 2)
+                                               : p.error > 0                ? et
                                                                             : QStringLiteral("—"));
                 e->setFlags(Qt::ItemIsEnabled);
                 if (fit_.ok && !result_.reportable()) {   // shown for diagnosis only

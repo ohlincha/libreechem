@@ -1181,13 +1181,14 @@ void MeasureView::redraw() {
     case Technique::Eis: {
         bool bode = eisView_ == 2;
         if (eisView_ == 0 && pts_.size() >= 3) {   // automatic: Bode when the points cluster on one spot
-            double lo = INFINITY, hi = -INFINITY, zmax = 0;
+            double rlo = INFINITY, rhi = -INFINITY, ilo = INFINITY, ihi = -INFINITY, zmax = 0;
             for (const Point &p : pts_) {
-                for (double v : {p.z.real(), -p.z.imag()})
-                    if (std::isfinite(v)) lo = std::min(lo, v), hi = std::max(hi, v);
+                if (!std::isfinite(std::abs(p.z))) continue;
+                rlo = std::min(rlo, p.z.real()), rhi = std::max(rhi, p.z.real());
+                ilo = std::min(ilo, -p.z.imag()), ihi = std::max(ihi, -p.z.imag());
                 zmax = std::max(zmax, std::abs(p.z));
             }
-            bode = zmax > 0 && hi - lo < 0.05 * zmax;
+            bode = zmax > 0 && std::max(rhi - rlo, ihi - ilo) < 0.05 * zmax;
         }
         nyquistBtn_->setChecked(!bode);
         bodeBtn_->setChecked(bode);

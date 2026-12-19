@@ -114,6 +114,7 @@ QLabel *labelOf(QWidget *field) {
 
 QString textOf(const QWidget *w) {
     if (auto *b = qobject_cast<const QAbstractButton *>(w)) return b->text().isEmpty() ? b->toolTip() : b->text();
+    if (auto *c = qobject_cast<const QComboBox *>(w)) return c->currentText();   // a choice answers to what it shows
     return {};
 }
 
@@ -541,6 +542,33 @@ QJsonObject RemoteControl::handle(const QJsonObject &req) {
         o[QStringLiteral("path")] = path;
         return o;
     }
+    if (cmd == QLatin1String("connect")) {   // {"cmd":"connect","instrument":"Interface 1010E"}: pick it, then Connect
+        QComboBox *pick = window_->findChild<QComboBox *>(QStringLiteral("instrumentPicker"));
+        if (!pick) return fail(QStringLiteral("this program has no instrument picker"));
+        const QString want = plain(req.value(QStringLiteral("instrument")).toString());
+        int hit = -1;
+        QJsonArray items;
+        for (int k = 0; k < pick->count(); ++k) {
+            items << pick->itemText(k);
+            if (!want.isEmpty() && plain(pick->itemText(k)).startsWith(want)) hit = hit < 0 ? k : hit;
+        }
+        if (hit < 0) {
+            QJsonObject o = fail(QStringLiteral("no instrument matches; choose one of \"items\""));
+            o[QStringLiteral("items")] = items;
+            return o;
+        }
+        pick->setCurrentIndex(hit);
+        QAbstractButton *button = nullptr;
+        for (QAbstractButton *b : window_->findChildren<QAbstractButton *>())
+            if (b->isVisible() && plain(b->text()) == QLatin1String("connect")) button = b;
+        if (!button) return fail(QStringLiteral("picked %1, but no Connect button is shown (connected already?)").arg(pick->currentText()));
+        flash(button);
+        QPointer<QAbstractButton> pb = button;
+        QTimer::singleShot(0, this, [pb] { if (pb) pb->click(); });
+        QJsonObject o = ok();
+        o[QStringLiteral("instrument")] = pick->currentText();
+        return o;
+    }
     if (cmd == QLatin1String("zoom")) {   // {"cmd":"zoom","plot":0,"reset":true} or "x":[x0,x1],"y":[y0,y1]; no "plot": list them
         QList<Plot *> plots;
         for (Plot *pl : activeWindow()->findChildren<Plot *>())
@@ -571,5 +599,5 @@ QJsonObject RemoteControl::handle(const QJsonObject &req) {
     }
     if (commandHook)
         if (const auto r = commandHook(req)) return *r;
-    return fail(QStringLiteral("unknown command; known: status, list, click, set, menu, open, screenshot, zoom"));
+    return fail(QStringLiteral("unknown command; known: status, list, click, set, menu, open, screenshot, zoom, connect"));
 }
