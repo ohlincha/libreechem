@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(LibreEchem VERSION 0.7.25 LANGUAGES CXX)
+project(LibreEchem VERSION 0.7.26 LANGUAGES CXX)
 
 # LibreEchem: open software for electrochemistry. So far: DTA Converter (Gamry .DTA -> Excel/CSV).
 # Layout:  src/core  data files and their export (Qt Core): shared with the coming LibreEchem program
@@ -64,7 +64,7 @@ if(LIBREECHEM_GUI)
   endif()
   # LibreCycler: battery cycling; shares the core and the plot, theme and number formatting with LibreEchem
   file(GLOB CYCLER_SOURCES CONFIGURE_DEPENDS src/cycler/*.cpp src/cycler/*.h)
-  qt_add_executable(librecycler WIN32 MACOSX_BUNDLE ${CYCLER_SOURCES} src/app/plot.cpp src/app/plot.h src/app/theme.cpp
+  qt_add_executable(librecycler WIN32 MACOSX_BUNDLE ${CYCLER_SOURCES} src/app/plot.cpp src/app/plot.h src/app/sispinbox.cpp src/app/sispinbox.h src/app/theme.cpp
                     src/app/theme.h src/app/format.cpp src/app/format.h)
   qt_add_resources(librecycler cyclericon PREFIX "/" BASE resources FILES resources/icon.png resources/theme.qss
                    resources/fonts/Inter-Regular.ttf resources/fonts/Inter-Medium.ttf resources/fonts/Inter-SemiBold.ttf
