@@ -27,6 +27,7 @@
 #include <QRadioButton>
 #include <QSettings>
 #include <QSpinBox>
+#include <QPainter>
 #include <QStandardPaths>
 #include <QStatusBar>
 #include <QTextBrowser>
@@ -37,11 +38,33 @@
 using namespace echem;
 
 namespace {
-// a path or file name that may wrap at its separators (a zero-width space after each)
-QString breakable(QString s) {
-    for (const QChar c : {QChar('\\'), QChar('/'), QChar('-'), QChar('_')}) s.replace(c, QString(c) + QChar(0x200B));
-    return s;
-}
+// one line, never wrapped or cut at the bottom: too long a text is shortened in the middle, the whole text in the
+// tooltip (wrapped labels in the form lost their second line on the BTS PC)
+class OneLineLabel : public QLabel {
+public:
+    using QLabel::QLabel;
+    QSize minimumSizeHint() const override { return {fontMetrics().averageCharWidth() * 6, QLabel::minimumSizeHint().height()}; }
+    QSize sizeHint() const override { return {fontMetrics().horizontalAdvance(text()) + 4, QLabel::sizeHint().height()}; }
+
+protected:
+    void paintEvent(QPaintEvent *) override {
+        QPainter p(this);
+        const QRect r = contentsRect();
+        const QString shown = fontMetrics().elidedText(text(), elide_, r.width());
+        setToolTip(shown == text() ? fullTip_ : (fullTip_.isEmpty() ? text() : fullTip_));
+        p.setPen(palette().color(foregroundRole()));
+        p.drawText(r, Qt::AlignLeft | Qt::AlignVCenter, shown);
+    }
+
+public:
+    void setTip(const QString &t) { fullTip_ = t; }
+    void setElide(Qt::TextElideMode m) { elide_ = m; }
+
+private:
+    QString fullTip_;
+    Qt::TextElideMode elide_ = Qt::ElideMiddle;
+};
+
 QLabel *section(const QString &t, QWidget *p) {
     auto *l = new QLabel(t.toUpper(), p);
     l->setProperty("role", "section");
@@ -265,16 +288,15 @@ QWidget *CyclerWindow::buildRight() {
     lb->addWidget(section(QStringLiteral("Live session"), liveBox_));
     liveDetails_ = new QFormLayout;
     liveDetails_->setContentsMargins(0, 4, 0, 0);
-    liveDetails_->setRowWrapPolicy(QFormLayout::WrapLongRows);   // a long path goes below its label, never cuts it
+    liveDetails_->setRowWrapPolicy(QFormLayout::DontWrapRows);
+    liveDetails_->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
     auto *mode = new QLabel(QStringLiteral("Listen · Receive only"), liveBox_);
-    liveSource_ = new QLabel(QStringLiteral("—"), liveBox_);
-    liveRec_ = new QLabel(QStringLiteral("—"), liveBox_);
-    liveUnknown_ = new QLabel(QStringLiteral("—"), liveBox_);
-    liveBts_ = new QLabel(QStringLiteral("—"), liveBox_);
-    for (QLabel *x : {liveSource_, liveRec_, liveUnknown_, liveBts_}) {
-        x->setWordWrap(true);
-        x->setTextInteractionFlags(Qt::TextSelectableByMouse);
-    }
+    liveSource_ = new OneLineLabel(QStringLiteral("—"), liveBox_);
+    liveRec_ = new OneLineLabel(QStringLiteral("—"), liveBox_);
+    liveUnknown_ = new OneLineLabel(QStringLiteral("—"), liveBox_);
+    liveBts_ = new OneLineLabel(QStringLiteral("—"), liveBox_);
+    static_cast<OneLineLabel *>(liveRec_)->setElide(Qt::ElideLeft);   // a recording's time and number are at its end
+    for (QLabel *x : {liveSource_, liveRec_, liveUnknown_, liveBts_}) x->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     liveDetails_->addRow(mode);
     liveDetails_->addRow(QStringLiteral("Source"), liveSource_);
     liveDetails_->addRow(QStringLiteral("Recording"), liveRec_);
@@ -593,8 +615,11 @@ void CyclerWindow::startSession(const LiveSession::Options &options) {
     cell_->clear();
     const QString speed = o.speed > 0 ? QStringLiteral("× %1").arg(o.speed) : QStringLiteral("as fast as possible");
     if (o.source == LiveSession::Network) {
-        liveSource_->setText(QStringLiteral("%1, port %2").arg(o.ifaceLabel).arg(o.port));
-        liveRec_->setText(breakable(QDir::toNativeSeparators(o.recordDir)));
+        // the address and port; the interface's name only in the tooltip ("Ethernet — 192.168.1.250" → 192.168.1.250)
+        const QString addr = o.ifaceLabel.section(QStringLiteral(" — "), -1).trimmed();
+        liveSource_->setText(QStringLiteral("%1, port %2").arg(addr).arg(o.port));
+        static_cast<OneLineLabel *>(liveSource_)->setTip(QStringLiteral("%1, port %2").arg(o.ifaceLabel).arg(o.port));
+        liveRec_->setText(QDir::toNativeSeparators(o.recordDir));
     } else if (o.source == LiveSession::Replay) {
         liveSource_->setText(QStringLiteral("%1 (%2)").arg(QFileInfo(o.path).fileName(), speed));
         liveRec_->setText(QStringLiteral("—"));
@@ -606,7 +631,7 @@ void CyclerWindow::startSession(const LiveSession::Options &options) {
     // short in the panel (its last folder); the whole path in the tooltip
     liveBts_->setText(o.btsDir.isEmpty() ? QStringLiteral("not found on this PC")
                                          : QStringLiteral("found (%1)").arg(QDir(o.btsDir).dirName()));
-    liveBts_->setToolTip(QDir::toNativeSeparators(o.btsDir));
+    static_cast<OneLineLabel *>(liveBts_)->setTip(QDir::toNativeSeparators(o.btsDir));
     updateBanner();
     statusLeft_->setText(sessionEmpty_);
     statusRight_->clear();
@@ -690,8 +715,8 @@ void CyclerWindow::pollLive() {
     if (o.source == LiveSession::Network) {
         const QString rec = session_->recordingFile();
         if (!rec.isEmpty()) {
-            liveRec_->setText(breakable(QFileInfo(rec).fileName()));
-            liveRec_->setToolTip(QDir::toNativeSeparators(rec));
+            liveRec_->setText(QFileInfo(rec).completeBaseName());
+            static_cast<OneLineLabel *>(liveRec_)->setTip(QDir::toNativeSeparators(rec));
             statusRight_->setText(QFileInfo(rec).fileName());
             statusRight_->setToolTip(QDir::toNativeSeparators(rec));
         }

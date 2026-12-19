@@ -163,12 +163,16 @@ RunView::RunView(const QString &name, bool live, QWidget *parent) : QWidget(pare
     plot_->setPlaceholder(QStringLiteral("Waiting for records."));
     tree_ = new QTreeWidget(split);
     tree_->setObjectName(QStringLiteral("cycleTree"));
-    tree_->setHeaderLabels({QStringLiteral("Cycle / step"), QStringLiteral("Chg mAh"), QStringLiteral("Disch mAh"),
-                            QStringLiteral("Chg mAh/g"), QStringLiteral("Disch mAh/g"), QStringLiteral("CE %"),
-                            QStringLiteral("Time (h:mm)"), QStringLiteral("Voltage (V)")});
-    tree_->header()->setSectionResizeMode(QHeaderView::Interactive);
-    const int widths[] = {174, 72, 81, 83, 91, 48, 101, 105};
-    for (int k = 0; k < int(std::size(widths)); ++k) tree_->setColumnWidth(k, widths[k]);
+    // two-line headers and columns that share the pane's width: every column stays visible on a small screen
+    tree_->setHeaderLabels({QStringLiteral("Cycle / step"), QStringLiteral("Chg\nmAh"), QStringLiteral("Disch\nmAh"),
+                            QStringLiteral("Chg\nmAh/g"), QStringLiteral("Disch\nmAh/g"), QStringLiteral("CE\n%"),
+                            QStringLiteral("Time\n(h:mm)"), QStringLiteral("Voltage\n(V)")});
+    tree_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    tree_->header()->setMinimumSectionSize(36);
+    tree_->header()->setSectionResizeMode(QHeaderView::Stretch);
+    tree_->header()->setSectionResizeMode(0, QHeaderView::Interactive);
+    tree_->header()->setSectionResizeMode(7, QHeaderView::ResizeToContents);
+    tree_->setColumnWidth(0, 150);
     for (int k = 1; k < tree_->columnCount(); ++k)
         tree_->headerItem()->setTextAlignment(k, Qt::AlignRight | Qt::AlignVCenter);
     tree_->headerItem()->setToolTip(6, QStringLiteral("Charge / discharge time per cycle, elapsed time per step."));
@@ -351,6 +355,9 @@ void RunView::updateTree(const QVector<CycleSteps> &rows) {
     const int scroll = tree_->verticalScrollBar()->value();
     tree_->setUpdatesEnabled(false);
     const double scale = det_.massG > 0 ? 1e3 / det_.massG : kNaN;
+    // mAh/g only with an active mass: without one these columns hold only dashes and take room the others need
+    tree_->setColumnHidden(3, !(det_.massG > 0));
+    tree_->setColumnHidden(4, !(det_.massG > 0));
     const auto recordId = [this](int k) { return data_.seq.value(k, k + 1); };
     // the cycle's mean charge / discharge voltage (energy over charge): with the CE, what the energy efficiency rests on
     const auto meanVoltages = [this](int cycle) {
