@@ -87,7 +87,9 @@ private:
     QLabel *simBanner_ = nullptr, *statusLeft_ = nullptr, *statusRight_ = nullptr, *finish_ = nullptr;
     QList<QWidget *> scheduleWidgets_;
     QRadioButton *srcSim_ = nullptr, *srcLive_ = nullptr;
-    QWidget *scheduleBox_ = nullptr, *liveBox_ = nullptr;
+    QWidget *scheduleBox_ = nullptr, *liveBox_ = nullptr, *summaryBox_ = nullptr;
+    class QLabel *summary_ = nullptr;   // the open test as a whole: verdict, key numbers, its warnings
+    void updateSummary();
     QFormLayout *liveDetails_ = nullptr;
     QLabel *liveSource_ = nullptr, *liveRec_ = nullptr, *liveUnknown_ = nullptr, *liveBts_ = nullptr;
     QAction *replayAct_ = nullptr;

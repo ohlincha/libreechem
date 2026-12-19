@@ -25,6 +25,7 @@ public:
                  const QVector<echem::Finding> &liveFindings = {});
     void showView(int view);
     void renderFindings();
+    QString summaryHtml() const { return summary_; }   // for the Summary box at the right
     void saveNative();
     void exportForAi();
     QString aiSummary() const;
@@ -32,6 +33,7 @@ public:
 
 signals:
     void message(const QString &text);
+    void summaryChanged();
 
 private:
     void analyse();
@@ -54,6 +56,7 @@ private:
     echem::CyclingDetail det_;
     QVector<echem::PeakTrack> tracks_;
     echem::Result result_;
+    QString summary_;
     bool unfinished_ = false, massEdited_ = false, initialCycleExpanded_ = false;
     bool manualRange_ = false, dqCycleEdited_ = false;
     int firstCycle_ = 0, lastCycle_ = 0, manualFirst_ = 0, manualLast_ = 0;

@@ -314,30 +314,31 @@ void RunView::setData(CyclerData data, const QStringList &files, bool unfinished
 // the findings that concern the tab shown first, then those about the whole test (12-19: fade and formation warnings
 // read as if they were about the rate plot)
 void RunView::renderFindings() {
+    // each tab shows its own findings, then those about the whole test (data, formation, mass); findings that belong
+    // to another tab are left out there (12-19: "if I have fade open, I'd expect the warnings to focus on that")
     const Theme &t = Theme::current();
     const int view = views_->tabData(views_->currentIndex()).toInt();
-    QStringList keys;
-    switch (view) {
-    case VRate: keys = {QStringLiteral("rate"), QStringLiteral("current changes"), QStringLiteral("currents"), QStringLiteral("recover")}; break;
-    case VCapacity:
-    case VFade: keys = {QStringLiteral("fade"), QStringLiteral("retention"), QStringLiteral("reference"), QStringLiteral("trend"),
-                        QStringLiteral("capacity rises"), QStringLiteral("80 %"), QStringLiteral("formation")}; break;
-    case VEfficiency: keys = {QStringLiteral("coulombic"), QStringLiteral("efficiency"), QStringLiteral("formation")}; break;
-    case VResistance: keys = {QStringLiteral("resistance")}; break;
-    case VDqdv:
-    case VPeaks: keys = {QStringLiteral("dq/dv"), QStringLiteral("peak")}; break;
-    case VProfiles: keys = {QStringLiteral("voltage"), QStringLiteral("hysteresis")}; break;
-    default: break;
-    }
-    auto concerns = [&](const Finding &f) {
+    static const QVector<QPair<QVector<int>, QStringList>> topics{
+        {{VRate}, {QStringLiteral("rate"), QStringLiteral("current changes"), QStringLiteral("currents"), QStringLiteral("recover")}},
+        {{VCapacity, VFade}, {QStringLiteral("fade"), QStringLiteral("retention"), QStringLiteral("reference"), QStringLiteral("trend"),
+                              QStringLiteral("capacity rises"), QStringLiteral("80 %")}},
+        {{VEfficiency}, {QStringLiteral("coulombic"), QStringLiteral("efficiency")}},
+        {{VResistance}, {QStringLiteral("resistance")}},
+        {{VDqdv, VPeaks}, {QStringLiteral("dq/dv"), QStringLiteral("peak")}},
+        {{VProfiles}, {QStringLiteral("hysteresis"), QStringLiteral("voltage profile")}}};
+    // which tabs a finding is about (none: the whole test)
+    auto tabsOf = [&](const Finding &f) {
         const QString x = f.text.toLower();
-        return std::any_of(keys.cbegin(), keys.cend(), [&](const QString &k) { return x.contains(k); });
+        QVector<int> v;
+        for (const auto &tp : topics)
+            if (std::any_of(tp.second.cbegin(), tp.second.cend(), [&](const QString &k) { return x.contains(k); })) v += tp.first;
+        return v;
     };
-    auto block = [&](bool mine) {
+    auto block = [&](auto keep) {
         QString html;
         for (const Finding::Level lv : {Finding::Stop, Finding::Warning, Finding::Note})
             for (const Finding &f : result_.findings) {
-                if (f.level != lv || concerns(f) != mine) continue;
+                if (f.level != lv || !keep(f)) continue;
                 const QColor c = lv == Finding::Stop ? t.bad : lv == Finding::Warning ? t.warn : t.muted;
                 html += QStringLiteral("<p><b style='color:%1'>%2</b> %3").arg(c.name(), levelName(lv), esc(f.text));
                 if (!f.advice.isEmpty()) html += QStringLiteral("<br><span style='color:%1'>What to do:</span> %2").arg(t.accent.name(), esc(f.advice));
@@ -345,15 +346,40 @@ void RunView::renderFindings() {
             }
         return html;
     };
-    const QString mine = keys.isEmpty() ? QString() : block(true), rest = block(false);
-    const QString tab = views_->tabText(views_->currentIndex());
+    const bool general = !std::any_of(topics.cbegin(), topics.cend(), [&](const auto &tp) { return tp.first.contains(view); });
+    // a stop always shows, wherever it belongs: it blocks every result
+    const QString mine = general ? QString() : block([&](const Finding &f) { return tabsOf(f).contains(view); });
+    const QString whole = block([&](const Finding &f) {
+        const QVector<int> v = tabsOf(f);
+        return general || v.isEmpty() || (f.level == Finding::Stop && !v.contains(view));
+    });
+    // the findings about the whole measurement are in the Summary at the right; here only this tab's (and any stop)
     QString html;
     if (!mine.isEmpty())
-        html += QStringLiteral("<p style='color:%1;font-weight:600'>%2</p>").arg(t.text.name(), tab.toHtmlEscaped()) + mine;
-    if (!rest.isEmpty())
-        html += (mine.isEmpty() ? QString() : QStringLiteral("<p style='color:%1;font-weight:600'>Whole test</p>").arg(t.muted.name())) +
-                (keys.isEmpty() ? block(true) + rest : rest);
+        html += QStringLiteral("<p style='color:%1;font-weight:600'>%2</p>").arg(t.text.name(), views_->tabText(views_->currentIndex()).toHtmlEscaped()) + mine;
+    else if (!general)
+        html += QStringLiteral("<p style='color:%1'>Nothing to note about %2. The whole measurement: Summary, at the right.</p>")
+                    .arg(t.muted.name(), views_->tabText(views_->currentIndex()).toHtmlEscaped());
+    const QString stops = block([&](const Finding &f) { return f.level == Finding::Stop && !tabsOf(f).contains(view); });
+    if (general) html += whole;
+    else html += stops;
     findings_->setHtml(html);
+    // the Summary: the verdict, the key numbers and what concerns the whole measurement
+    QString sum = verdict_->text();
+    QStringList keys;
+    for (const Quantity &q : result_.values) {
+        if (keys.size() >= 3) break;
+        if (q.name.startsWith(QLatin1String("Capacity ")) || q.name.startsWith(QLatin1String("Rate fit")) || q.name.startsWith(QLatin1String("Recovery")))
+            continue;   // the rate tab's details
+        keys << QStringLiteral("<tr><td style='color:%1;padding-right:8px'>%2</td><td>%3</td></tr>")
+                    .arg(t.muted.name(), q.name.toHtmlEscaped(), formatQuantity(q).toHtmlEscaped());
+    }
+    if (!keys.isEmpty()) sum += QStringLiteral("<table style='margin-top:6px'>%1</table>").arg(keys.join(QString()));
+    const QString wholeOnly = block([&](const Finding &f) { return tabsOf(f).isEmpty() && f.level != Finding::Note; });
+    sum += wholeOnly.isEmpty() ? QStringLiteral("<p style='color:%1'>No warnings about the measurement as a whole.</p>").arg(t.muted.name())
+                               : wholeOnly;
+    summary_ = sum;
+    emit summaryChanged();
 }
 
 void RunView::showView(int view) {
