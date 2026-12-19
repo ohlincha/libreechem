@@ -382,13 +382,28 @@ void Plot::paintEvent(QPaintEvent *) {
         }
     }
     p.setClipping(false);
-    // legend on a box, in the corner with the fewest data under it (top left when that is free)
-    int lw = 0;
-    for (const Series &s : m_s)
-        if (!s.label.isEmpty()) lw += p.fontMetrics().horizontalAdvance(s.label) + 46;
+    // legend on a box, in the corner with the fewest data under it (top left when that is free); entries wrap onto
+    // more rows when one row would be wider than the plot (never cut at its edge)
+    struct Entry { const Series *s; QPoint at; };
+    QVector<Entry> entries;
+    int lw = 0, rows = 0;
+    {
+        const int room = std::max(60, int(r.width()) - 8);
+        int x = 0;
+        for (const Series &s : m_s) {
+            if (s.label.isEmpty()) continue;
+            const int w = p.fontMetrics().horizontalAdvance(s.label) + 46;
+            if (x > 0 && x + w - 6 > room) x = 0, ++rows;
+            entries.push_back({&s, QPoint(x, rows * 22)});
+            x += w;
+            lw = std::max(lw, x);
+        }
+        if (!entries.isEmpty()) ++rows;
+        lw = std::min(lw, room + 6);
+    }
     QPointF lo(r.left(), r.top());   // the legend's top left, less the inner margin
     if (lw > 0) {
-        const QSizeF size(lw - 6, 30);
+        const QSizeF size(lw - 6, 8 + 22 * rows);
         const QPointF corners[4] = {r.topLeft(), QPointF(r.right() - size.width(), r.top()),
                                     QPointF(r.left(), r.bottom() - size.height()),
                                     QPointF(r.right() - size.width(), r.bottom() - size.height())};
@@ -425,12 +440,11 @@ void Plot::paintEvent(QPaintEvent *) {
         box.setAlphaF(0.88);
         p.setPen(Qt::NoPen);
         p.setBrush(box);
-        p.drawRoundedRect(QRectF(lo.x() + 4, lo.y() + 3, lw - 10, 22), 3, 3);
+        p.drawRoundedRect(QRectF(lo.x() + 4, lo.y() + 3, lw - 10, 22 * rows), 3, 3);
     }
-    int lx = int(lo.x()) + 10;
-    const int ly = int(lo.y());
-    for (const Series &s : m_s) {
-        if (s.label.isEmpty()) continue;
+    for (const Entry &e : entries) {
+        const Series &s = *e.s;
+        const int lx = int(lo.x()) + 10 + e.at.x(), ly = int(lo.y()) + e.at.y();
         p.setPen(QPen(s.color, 2));
         if (s.line) p.drawLine(lx, ly + 14, lx + 18, ly + 14);
         else if (s.ring) {
@@ -441,8 +455,9 @@ void Plot::paintEvent(QPaintEvent *) {
             p.drawEllipse(QPointF(lx + 9, ly + 14), 3.2, 3.2);
         }
         p.setPen(muted);
-        p.drawText(lx + 24, ly + 19, s.label);
-        lx += p.fontMetrics().horizontalAdvance(s.label) + 46;
+        // a single entry wider than the plot: shortened, not cut
+        const int room = std::max(20, int(r.right()) - (lx + 24) - 4);
+        p.drawText(lx + 24, ly + 19, p.fontMetrics().elidedText(s.label, Qt::ElideRight, room));
     }
     // readout
     if (r.contains(m_mouse)) {
