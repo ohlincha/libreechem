@@ -369,7 +369,7 @@ void RunView::renderFindings() {
     if (!mine.isEmpty())
         html += QStringLiteral("<p style='color:%1;font-weight:600'>%2</p>").arg(t.text.name(), views_->tabText(views_->currentIndex()).toHtmlEscaped()) + mine;
     else if (!general)
-        html += QStringLiteral("<p style='color:%1'>Nothing to note about %2. The whole measurement: Summary, at the right.</p>")
+        html += QStringLiteral("<p style='color:%1'>Nothing to note about %2.</p>")
                     .arg(t.muted.name(), views_->tabText(views_->currentIndex()).toHtmlEscaped());
     const QString stops = block([&](const Finding &f) { return f.level == Finding::Stop && !tabsOf(f).contains(view); });
     if (general) html += whole;
