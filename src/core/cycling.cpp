@@ -69,6 +69,143 @@ bool startsCyclingStep(const CyclerData &d, int k) {
     return d.stepT.value(k - 1, kNaN) > d.stepT.value(k, kNaN);
 }
 
+double CyclingDetail::rateModel(double r, double qm, double tau, double n) {
+    const double x = r * tau;
+    if (!(x > 0)) return qm;
+    const double xn = std::pow(x, n);
+    return qm * (1 - xn * (1 - std::exp(-1 / xn)));
+}
+
+// Levenberg-Marquardt over (ln Qm, ln tau, n) on the relative deviations; uncertainties from the covariance scaled by
+// the residual variance
+CyclingDetail::RateFit fitRateCapability(const QVector<CyclingDetail::RateLevel> &levels) {
+    CyclingDetail::RateFit out;
+    QVector<double> R, Q;
+    for (const auto &l : levels)
+        if (!l.again && l.mean > 0 && l.i > 0) R << l.i / l.mean, Q << l.mean;   // the measured rate, 1/h
+    out.levels = int(R.size());
+    const int m = out.levels;
+    if (m < 4 || m > 64) return out;
+    double qmax = 0, qmin = INFINITY, rmax = 0, rmin = INFINITY;
+    for (int k = 0; k < m; ++k)
+        qmax = std::max(qmax, Q[k]), qmin = std::min(qmin, Q[k]), rmax = std::max(rmax, R[k]), rmin = std::min(rmin, R[k]);
+    out.drop = 1 - qmin / qmax;
+    out.rmax = rmax;
+    // no knee: the capacity hardly falls over the rates run, so tau and n are not determined (only bounded)
+    if (out.drop < 0.15) return out;
+    auto res = [&](const double p[3], double *r) {
+        double ss = 0;
+        for (int k = 0; k < m; ++k) {
+            r[k] = (CyclingDetail::rateModel(R[k], std::exp(p[0]), std::exp(p[1]), p[2]) - Q[k]) / Q[k];
+            ss += r[k] * r[k];
+        }
+        return ss;
+    };
+    double best[3] = {0, 0, 0}, bestSs = INFINITY;
+    // starts: Qm a little above the largest, tau across the measured rates, n from diffusion to kinetic
+    for (double tf : {0.1, 0.3, 1.0, 3.0})
+        for (double n0 : {0.5, 1.0}) {
+            double p[3] = {std::log(qmax * 1.02), std::log(tf / std::sqrt(rmin * rmax)), n0};
+            double lambda = 1e-3;
+            QVector<double> r(m), r2(m);
+            double ss = res(p, r.data());
+            for (int it = 0; it < 200 && std::isfinite(ss); ++it) {
+                double J[64][3];
+                for (int j = 0; j < 3; ++j) {
+                    double q[3] = {p[0], p[1], p[2]};
+                    const double h = 1e-6 * std::max(1.0, std::abs(p[j]));
+                    q[j] += h;
+                    res(q, r2.data());
+                    for (int k = 0; k < m && k < 64; ++k) J[k][j] = (r2[k] - r[k]) / h;
+                }
+                double A[3][3] = {}, g[3] = {};
+                for (int k = 0; k < m && k < 64; ++k)
+                    for (int a = 0; a < 3; ++a) {
+                        g[a] += J[k][a] * r[k];
+                        for (int b = 0; b < 3; ++b) A[a][b] += J[k][a] * J[k][b];
+                    }
+                bool moved = false;
+                for (int tries = 0; tries < 10 && !moved; ++tries) {
+                    double M[3][4];
+                    for (int a = 0; a < 3; ++a) {
+                        for (int b = 0; b < 3; ++b) M[a][b] = A[a][b] + (a == b ? lambda * (A[a][a] + 1e-12) : 0);
+                        M[a][3] = -g[a];
+                    }
+                    bool singular = false;
+                    for (int c = 0; c < 3 && !singular; ++c) {   // Gauss-Jordan
+                        int piv = c;
+                        for (int k = c + 1; k < 3; ++k)
+                            if (std::abs(M[k][c]) > std::abs(M[piv][c])) piv = k;
+                        if (std::abs(M[piv][c]) < 1e-300) singular = true;
+                        else {
+                            std::swap(M[c], M[piv]);
+                            for (int k = 0; k < 3; ++k)
+                                if (k != c) {
+                                    const double f = M[k][c] / M[c][c];
+                                    for (int b = c; b < 4; ++b) M[k][b] -= f * M[c][b];
+                                }
+                        }
+                    }
+                    if (singular) break;
+                    double q[3];
+                    for (int a = 0; a < 3; ++a) q[a] = p[a] + M[a][3] / M[a][a];
+                    q[2] = std::clamp(q[2], 0.05, 5.0);
+                    const double s2 = res(q, r2.data());
+                    if (s2 < ss) {
+                        for (int a = 0; a < 3; ++a) p[a] = q[a];
+                        const bool small = ss - s2 < 1e-12 * std::max(ss, 1e-30);
+                        ss = s2;
+                        r = r2;
+                        lambda = std::max(lambda / 3, 1e-9);
+                        moved = true;
+                        if (small) it = 1000;
+                    } else {
+                        lambda *= 4;
+                    }
+                }
+                if (!moved) break;
+            }
+            if (ss < bestSs) bestSs = ss, best[0] = p[0], best[1] = p[1], best[2] = p[2];
+        }
+    if (!std::isfinite(bestSs)) return out;
+    // the covariance at the optimum
+    QVector<double> r(m), r2(m);
+    res(best, r.data());
+    double A[3][3] = {};
+    for (int j = 0; j < 3; ++j)
+        for (int i2 = 0; i2 < 3; ++i2) A[j][i2] = 0;
+    double J[64][3];
+    for (int j = 0; j < 3; ++j) {
+        double q[3] = {best[0], best[1], best[2]};
+        const double h = 1e-6 * std::max(1.0, std::abs(best[j]));
+        q[j] += h;
+        res(q, r2.data());
+        for (int k = 0; k < m && k < 64; ++k) J[k][j] = (r2[k] - r[k]) / h;
+    }
+    for (int k = 0; k < m && k < 64; ++k)
+        for (int a = 0; a < 3; ++a)
+            for (int b = 0; b < 3; ++b) A[a][b] += J[k][a] * J[k][b];
+    // inverse of the 3x3
+    const double det = A[0][0] * (A[1][1] * A[2][2] - A[1][2] * A[2][1]) - A[0][1] * (A[1][0] * A[2][2] - A[1][2] * A[2][0]) +
+                       A[0][2] * (A[1][0] * A[2][1] - A[1][1] * A[2][0]);
+    const double var = m > 3 ? bestSs / (m - 3) : INFINITY;
+    out.qm = std::exp(best[0]);
+    out.tau = std::exp(best[1]);
+    out.n = best[2];
+    out.rms = std::sqrt(bestSs / m);
+    if (std::abs(det) > 1e-300 && std::isfinite(var)) {
+        const double c00 = (A[1][1] * A[2][2] - A[1][2] * A[2][1]) / det, c11 = (A[0][0] * A[2][2] - A[0][2] * A[2][0]) / det,
+                     c22 = (A[0][0] * A[1][1] - A[0][1] * A[1][0]) / det;
+        out.qmErr = out.qm * std::sqrt(std::max(0.0, c00 * var));
+        out.tauErr = out.tau * std::sqrt(std::max(0.0, c11 * var));
+        out.nErr = std::sqrt(std::max(0.0, c22 * var));
+    } else {
+        out.qmErr = out.tauErr = out.nErr = INFINITY;
+    }
+    out.ok = std::isfinite(out.qm) && std::isfinite(out.tau) && out.qm > 0 && out.tau > 0;
+    return out;
+}
+
 Result cycling(const CyclingInput &in, CyclingDetail *detail) {
     Result r;
     CyclingDetail det;
@@ -804,11 +941,44 @@ Result cycling(const CyclingInput &in, CyclingDetail *detail) {
             for (double q : l.q) ss += (q - l.mean) * (q - l.mean);
             l.sd = l.q.size() > 1 ? std::sqrt(ss / (l.q.size() - 1)) : 0;
         }
+        det.rateFit = fitRateCapability(det.rateLevels);
         for (const auto &l : det.rateLevels) {
             const QString cr = d.nominalAh > 0 ? QStringLiteral(" (%1 C)").arg(l.i / d.nominalAh, 0, 'g', 2) : QString();
             r.values << Quantity{QStringLiteral("Capacity %1at %2 mA%3 (%4 cycles)").arg(l.again ? QStringLiteral("again ") : QString())
                                      .arg(l.i * 1e3, 0, 'g', 3).arg(cr).arg(l.cycles.size()),
                                  unit, l.mean * sc, l.sd * sc};   // the spread over its cycles
+        }
+        const auto &rf = det.rateFit;
+        if (rf.ok) {
+            r.values << Quantity{QStringLiteral("Rate fit: low-rate capacity Qm"), unit, rf.qm * sc, rf.qmErr * sc}
+                     << Quantity{QStringLiteral("Rate fit: characteristic time τ"), QStringLiteral("min"), rf.tau * 60, rf.tauErr * 60}
+                     << Quantity{QStringLiteral("Rate fit: exponent n"), QString(), rf.n, rf.nErr};
+            const bool loose = !(rf.tauErr < 0.5 * rf.tau) || !(rf.nErr < 0.5 * rf.n) || !(rf.qmErr < 0.25 * rf.qm) || rf.rms > 0.05;
+            // what is missing: no plateau at the slow end (Qm extrapolated well above the slowest rate's capacity), or
+            // no fall-off at the fast end
+            double qTop = 0;
+            for (const auto &l : det.rateLevels)
+                if (!l.again) qTop = std::max(qTop, l.mean);
+            const bool noPlateau = rf.qm > 1.15 * qTop;
+            r.findings << make(loose ? Finding::Warning : Finding::Note,
+                               QStringLiteral("Rate capability fitted over %1 currents (Tian et al. 2019): the capacity falls "
+                                              "to 1/e of %2 at %3 C-equivalent (1/τ); n = %4%5. Mean deviation %6 %.")
+                                   .arg(rf.levels).arg(rf.qm * sc, 0, 'g', 3).arg(1 / rf.tau, 0, 'g', 2).arg(rf.n, 0, 'f', 2)
+                                   .arg(std::abs(rf.n - 0.5) < 0.1 ? QStringLiteral(" (close to ½: diffusion-limited)") : QString())
+                                   .arg(rf.rms * 100, 0, 'f', 1),
+                               !loose ? QString()
+                               : noPlateau ? QStringLiteral("Even the slowest rate is past the knee (Qm %1 is extrapolated above the "
+                                                            "%2 measured): add a slower rate to pin Qm.")
+                                                 .arg(rf.qm * sc, 0, 'g', 3).arg(qTop * sc, 0, 'g', 3)
+                                           : QStringLiteral("The rates do not reach far enough past the knee to pin τ and n: add faster rates."));
+        } else if (rf.levels >= 4 && rf.drop < 0.15) {
+            r.findings << make(Finding::Note,
+                               QStringLiteral("The capacity falls only %1 % from the slowest to the fastest rate (%2 C-equivalent): "
+                                              "rate is not yet limiting, so no rate-capability fit (τ is well below %3 min).")
+                                   .arg(rf.drop * 100, 0, 'f', 1).arg(rf.rmax, 0, 'g', 2).arg(60 / rf.rmax, 0, 'g', 2),
+                               QStringLiteral("Add faster rates to find where the capacity falls off."));
+        } else if (rf.levels > 0 && rf.levels < 4) {
+            r.findings << make(Finding::Note, QStringLiteral("A rate-capability fit needs four or more currents (here %1).").arg(rf.levels));
         }
         QStringList b;
         for (int c : det.rateBreaks) b << QString::number(c);

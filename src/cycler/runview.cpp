@@ -676,6 +676,21 @@ void RunView::redraw() {
         }
         s << cycles << sorted;
         if (!again.pts.isEmpty()) s << again;
+        // the fitted rate capability (Tian et al. 2019), drawn over the measured rates and a little beyond
+        if (det_.rateFit.ok) {
+            const auto &f = det_.rateFit;
+            double rlo = INFINITY, rhi = 0;
+            for (const auto &l : det_.rateLevels)
+                if (l.mean > 0) rlo = std::min(rlo, l.i / l.mean), rhi = std::max(rhi, l.i / l.mean);
+            Plot::Series curve{{}, t.series(2), true, false,
+                               QStringLiteral("Fit: τ = %1 min, n = %2").arg(f.tau * 60, 0, 'g', 3).arg(f.n, 0, 'f', 2)};
+            for (int k = 0; k <= 120 && rhi > 0; ++k) {
+                const double r = rlo / 2 * std::pow(rhi * 2 / (rlo / 2), k / 120.0);
+                const double q = CyclingDetail::rateModel(r, f.qm, f.tau, f.n);
+                curve.pts << QPointF(r * q * xs, q * qs);
+            }
+            s << curve;
+        }
         double lo = INFINITY, hi = 0;
         for (const QPointF &p : sorted.pts) lo = std::min(lo, p.x()), hi = std::max(hi, p.x());
         plot_->setLog(sorted.pts.size() > 1 && hi > 5 * lo, false);

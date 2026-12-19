@@ -69,6 +69,24 @@ class TestCycling : public QObject {
         return false;
     }
 private slots:
+    // Tian et al.'s rate equation: the fit recovers Qm, tau and n from capacities at six rates (Ah, A)
+    void rateCapabilityFit() {
+        const double qm = 1.5e-3, tau = 0.2, n = 0.5;
+        QVector<CyclingDetail::RateLevel> lv;
+        for (double r : {0.1, 0.2, 0.5, 1.0, 2.0, 5.0, 10.0}) {
+            const double q = CyclingDetail::rateModel(r, qm, tau, n) * (1 + 0.002 * std::sin(13 * r));
+            CyclingDetail::RateLevel l;
+            l.i = r * q;   // measured rate R = I / Q
+            l.mean = q;
+            lv << l;
+        }
+        const auto f = fitRateCapability(lv);
+        QVERIFY(f.ok);
+        QVERIFY2(std::abs(f.qm / qm - 1) < 0.02, qPrintable(QString::number(f.qm)));
+        QVERIFY2(std::abs(f.tau / tau - 1) < 0.1, qPrintable(QString::number(f.tau)));
+        QVERIFY2(std::abs(f.n - n) < 0.05, qPrintable(QString::number(f.n)));
+        QVERIFY(f.tauErr > 0 && f.tauErr < 0.2 * f.tau);
+    }
     void analysis() {
         CyclingInput in;
         in.data = sim(30, true, true);
