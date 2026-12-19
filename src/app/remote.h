@@ -1,0 +1,68 @@
+#pragma once
+// Remote driving: a program's window driven from outside (a Claude session on the same computer) while the user
+// watches. Off unless the program is started with --remote or Settings ▸ Remote control is ticked. The program
+// listens on a local socket (Unix socket / Windows named pipe) named <program>-<user>, or $<PROGRAM>_REMOTE; one JSON
+// object per line each way, answered in order:
+//   → {"cmd":"list"}                          ← {"ok":true,"window":"LibreEchem","controls":[{"type":"button",...},...]}
+//   → {"cmd":"set","label":"Scan rate","value":"50"}            ← {"ok":true}
+//   → {"cmd":"click","text":"Connect"}                          ← {"ok":true}
+// Commands: status, list, click, set, menu, open, screenshot, plus the program's own (commandHook). A control is
+// named by "name" (its objectName), "text" (a button's or tab's text) or "label" (the text of the label in front
+// of a field). Everything goes through the window's own controls, so the user sees each step happen and every check
+// and question of the program applies; clicks run after the answer, so a dialog they open never blocks the socket
+// (list then shows the dialog's controls). While a client is connected or has sent a command in the last 30 s, the
+// header shows "CLAUDE IS DRIVING" with Take over, which ends remote control until it is ticked again.
+// tools/libreremote.py is a client.
+#include <QJsonObject>
+#include <QObject>
+#include <QPointer>
+#include <QSet>
+#include <QString>
+
+#include <functional>
+#include <optional>
+
+class QLocalServer;
+class QLocalSocket;
+class QMainWindow;
+class QMenuBar;
+class QLabel;
+class QFrame;
+class QTimer;
+class QAction;
+class QWidget;
+
+class RemoteControl : public QObject {
+    Q_OBJECT
+public:
+    RemoteControl(QMainWindow *window, const QString &program);
+    // the header badge (hidden until driven): add it to the header's layout
+    QWidget *badge(QWidget *parent);
+    // Settings ▸ Remote control (ticked = listening); the Settings menu is made if the bar has none
+    void addMenu(QMenuBar *bar);
+    bool setEnabled(bool on, QString *error = nullptr);
+    bool enabled() const;
+    QString socketName() const;
+
+    std::function<QJsonObject()> stateHook;                                         // extra fields for status
+    std::function<bool(const QStringList &)> openHook;                              // open files as File ▸ Open
+    std::function<std::optional<QJsonObject>(const QJsonObject &)> commandHook;    // the program's own commands
+
+private:
+    QJsonObject handle(const QJsonObject &req);
+    QWidget *activeWindow() const;
+    QWidget *find(const QJsonObject &req, QString *error) const;
+    void flash(QWidget *w);
+    void touch();
+    void updateBadge();
+
+    QMainWindow *window_;
+    QString program_;
+    QLocalServer *server_ = nullptr;
+    QSet<QLocalSocket *> clients_;
+    QPointer<QWidget> badge_;
+    QPointer<QFrame> flash_;
+    QTimer *idle_ = nullptr;
+    QAction *menuAction_ = nullptr;
+    qint64 lastCommand_ = 0;
+};

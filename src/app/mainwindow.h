@@ -39,11 +39,13 @@ public:
     void startRun();
     void selectSetup(int entry);       // the Set up view's method (methodEntries() order)
     void showResultsWhenDone() { resultsWhenDone_ = true; }
+    class RemoteControl *remote() const { return remote_; }   // --remote, Settings ▸ Remote control
 
 protected:
     void closeEvent(QCloseEvent *e) override;
 
 private:
+    class RemoteControl *remote_ = nullptr;
     void showPage(int i);
     void refresh();
     Page *page() const;

@@ -52,6 +52,13 @@ it can be copied or reported, and the findings say what to do when it doesn't.
 
 ![LibreEchem: cyclic voltammetry over five scan rates (simulated redox couple)](docs/libreechem.png)
 
+Remote control (`LibreEchem --remote`, or Settings ▸ Remote control): another program on the same computer, such as
+a Claude session, operates the window while you watch: it sets fields, presses buttons, uses the menus and opens files
+through the window's own controls, so every check and question still applies. The header shows **CLAUDE IS DRIVING**
+while it does; **Take over** ends it. One JSON object per line on the local socket `libreechem-<user>` (this user
+only); `tools/libreremote.py` is a client (`libreremote.py list`, `click Connect`, `set Duration 10`, `shot out.png`).
+`LibreEchem --help` lists the options.
+
 Command line checker (`echemcheck`, every method): `--summary FILE…` (the checks, one line per file), `--impedance`,
 `--conductivity`, `--macmullin`, `--bv`, `--window`, `--cv`, `--ca`, `--cp`, `--gcd`, `--cell-constant`, `--instrument`,
 `--corrosion`, `--rde`, `--mott-schottky`, `--kinetics`, `--drt`, `--arrhenius`, `--cdl`, `--electron-transfer`,

@@ -1,5 +1,6 @@
 #include "calibrationdialog.h"
 #include "app/mainwindow.h"
+#include "app/remote.h"
 
 #include "app/acqviews.h"
 #include "core/eis.h"
@@ -250,6 +251,8 @@ MainWindow::MainWindow() {
     hl->addWidget(connect_);
     hl->addWidget(pill_);
     hl->addWidget(sim_);
+    remote_ = new RemoteControl(this, QStringLiteral("LibreEchem"));
+    hl->addWidget(remote_->badge(bar));
     hl->addStretch(1);
     auto *segment = new QFrame(bar);
     segment->setObjectName(QStringLiteral("segment"));
@@ -337,6 +340,20 @@ MainWindow::MainWindow() {
         d.exec();
     });
     Theme::addAppearanceMenu(menuBar(), this);
+    remote_->addMenu(menuBar());
+    remote_->openHook = [this](const QStringList &files) {
+        openAny(files);
+        return true;
+    };
+    remote_->stateHook = [this] {
+        const char *views[] = {"Set up", "Measure", "Results"};
+        const int v = views_ ? views_->currentIndex() : -1;
+        return QJsonObject{{QStringLiteral("view"), v >= 0 && v < 3 ? QString::fromLatin1(views[v]) : QString()},
+                           {QStringLiteral("instrument"), instrumentBox_->currentText()},
+                           {QStringLiteral("connection"), pill_->text().remove(QRegularExpression(QStringLiteral("<[^>]*>")))
+                                                              .replace(QStringLiteral("&nbsp;"), QStringLiteral(" ")).simplified()},
+                           {QStringLiteral("running"), bool(runner_ && runner_->running())}};
+    };
     auto *help = menuBar()->addMenu(QStringLiteral("&Help"));
     QAction *h = help->addAction(QStringLiteral("Help for this method"), this, [this] { HelpWindow::show(page()->helpTopic(), this); });
     h->setShortcut(QKeySequence::HelpContents);
