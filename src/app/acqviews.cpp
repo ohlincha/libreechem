@@ -380,11 +380,12 @@ SetupView::SetupView(QWidget *parent) : QWidget(parent) {
     settings_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);   // the panel's width, as before
     settingsScroll->setWidget(settings_);
     rv->addWidget(settingsScroll, 1);
+    // run controls at the top right, under the cell name (as in every Libre* program)
     startWhy_ = muted(QString(), right);
-    rv->addWidget(startWhy_);
     start_ = new QPushButton(QStringLiteral("Start"), right);
     start_->setObjectName(QStringLiteral("measure"));
-    rv->addWidget(start_);
+    rv->insertWidget(rv->indexOf(box) + 1, start_);
+    rv->insertWidget(rv->indexOf(start_) + 1, startWhy_);
     h->addWidget(right);
 
     connect(methods_, &QListWidget::currentRowChanged, this, [this](int row) {
@@ -923,7 +924,7 @@ MeasureView::MeasureView(QWidget *parent) : QWidget(parent) {
     rv->addWidget(stepList_, 1);
     results_ = new QPushButton(QStringLiteral("Show results"), right);
     results_->setProperty("primary", true);
-    rv->addWidget(results_);
+    rv->insertWidget(rv->indexOf(cellInfo_) + 1, results_);   // run controls at the top right, under the cell
     auto *bl = new QHBoxLayout;
     finish_ = new QPushButton(QStringLiteral("Finish step now"), right);
     finish_->setObjectName(QStringLiteral("clear"));
@@ -931,7 +932,7 @@ MeasureView::MeasureView(QWidget *parent) : QWidget(parent) {
     stop_->setObjectName(QStringLiteral("stop"));
     bl->addWidget(finish_);
     bl->addWidget(stop_);
-    rv->addLayout(bl);
+    rv->insertLayout(rv->indexOf(results_) + 1, bl);
     h->addWidget(right);
 
     connect(stop_, &QPushButton::clicked, this, &MeasureView::stopRequested);
