@@ -40,7 +40,7 @@ QString formatValue(const Quantity &q) {
         const double scale = std::max(std::abs(v), e);
         const int ex = scale > 0 ? int(std::floor(std::log10(scale))) : place;
         const bool big = scale >= 1e5 || scale < 1e-3;
-        if (ex - place >= 5) {
+        if (ex - place >= 5 && (big || -place > 6)) {
             // the uncertainty is tiny next to the value: the uncertainty in scientific notation, the value to five
             // significant digits (0.50000 ± 7 × 10⁻⁸), more when that would move it by more than half the uncertainty
             int sig = 5;
@@ -64,6 +64,24 @@ QString formatValue(const Quantity &q) {
 }
 
 QString formatQuantity(const Quantity &q) {
+    // SI units take a prefix that fits the value (2.51 ± 0.19 pF, not (2.51 ± 0.19) × 10⁻¹² F); a resistance or a
+    // frequency below 10⁵ keeps its plain unit (2000.1 ± 0.1 Ω)
+    static const QStringList prefixable{QStringLiteral("F"), QStringLiteral("Ω"), QStringLiteral("H"), QStringLiteral("A"),
+                                        QStringLiteral("V"), QStringLiteral("Hz"), QStringLiteral("s"), QStringLiteral("C"),
+                                        QStringLiteral("W"), QStringLiteral("S")};
+    if (prefixable.contains(q.unit) && std::isfinite(q.value) && q.value != 0) {
+        const double a = std::abs(q.value);
+        int ex = a >= 1e5 || a < 1 ? int(std::floor(std::log10(a) / 3)) * 3 : 0;
+        ex = std::clamp(ex, -12, 9);
+        if (ex != 0) {
+            static const char *const names[] = {"p", "n", "µ", "m", "", "k", "M", "G"};
+            const double sc = std::pow(10.0, ex);
+            Quantity s = q;
+            s.value /= sc;
+            s.error /= sc;
+            return formatValue(s) + QLatin1Char(' ') + QString::fromUtf8(names[ex / 3 + 4]) + q.unit;
+        }
+    }
     const QString v = formatValue(q);
     return q.unit.isEmpty() ? v : v + QLatin1Char(' ') + q.unit;
 }

@@ -128,6 +128,11 @@ void Plot::bounds() {
         const double mid = (c + d) / 2;
         c = mid - m_minYSpan / 2, d = mid + m_minYSpan / 2;
     }
+    // a log axis spans at least 0.2 decades: a flat |Z| (a resistor) looks flat, its 0.05 % noise is not blown up
+    if (m_logY && d - c < 0.2) {
+        const double mid = (c + d) / 2;
+        c = mid - 0.1, d = mid + 0.1;
+    }
     if (d - c < 1e-12) c -= 0.5, d += 0.5;
     if (m_equal) {   // Nyquist: from zero, same scale on both axes
         a = std::min(a, 0.0);
@@ -238,7 +243,8 @@ static QString fmt(double v) {
         return (ms == QLatin1String("1") ? QString() : ms == QLatin1String("-1") ? QStringLiteral("−") : ms + QStringLiteral("×")) +
                QStringLiteral("10") + superscript(e);
     }
-    return QString::number(v, 'g', 4);
+    const QString t = QString::number(v, 'g', 4);
+    return t.contains(QLatin1Char('e')) ? QString::number(v, 'g', 6) : t;   // 10000, not 1e+04
 }
 
 static QString tickLabel(double v, int decimals) {

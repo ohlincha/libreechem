@@ -10,6 +10,7 @@ The program must run with --remote (or Settings > Remote control ticked). The wi
   libreremote.py set "Scan rate" 50        {"cmd":"set","label":"Scan rate","value":"50"}
   libreremote.py menu File Open            {"cmd":"menu","path":["File","Open"]}
   libreremote.py open a.DTA b.DTA          {"cmd":"open","files":[absolute paths]}
+  libreremote.py connect Interface 1010E  pick that instrument and press Connect
   libreremote.py zoom [N [reset | x0 x1 y0 y1]]  plots, or zoom/reset plot N (axis units as drawn)
   libreremote.py shot out.png              {"cmd":"screenshot","path":"<absolute out.png>"}
   libreremote.py -                         requests from stdin, one JSON object per line
@@ -64,6 +65,8 @@ def request(args):
         return {"cmd": "menu", "path": rest}
     if cmd == "open":
         return {"cmd": "open", "files": [os.path.abspath(f) for f in rest]}
+    if cmd == "connect":
+        return {"cmd": "connect", "instrument": " ".join(rest)}
     if cmd == "zoom":
         if not rest:
             return {"cmd": "zoom"}

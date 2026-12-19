@@ -235,6 +235,7 @@ MainWindow::MainWindow() {
     auto *brand = new QLabel(QStringLiteral("LibreEchem"), bar);
     brand->setProperty("role", "brand");
     instrumentBox_ = new QComboBox(bar);
+    instrumentBox_->setObjectName(QStringLiteral("instrumentPicker"));
     instrumentBox_->addItem(QStringLiteral("Simulator"));
     instrumentBox_->addItem(QStringLiteral("Interface 1010E (USB)"));
     instrumentBox_->setMinimumWidth(170);

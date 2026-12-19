@@ -165,6 +165,27 @@ private slots:
 
     // a resistance that runs off to ∞ during the fit must be brought back (from the usual starting values the second
     // arc's R2 ran to 1e304 here, chi2 0.02 instead of 0; found against Echem Analyst on a lab spectrum)
+    // a resistor (the 2 kOhm dummy cell, 12-19) is chosen as R0, not a two-arc circuit with elements at their limits;
+    // an arc still gets an arc
+    void chooseResistorAndArc() {
+        Spectrum s;
+        for (int i = 0; i < 31; ++i) {
+            const double f = 1e5 * std::pow(10.0, -i / 6.0);
+            s.freq << f;
+            s.z << cplx(2000.0 * (1 + 1e-4 * std::sin(i)), 0.05 * std::cos(3.0 * i));
+        }
+        const Choice a = chooseCircuit(s);
+        QCOMPARE(a.circuit, QStringLiteral("R0"));
+        QVERIFY(std::abs(a.fit.params[0].value - 2000) < 1);
+        const Circuit c(QStringLiteral("R0-p(R1,Q1)"));
+        Spectrum arc;
+        for (int i = 0; i < 41; ++i) {
+            const double f = 1e5 * std::pow(10.0, -i / 6.0);
+            arc.freq << f;
+            arc.z << c.impedance(f, {12, 40, 2e-5, 0.9});
+        }
+        QCOMPARE(chooseCircuit(arc).circuit, QStringLiteral("R0-p(R1,Q1)"));
+    }
     void fitResistanceRunOff() {
         const QVector<double> truth{4.38, 137, 8.16e-5, 0.903, 1.44e5, 1.26e-5, 0.868};
         const Circuit c(QStringLiteral("R0-p(R1,Q1)-p(R2,Q2)"));
