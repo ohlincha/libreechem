@@ -167,6 +167,7 @@ CyclerWindow::CyclerWindow() {
     liveTimer_->setInterval(1000);
     connect(liveTimer_, &QTimer::timeout, this, &CyclerWindow::pollLive);
     updateButtons();
+    updateSummary();   // nothing open: no Summary heading
 }
 
 CyclerWindow::~CyclerWindow() {
@@ -567,7 +568,8 @@ void CyclerWindow::updateButtons() {
     srcLive_->setEnabled(!run && !listening);
     if (replayAct_) replayAct_->setEnabled(!run && !listening);
     cell_->setReadOnly(run || session_ || srcLive_->isChecked());
-    cell_->setPlaceholderText(srcLive_->isChecked() ? QStringLiteral("Multiple channels") : QStringLiteral("Cell name"));
+    cell_->setPlaceholderText(srcLive_->isChecked() ? (session_ ? QStringLiteral("Multiple channels") : QString())
+                                                    : QStringLiteral("Cell name"));
 }
 
 void CyclerWindow::sourceChanged() {

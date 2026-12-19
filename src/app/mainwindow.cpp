@@ -185,6 +185,7 @@ MainWindow::MainWindow() {
     copy_ = new QPushButton(QStringLiteral("Copy result"), res);
     save_ = new QPushButton(QStringLiteral("Save report…"), res);
     clear_ = new QPushButton(QStringLiteral("Clear"), res);
+    clear_->setToolTip(QStringLiteral("Empty this analysis (files stay on disk)"));
     top->addWidget(compare_);
     top->addWidget(copy_);
     top->addWidget(save_);
@@ -249,8 +250,6 @@ MainWindow::MainWindow() {
     hl->addWidget(logo);
     hl->addWidget(brand);
     hl->addSpacing(10);
-    hl->addWidget(instrumentBox_);
-    hl->addWidget(connect_);
     hl->addWidget(pill_);
     hl->addWidget(sim_);
     remote_ = new RemoteControl(this, QStringLiteral("LibreEchem"));
@@ -277,6 +276,11 @@ MainWindow::MainWindow() {
 
     views_ = new QStackedWidget(root);
     setup_ = new SetupView(views_);
+    // the instrument choice lives in Set up's right panel (Source), under Start, as in LibreCycler
+    setup_->sourceBox()->layout()->addWidget(instrumentBox_);
+    setup_->sourceBox()->layout()->addWidget(connect_);
+    instrumentBox_->setMinimumWidth(0);
+    instrumentBox_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     measure_ = new MeasureView(views_);
     auto *results = new QWidget(views_);
     auto *resL = new QVBoxLayout(results);

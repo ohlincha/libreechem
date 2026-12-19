@@ -40,6 +40,7 @@ public:
     void selectMethod(int entry);
     int method() const { return entry_; }
     void setCanStart(bool can, const QString &why);   // why: shown under Start when it can't
+    QWidget *sourceBox() const { return sourceBox_; }   // the instrument choice (Source), under Start
 signals:
     void startRequested();
 
@@ -47,6 +48,7 @@ protected:
     bool eventFilter(QObject *o, QEvent *e) override;   // Down in the method search moves into the list
 
 private:
+    QWidget *sourceBox_ = nullptr;
     void rebuildSteps();
     void rebuildSettings();
     void updateChecks();
