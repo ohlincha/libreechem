@@ -409,7 +409,7 @@ Result cycling(const CyclingInput &in, CyclingDetail *detail) {
                                        QStringLiteral("Retention is relative to cycle %1, the first complete cycle after formation (%2: "
                                                       "coulombic efficiency %3, the test's typical %4 % at this current).")
                                            .arg(det.rows[ref].cycle).arg(before, range).arg(typical * 100, 0, 'f', 1),
-                                       QStringLiteral("Choose another reference cycle if you want retention against a different one."));
+                                       QStringLiteral("To measure against another cycle: Fade tab, \"Retention vs cycle\" next to the cycle range."));
                 else
                     r.findings << make(Finding::Note,
                                        QStringLiteral("Retention is relative to cycle %1 (%2: coulombic efficiency above 105 %, the cell "
@@ -424,7 +424,7 @@ Result cycling(const CyclingInput &in, CyclingDetail *detail) {
                                    QStringLiteral("The coulombic efficiency stays far below the test's typical %1 % up to cycle %2 (at "
                                                   "most %3 %): formation is not over before the current changes, so no cycle is a clean "
                                                   "reference.").arg(typical * 100, 0, 'f', 1).arg(last).arg(hi * 100, 0, 'f', 0),
-                                   QStringLiteral("Read retention with care, or choose a later reference cycle."));
+                                   QStringLiteral("Read retention with care, or pick a later reference: Fade tab, \"Retention vs cycle\" next to the cycle range."));
             }
         }
     }
@@ -660,7 +660,7 @@ Result cycling(const CyclingInput &in, CyclingDetail *detail) {
             r.findings << make(Finding::Warning,
                                QStringLiteral("Retention reaches %1 % (cycle %2): the capacity rises far above the reference cycle's, so "
                                               "cycles to 80 % is not given.").arg(hi * 100, 0, 'f', 0).arg(at),
-                               QStringLiteral("A rising capacity means activation or wetting (choose a later reference cycle) or an "
+                               QStringLiteral("A rising capacity means activation or wetting (pick a later reference on the Fade tab, \"Retention vs cycle\") or an "
                                               "erratic cell (look at the voltage curves)."));
         }
     }

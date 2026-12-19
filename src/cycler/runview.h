@@ -25,6 +25,9 @@ public:
                  const QVector<echem::Finding> &liveFindings = {});
     void showView(int view);
     void renderFindings();
+    void saveNative();
+    void exportForAi();
+    QString aiSummary() const;
     void exportExcel();
 
 signals:
