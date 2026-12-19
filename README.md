@@ -4,7 +4,10 @@ Open software for electrochemistry instruments: **LibreEchem** (potentiostats, t
 **LibreCycler** (battery cyclers, Neware first) and **DTA Converter** (Gamry .DTA files to Excel and CSV). The
 programs share one core and open each other's files.
 
-**Latest release: [0.7.14](https://github.com/ohlincha/libreechem/releases/latest)** (19 December 2026): LibreCycler fills in a
+**Latest release: [0.7.15](https://github.com/ohlincha/libreechem/releases/latest)** (19 December 2026): LibreCycler's Rate tab
+(capacity against current: each cycle, the mean ± SD per current, returns to a slower current apart); legends wrap
+instead of being cut. LibreEchem: remote control (`--remote`; the header shows CLAUDE IS DRIVING) and `--help`.
+0.7.14: LibreCycler fills in a
 listened test's earlier records from BTS's file as soon as it is found (named after the test), not only once the file
 holds records also heard. 0.7.13: LibreCycler fits small
 screens: the cycle table's columns share the pane's width (mAh/g only with an active mass) and the live-session

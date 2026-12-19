@@ -28,13 +28,14 @@
 #include <QVBoxLayout>
 #include <algorithm>
 #include <cmath>
+#include <numeric>
 #include <limits>
 #include <map>
 
 using namespace echem;
 
 namespace {
-enum View { VCapacity, VEfficiency, VFade, VResistance, VProfiles, VDqdv, VPeaks, VTime, VCycles };
+enum View { VCapacity, VEfficiency, VFade, VResistance, VProfiles, VDqdv, VPeaks, VTime, VCycles, VRate };
 enum ItemRole { CycleNumber = Qt::UserRole, StepNumber, StepKind, RecordFirst, RecordLast, RecordId,
                 FirstRecordId, LastRecordId };
 
@@ -143,7 +144,7 @@ RunView::RunView(const QString &name, bool live, QWidget *parent) : QWidget(pare
     views_->setObjectName(QStringLiteral("runPlots"));
     views_->setExpanding(false);
     views_->setDrawBase(false);
-    for (const auto &[title, view] : {std::pair{"Voltage profiles", VProfiles}, {"Capacity", VCapacity}, {"Fade", VFade},
+    for (const auto &[title, view] : {std::pair{"Voltage profiles", VProfiles}, {"Capacity", VCapacity}, {"Fade", VFade}, {"Rate", VRate},
                                       {"Current and voltage", VTime}, {"Efficiency", VEfficiency}, {"Resistance", VResistance},
                                       {"dQ/dV", VDqdv}, {"dQ/dV peaks", VPeaks}})
         views_->setTabData(views_->addTab(QString::fromUtf8(title)), view);
@@ -598,6 +599,7 @@ void RunView::redraw() {
         plot_->clear();
         return;
     }
+    plot_->setLog(false, false);   // only the rate plot uses a log scale
     if (v == VCapacity) {
         Plot::Series ch{{}, t.series(1), false, true, QStringLiteral("Charge")}, dis{{}, t.series(0), false, true, QStringLiteral("Discharge")};
         for (const CycleRow &r : det_.rows) {
@@ -637,6 +639,50 @@ void RunView::redraw() {
         }
         plot_->setLabels(QStringLiteral("Cycle"), QStringLiteral("Retention (%)"));
         if (det_.fitCycles.isEmpty()) plot_->setPlaceholder(QStringLiteral("A fade fit needs eight or more cycles at one current."));
+    } else if (v == VRate) {
+        // a rate test: each cycle's capacity at its current (faint), and each current's mean ± standard deviation, joined
+        // in the order of the current; log current when the currents span more than a factor of 5
+        const bool cRate = data_.nominalAh > 0;
+        const double xs = cRate ? 1 / data_.nominalAh : 1e3;
+        Plot::Series cycles{{}, t.faint, false, true, QStringLiteral("Cycles")};
+        Plot::Series means{{}, t.series(0), true, true, QStringLiteral("Mean ± SD")};
+        Plot::Series again{{}, t.series(1), false, true, QStringLiteral("Again, later")};   // a current run before
+        for (const auto &l : det_.rateLevels) {
+            QVector<double> q;
+            for (int k = 0; k < l.cycles.size(); ++k)
+                if (inRange(l.cycles[k])) {
+                    cycles.pts << QPointF(l.i * xs, l.q[k] * qs);
+                    q << l.q[k];
+                }
+            if (q.isEmpty()) continue;
+            double m = 0, ss = 0;
+            for (double x : q) m += x;
+            m /= q.size();
+            for (double x : q) ss += (x - m) * (x - m);
+            Plot::Series &to = l.again ? again : means;
+            to.pts << QPointF(l.i * xs, m * qs);
+            to.yErr << (q.size() > 1 ? std::sqrt(ss / (q.size() - 1)) * qs : 0);
+            to.text << QString::number(q.size());
+        }
+        // joined in the order of the current
+        QVector<int> idx(means.pts.size());
+        std::iota(idx.begin(), idx.end(), 0);
+        std::sort(idx.begin(), idx.end(), [&](int a, int b) { return means.pts[a].x() < means.pts[b].x(); });
+        Plot::Series sorted = means;
+        for (int k = 0; k < idx.size(); ++k) {
+            sorted.pts[k] = means.pts[idx[k]];
+            sorted.yErr[k] = means.yErr[idx[k]];
+            sorted.text[k] = means.text[idx[k]];
+        }
+        s << cycles << sorted;
+        if (!again.pts.isEmpty()) s << again;
+        double lo = INFINITY, hi = 0;
+        for (const QPointF &p : sorted.pts) lo = std::min(lo, p.x()), hi = std::max(hi, p.x());
+        plot_->setLog(sorted.pts.size() > 1 && hi > 5 * lo, false);
+        plot_->setLabels(cRate ? QStringLiteral("Rate (C)") : QStringLiteral("Current (mA)"),
+                         QStringLiteral("Capacity (%1)").arg(qUnit));
+        if (det_.rateLevels.isEmpty())
+            plot_->setPlaceholder(QStringLiteral("Not a rate test: the current does not change between cycles."));
     } else if (v == VResistance) {
         Plot::Series rc{{}, t.series(1), false, true, QStringLiteral("At the start of charge")}, rd{{}, t.series(0), false, true, QStringLiteral("At the start of discharge")};
         for (const CycleRow &r : det_.rows) {

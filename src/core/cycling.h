@@ -52,6 +52,10 @@ struct CyclingDetail {
     double massG = 0;           // the mass used for specific capacities (0: none)
     int referenceCycle = 0;
     QVector<int> rateBreaks;    // cycles where the current changes (a rate test)
+    // a rate test: the capacity that comes back out at each block of cycles at one current (within 15 %), in the order
+    // run (the formation cycle apart); again: a current run before (a return, e.g. to the first rate after the fastest)
+    struct RateLevel { double i = 0; QVector<int> cycles; QVector<double> q; double mean = 0, sd = 0; bool again = false; };
+    QVector<RateLevel> rateLevels;
     struct Gap { double at = 0, length = 0; int cycle = 0; };
     QVector<Gap> gaps;          // interruptions: no record for longer than the test's rhythm explains
     double fadePerCycle = kNaN; // fraction of the reference capacity lost per cycle (fit over the last cycles at one rate)

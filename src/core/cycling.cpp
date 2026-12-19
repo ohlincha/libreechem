@@ -781,23 +781,34 @@ Result cycling(const CyclingInput &in, CyclingDetail *detail) {
 
     // a rate test: the capacity at each current (mean over its cycles, in the order run)
     if (!det.rateBreaks.isEmpty()) {
-        struct Level { double i; QVector<int> cycles; double sum = 0; };
-        QVector<Level> levels;
         for (int k : complete) {
             const CycleRow &row = det.rows[k];
             const double x = firstHalfI(row);
             if (!(x > 0) || row.cycle == det.rows[complete.first()].cycle) continue;   // the formation cycle apart
-            Level *lv = nullptr;
-            for (Level &l : levels)
-                if (std::abs(x / l.i - 1) <= 0.15) lv = &l;
-            if (!lv) levels << Level{x, {}, 0}, lv = &levels.last();
+            // the block in progress if the current is still its own; else a new block (marked when that current ran before)
+            CyclingDetail::RateLevel *lv = !det.rateLevels.isEmpty() && std::abs(x / det.rateLevels.last().i - 1) <= 0.15
+                                               ? &det.rateLevels.last() : nullptr;
+            if (!lv) {
+                const bool again = std::any_of(det.rateLevels.cbegin(), det.rateLevels.cend(),
+                                               [x](const auto &l) { return std::abs(x / l.i - 1) <= 0.15; });
+                det.rateLevels << CyclingDetail::RateLevel{x, {}, {}, 0, 0, again};
+                lv = &det.rateLevels.last();
+            }
             lv->cycles << row.cycle;
-            lv->sum += cap(row);
+            lv->q << cap(row);
         }
-        for (const Level &l : levels) {
+        for (auto &l : det.rateLevels) {
+            double sum = 0, ss = 0;
+            for (double q : l.q) sum += q;
+            l.mean = sum / l.q.size();
+            for (double q : l.q) ss += (q - l.mean) * (q - l.mean);
+            l.sd = l.q.size() > 1 ? std::sqrt(ss / (l.q.size() - 1)) : 0;
+        }
+        for (const auto &l : det.rateLevels) {
             const QString cr = d.nominalAh > 0 ? QStringLiteral(" (%1 C)").arg(l.i / d.nominalAh, 0, 'g', 2) : QString();
-            r.values << Quantity{QStringLiteral("Capacity at %1 mA%2 (%3 cycles)").arg(l.i * 1e3, 0, 'g', 3).arg(cr).arg(l.cycles.size()),
-                                 unit, l.sum / l.cycles.size() * sc, 0};
+            r.values << Quantity{QStringLiteral("Capacity %1at %2 mA%3 (%4 cycles)").arg(l.again ? QStringLiteral("again ") : QString())
+                                     .arg(l.i * 1e3, 0, 'g', 3).arg(cr).arg(l.cycles.size()),
+                                 unit, l.mean * sc, l.sd * sc};   // the spread over its cycles
         }
         QStringList b;
         for (int c : det.rateBreaks) b << QString::number(c);
