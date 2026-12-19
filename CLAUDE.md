@@ -16,7 +16,7 @@ battery cycler possibly later). C++17/Qt6 (like LibreDrop); installers by GitHub
   `cycler/livedialog.*`; format in `protocols/neware-bts.md`. Hooks: `LIBRECYCLER_REPLAY=path|sim|sim24[,speed]`,
   `LIBRECYCLER_CHANNEL=37-1-8` opens that live run tab. Overview groups tiles by unit and sub-unit and colours the
   voltage fill by state, using the step limits from a matching .ndax or the observed voltage span. Each tab
-  holds a file or live test, and the cycle range drives the plots. Other hooks: `LIBRECYCLER_LISTEN=iface`, `LIBRECYCLER_SHOT_DIALOG`. Tests: `test_btslive` (synthetic);
+  holds a file or live test, and the cycle range drives the plots. Other hooks: `LIBRECYCLER_LISTEN=iface`, `LIBRECYCLER_SHOT_DIALOG`, `LIBRECYCLER_EXPORT_AI=file.md`, `LIBRECYCLER_SIM_RATES=0.2,0.5,1,2`. Tests: `test_btslive` (synthetic);
   `BTS_CAPTURE=a.pcapng,b.pcapng` (private captures, beryllium `~/work/instruments/bts/`); live path:
   `BTS_LIVE_LO=1 unshare -rn sh -c 'ip link set lo up; ./test_btslive liveLoopback'`. Captures are private: never commit.
   BTS's own files (`core/btsfiles.*`, on the BTS PC): BTS folder from registry/service/default paths (or the dialog's

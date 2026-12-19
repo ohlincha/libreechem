@@ -12,6 +12,11 @@
 #include <QDir>
 #include <QDoubleSpinBox>
 #include <QFileDialog>
+#include <QDate>
+#include <QCoreApplication>
+#include <QFile>
+#include <QRegularExpression>
+#include <QMenu>
 #include <QFileInfo>
 #include <QHeaderView>
 #include <QLabel>
@@ -149,7 +154,14 @@ RunView::RunView(const QString &name, bool live, QWidget *parent) : QWidget(pare
                                       {"dQ/dV", VDqdv}, {"dQ/dV peaks", VPeaks}})
         views_->setTabData(views_->addTab(QString::fromUtf8(title)), view);
     bar->addWidget(views_, 1);
-    export_ = new QPushButton(QStringLiteral("Export to Excel…"), this);
+    export_ = new QPushButton(QStringLiteral("Save / export…"), this);
+    {
+        auto *m = new QMenu(export_);
+        m->addAction(QStringLiteral("Save as (LibreCycler record)…"), this, &RunView::saveNative);
+        m->addAction(QStringLiteral("Export to Excel…"), this, &RunView::exportExcel);
+        m->addAction(QStringLiteral("Export for AI (Markdown summary)…"), this, &RunView::exportForAi);
+        export_->setMenu(m);
+    }
     export_->setProperty("chip", true);
     export_->setProperty("small", true);
     export_->setEnabled(false);
@@ -261,7 +273,6 @@ RunView::RunView(const QString &name, bool live, QWidget *parent) : QWidget(pare
         redraw();
         renderFindings();
     });
-    connect(export_, &QPushButton::clicked, this, &RunView::exportExcel);
     connect(copy_, &QPushButton::clicked, this, &RunView::copyResult);
     connect(tree_, &QTreeWidget::itemExpanded, this, &RunView::addRecords);
     connect(mass_, &QDoubleSpinBox::valueChanged, this, [this] { massEdited_ = true; analyse(); });
@@ -603,6 +614,11 @@ void RunView::analyse() {
             values_->setItem(k, 1, new QTableWidgetItem(formatQuantity(result_.values[k])));
         }
     renderFindings();
+    // screenshots and tests: LIBRECYCLER_EXPORT_AI=file.md writes the AI summary after each analysis
+    if (qEnvironmentVariableIsSet("LIBRECYCLER_EXPORT_AI")) {
+        QFile out(qEnvironmentVariable("LIBRECYCLER_EXPORT_AI"));
+        if (out.open(QIODevice::WriteOnly | QIODevice::Truncate)) out.write(aiSummary().toUtf8());
+    }
     auto rows = cycleSteps(data_, det_, unfinished_);
     const auto firstActive = std::find_if(rows.begin(), rows.end(), [](const CycleSteps &row) {
         return row.chargeAh > 0 || row.dischargeAh > 0;
@@ -834,6 +850,101 @@ void RunView::copyResult() {
         if (f.level == Finding::Warning) l << QStringLiteral("Warning: %1").arg(f.text);
     QApplication::clipboard()->setText(l.join(QLatin1Char('\n')));
     emit message(QStringLiteral("Result copied"));
+}
+
+// LibreCycler's own record (every point, with the cell and channel in its header): opens again with File ▸ Open
+void RunView::saveNative() {
+    if (data_.isEmpty()) return;
+    const QString base = files_.isEmpty() ? (name_.isEmpty() ? QStringLiteral("cell") : name_) : QFileInfo(files_.first()).completeBaseName();
+    const QString dir = files_.isEmpty() ? QSettings().value(QStringLiteral("lastDir")).toString() : QFileInfo(files_.first()).absolutePath();
+    QString safe = base;
+    safe.replace(QRegularExpression(QStringLiteral("[/\\\\:*?\"<>|]")), QStringLiteral("-"));
+    const QString path = QFileDialog::getSaveFileName(this, QStringLiteral("Save as"), QDir(dir).filePath(safe + QStringLiteral(".csv")),
+                                                      QStringLiteral("LibreCycler record (*.csv)"));
+    if (path.isEmpty()) return;
+    CyclerData d = data_;
+    if (d.barcode.isEmpty()) d.barcode = name_;
+    QString err;
+    if (writeCyclerCsv(path, d, &err)) emit message(QStringLiteral("Saved: %1").arg(path));
+    else QMessageBox::warning(this, QStringLiteral("Save as"), err);
+}
+
+// the test in a few pages of Markdown for an AI assistant (or a colleague): the cell, the per-cycle table, the rate
+// levels and fit, every result and finding with how it was found; not the raw points. Saved and put on the clipboard
+QString RunView::aiSummary() const {
+    QStringList o;
+    const QString cell = !data_.barcode.isEmpty() ? data_.barcode : name_.isEmpty() ? QStringLiteral("Cell") : name_;
+    o << QStringLiteral("# Battery cycling test: %1").arg(cell) << QString();
+    o << QStringLiteral("Exported by LibreCycler %1 on %2. Capacities in mAh%3; currents in mA; potentials in V.")
+             .arg(QCoreApplication::applicationVersion(), QDate::currentDate().toString(Qt::ISODate),
+                  det_.massG > 0 ? QStringLiteral(" (and mAh/g, active mass %1 mg)").arg(det_.massG * 1e3, 0, 'g', 4) : QString())
+      << QString();
+    o << QStringLiteral("## Test") << QString();
+    if (!data_.instrument.isEmpty()) o << QStringLiteral("- Instrument: %1").arg(data_.instrument);
+    if (!data_.channel.isEmpty()) o << QStringLiteral("- Channel: %1").arg(data_.channel);
+    if (data_.testId) o << QStringLiteral("- Test id: %1").arg(data_.testId);
+    if (data_.started.isValid()) o << QStringLiteral("- Started: %1").arg(data_.started.toString(Qt::ISODate));
+    if (data_.nominalAh > 0) o << QStringLiteral("- Nominal capacity: %1 mAh").arg(data_.nominalAh * 1e3, 0, 'g', 4);
+    if (!data_.remarks.isEmpty()) o << QStringLiteral("- Remarks: %1").arg(data_.remarks);
+    o << QStringLiteral("- Records: %1 over %2 h, %3 cycles").arg(data_.size()).arg(data_.t.isEmpty() ? 0.0 : data_.t.last() / 3600, 0, 'f', 1).arg(det_.rows.size());
+    for (const QString &a : data_.assumptions) o << QStringLiteral("- Read with the assumption: %1").arg(a);
+    o << QString() << QStringLiteral("## Verdict and results") << QString();
+    const bool stop = std::any_of(result_.findings.cbegin(), result_.findings.cend(), [](const Finding &f) { return f.level == Finding::Stop; });
+    const bool warn = std::any_of(result_.findings.cbegin(), result_.findings.cend(), [](const Finding &f) { return f.level == Finding::Warning; });
+    o << (stop ? QStringLiteral("**Results blocked.**") : warn ? QStringLiteral("**Usable with warnings.**") : QStringLiteral("**Usable.**")) << QString();
+    o << QStringLiteral("| Quantity | Value |") << QStringLiteral("|---|---|");
+    for (const Quantity &q : result_.values) o << QStringLiteral("| %1 | %2 |").arg(q.name, formatQuantity(q));
+    o << QString() << QStringLiteral("## Findings") << QString();
+    for (const Finding &f : result_.findings) {
+        const QString lv = f.level == Finding::Stop ? QStringLiteral("STOP") : f.level == Finding::Warning ? QStringLiteral("Warning") : QStringLiteral("Note");
+        o << QStringLiteral("- **%1**: %2%3").arg(lv, f.text, f.advice.isEmpty() ? QString() : QStringLiteral(" *What to do:* ") + f.advice);
+    }
+    if (!det_.rateLevels.isEmpty()) {
+        o << QString() << QStringLiteral("## Rate levels (in the order run)") << QString()
+          << QStringLiteral("| Current (mA) | Cycles | Mean capacity (mAh) | SD (mAh) | Repeated later |") << QStringLiteral("|---|---|---|---|---|");
+        for (const auto &l : det_.rateLevels)
+            o << QStringLiteral("| %1 | %2–%3 | %4 | %5 | %6 |").arg(l.i * 1e3, 0, 'g', 4).arg(l.cycles.first()).arg(l.cycles.last())
+                     .arg(l.mean * 1e3, 0, 'g', 5).arg(l.sd * 1e3, 0, 'g', 2).arg(l.again ? QStringLiteral("yes") : QStringLiteral("no"));
+        if (det_.rateFit.ok)
+            o << QString() << QStringLiteral("Fit (Tian et al., Nat. Commun. 10 (2019) 1933, Q = Qm[1 − (Rτ)ⁿ(1 − e^(−(Rτ)^−n))], R = I/Q): "
+                                             "Qm = %1 ± %2 mAh, τ = %3 ± %4 min, n = %5 ± %6, mean deviation %7 %.")
+                                     .arg(det_.rateFit.qm * 1e3, 0, 'g', 4).arg(det_.rateFit.qmErr * 1e3, 0, 'g', 2)
+                                     .arg(det_.rateFit.tau * 60, 0, 'g', 3).arg(det_.rateFit.tauErr * 60, 0, 'g', 2)
+                                     .arg(det_.rateFit.n, 0, 'f', 2).arg(det_.rateFit.nErr, 0, 'f', 2).arg(det_.rateFit.rms * 100, 0, 'f', 1);
+    }
+    o << QString() << QStringLiteral("## Cycles") << QString()
+      << QStringLiteral("| Cycle | Charge (mAh) | Discharge (mAh) | CE (%) | EE (%) | V charge | V discharge | I charge (mA) | I discharge (mA) | R (Ω) | Retention (%) | Flagged |")
+      << QStringLiteral("|---|---|---|---|---|---|---|---|---|---|---|---|");
+    auto f = [](double x, double sc, int d) { return std::isfinite(x) ? QString::number(x * sc, 'f', d) : QStringLiteral("–"); };
+    for (const CycleRow &r : det_.rows) {
+        const double res = std::isfinite(r.rDischarge) ? r.rDischarge : r.rCharge;
+        o << QStringLiteral("| %1 | %2 | %3 | %4 | %5 | %6 | %7 | %8 | %9 | %10 | %11 | %12 |")
+                 .arg(r.cycle).arg(f(r.qCharge, 1e3, 4), f(r.qDischarge, 1e3, 4), f(r.ce, 100, 1), f(r.ee, 100, 1), f(r.vCharge, 1, 3),
+                      f(r.vDischarge, 1, 3), f(r.iCharge, 1e3, 3), f(r.iDischarge, 1e3, 3))
+                 .arg(f(res, 1, 1), f(r.retention, 100, 1), r.flagged ? QStringLiteral("yes") : QString());
+    }
+    o << QString() << QStringLiteral("Methods: Help ▸ Methods and references in LibreCycler. Raw points are not included; "
+                                     "the LibreCycler record (File ▸ Save as) holds them.");
+    return o.join(QLatin1Char('\n')) + QLatin1Char('\n');
+}
+
+void RunView::exportForAi() {
+    if (data_.isEmpty()) return;
+    const QString base = files_.isEmpty() ? (name_.isEmpty() ? QStringLiteral("cell") : name_) : QFileInfo(files_.first()).completeBaseName();
+    const QString dir = files_.isEmpty() ? QSettings().value(QStringLiteral("lastDir")).toString() : QFileInfo(files_.first()).absolutePath();
+    QString safe = base;
+    safe.replace(QRegularExpression(QStringLiteral("[/\\\\:*?\"<>|]")), QStringLiteral("-"));
+    const QString path = QFileDialog::getSaveFileName(this, QStringLiteral("Export for AI"), QDir(dir).filePath(safe + QStringLiteral(" summary.md")),
+                                                      QStringLiteral("Markdown (*.md)"));
+    if (path.isEmpty()) return;
+    const QString text = aiSummary();
+    QFile out(path);
+    if (!out.open(QIODevice::WriteOnly | QIODevice::Truncate) || out.write(text.toUtf8()) < 0) {
+        QMessageBox::warning(this, QStringLiteral("Export for AI"), QStringLiteral("Could not write %1.").arg(path));
+        return;
+    }
+    QApplication::clipboard()->setText(text);
+    emit message(QStringLiteral("Saved %1 and copied it: paste it into an AI assistant").arg(path));
 }
 
 void RunView::exportExcel() {
