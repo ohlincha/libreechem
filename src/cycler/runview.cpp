@@ -10,6 +10,7 @@
 #include <QCheckBox>
 #include <QPainter>
 #include <QDir>
+#include "app/sispinbox.h"
 #include <QDoubleSpinBox>
 #include <QFileDialog>
 #include <QStackedWidget>
@@ -81,10 +82,10 @@ void setTreeRow(QTreeWidgetItem *item, const QStringList &text) {
 }
 
 QDoubleSpinBox *decimal(QWidget *parent, double lo, double hi, double value, const QString &suffix) {
-    auto *box = new QDoubleSpinBox(parent);
+    auto *box = new SiSpinBox(parent);   // reads "12,5", "0.0125 g"; writes "12.5 mg"
+    box->setSuffix(suffix);
     box->setRange(lo, hi);
     box->setValue(value);
-    box->setSuffix(suffix);
     box->setKeyboardTracking(false);
     return box;
 }

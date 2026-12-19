@@ -13,6 +13,7 @@
 #include <QDesktopServices>
 #include <QTabWidget>
 #include <QTabBar>
+#include "app/sispinbox.h"
 #include <QDoubleSpinBox>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -70,12 +71,20 @@ QLabel *section(const QString &t, QWidget *p) {
     l->setProperty("role", "section");
     return l;
 }
+// SI fields (reads "2,5", "500 µAh", "4.2"; writes "2 mAh") except the C-rate, where "C" is not coulomb
 QDoubleSpinBox *dspin(QWidget *p, double lo, double hi, double v, int dec, const QString &suffix, double step = 1) {
-    auto *s = new QDoubleSpinBox(p);
+    QDoubleSpinBox *s;
+    if (suffix == QLatin1String(" C")) {
+        s = new QDoubleSpinBox(p);
+        s->setDecimals(dec);
+        s->setSuffix(suffix);
+    } else {
+        auto *si = new SiSpinBox(p);
+        si->setSuffix(suffix);
+        s = si;
+    }
     s->setRange(lo, hi);
-    s->setDecimals(dec);
     s->setValue(v);
-    s->setSuffix(suffix);
     s->setSingleStep(step);
     s->setKeyboardTracking(false);
     return s;
