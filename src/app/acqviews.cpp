@@ -947,7 +947,7 @@ MeasureView::MeasureView(QWidget *parent) : QWidget(parent) {
     connect(results_, &QPushButton::clicked, this, &MeasureView::showResults);
     finish_->setEnabled(false);
     stop_->setEnabled(false);
-    results_->hide();
+    results_->setEnabled(false);   // keeps its place: Finish and Stop never move
     plot_->setPlaceholder(QStringLiteral("Set up a method and press Start"));
     runTitle_->setText(QStringLiteral("Nothing running"));
 }
@@ -985,7 +985,7 @@ void MeasureView::begin(const Sequence &seq, const CellRecord &cell, const QStri
     log(QStringLiteral("%1 on %2").arg(seq.name, instrument));
     finish_->setEnabled(true);
     stop_->setEnabled(true);
-    results_->hide();
+    results_->setEnabled(false);   // keeps its place: Finish and Stop never move
     markSteps();
 }
 
@@ -1014,7 +1014,7 @@ void MeasureView::end(bool completed, const QString &error) {
     runBar_->setValue(completed ? 1000 : runBar_->value());
     runStep_->setText(completed ? QStringLiteral("Finished") : QStringLiteral("Stopped: ") + stopReason_);
     log(completed ? QStringLiteral("Finished") : error.isEmpty() ? QStringLiteral("Stopped") : QStringLiteral("Stopped: ") + error);
-    results_->setVisible(totalPoints_ > 0 && (seq_.page >= 0 || !seq_.topic.isEmpty()));
+    results_->setEnabled(totalPoints_ > 0 && (seq_.page >= 0 || !seq_.topic.isEmpty()));
     if (!completed && pts_.isEmpty()) plot_->setPlaceholder(QStringLiteral("Stopped: ") + stopReason_);
     // plainly over the plot: the run is over (a frozen plot otherwise looks like a hang)
     const Theme &t = Theme::current();

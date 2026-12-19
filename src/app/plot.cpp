@@ -297,9 +297,14 @@ void Plot::paintEvent(QPaintEvent *) {
         } else {
             // a cycle axis counts: whole numbers only (no "0.75" cycle)
             const bool counts = horizontal && m_xl == QLatin1String("Cycle");
-            for (double v : linTicks(lo, hi, horizontal ? std::clamp(int(r.width() / 62), 2, 8) : 5, decimals))
+            const QVector<double> ticks = linTicks(lo, hi, horizontal ? std::clamp(int(r.width() / 62), 2, 8) : 5, decimals);
+            for (double v : ticks)
                 if (!counts || std::abs(v - std::round(v)) < 1e-9) t << qMakePair(v, true);
-            if (counts) decimals = 0;
+            if (counts && t.isEmpty()) {   // zoomed inside one cycle: the whole cycles nearest, or the plain ticks
+                for (double v = std::ceil(lo); v <= hi; v += 1) t << qMakePair(v, true);
+                if (t.isEmpty()) for (double v : ticks) t << qMakePair(v, true);
+            }
+            if (counts && !t.isEmpty() && std::abs(t.first().first - std::round(t.first().first)) < 1e-9) decimals = 0;
         }
         for (const auto &[v, lab] : t) {
             const double pos = horizontal ? r.left() + (v - lo) / (hi - lo) * r.width() : r.bottom() - (v - lo) / (hi - lo) * r.height();
