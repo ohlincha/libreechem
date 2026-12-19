@@ -41,14 +41,18 @@ public:
     int method() const { return entry_; }
     void setCanStart(bool can, const QString &why);   // why: shown under Start when it can't
     QWidget *sourceBox() const { return sourceBox_; }   // the instrument choice (Source), under Start
+    void setRunning(bool running);   // Finish step now and Stop act on the run from this view too
 signals:
     void startRequested();
+    void stopRequested();
+    void finishStepRequested();
 
 protected:
     bool eventFilter(QObject *o, QEvent *e) override;   // Down in the method search moves into the list
 
 private:
     QWidget *sourceBox_ = nullptr;
+    QPushButton *setupFinish_ = nullptr, *setupStop_ = nullptr;
     void rebuildSteps();
     void rebuildSettings();
     void updateChecks();
@@ -75,13 +79,16 @@ public:
     void end(bool completed, const QString &error);
     QString readings() const { return readings_; }   // "E 10.00 mV · I 30.81 µA" for the status bar
     QJsonObject waitState() const;   // a rest until stable: how it stands (empty otherwise); for remote status
+    void setCanStart(bool can);   // Start here starts Set up's method again
 signals:
+    void startRequested();
     void stopRequested();
     void finishStepRequested();
     void showResults();
     void readingsChanged();
 
 private:
+    QPushButton *measureStart_ = nullptr;
     void onStep(int k, const QString &title);
     void onPoint(int k, const echem::Point &p);
     void log(const QString &t);

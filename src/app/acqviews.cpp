@@ -385,7 +385,22 @@ SetupView::SetupView(QWidget *parent) : QWidget(parent) {
     start_ = new QPushButton(QStringLiteral("Start"), right);
     start_->setObjectName(QStringLiteral("measure"));
     rv->insertWidget(rv->indexOf(box) + 1, start_);
-    rv->insertWidget(rv->indexOf(start_) + 1, startWhy_);
+    // the same run block as in Measure: Start, then Finish step now | Stop (disabled until a run)
+    {
+        auto *row = new QHBoxLayout;
+        setupFinish_ = new QPushButton(QStringLiteral("Finish step now"), right);
+        setupFinish_->setObjectName(QStringLiteral("clear"));
+        setupStop_ = new QPushButton(QStringLiteral("Stop"), right);
+        setupStop_->setObjectName(QStringLiteral("stop"));
+        setupFinish_->setEnabled(false);
+        setupStop_->setEnabled(false);
+        row->addWidget(setupFinish_);
+        row->addWidget(setupStop_);
+        rv->insertLayout(rv->indexOf(start_) + 1, row);
+        connect(setupStop_, &QPushButton::clicked, this, &SetupView::stopRequested);
+        connect(setupFinish_, &QPushButton::clicked, this, &SetupView::finishStepRequested);
+    }
+    rv->insertWidget(rv->indexOf(start_) + 2, startWhy_);
     // Source: simulator or instrument, as in LibreCycler (the window puts its picker and Connect here)
     auto *srcHead = section(QStringLiteral("Source"), right);
     sourceBox_ = new QWidget(right);
@@ -484,6 +499,11 @@ void SetupView::selectMethod(int entry) {
         if (seq_.steps[k].step.kind == Technique::Hold) pick = k;
     if (pick == 0 && seq_.steps.size() > 1 && seq_.steps[0].step.kind == Technique::Ocp) pick = 1;
     steps_->setCurrentRow(pick);
+}
+
+void SetupView::setRunning(bool running) {
+    setupFinish_->setEnabled(running);
+    setupStop_->setEnabled(running);
 }
 
 void SetupView::setCanStart(bool can, const QString &why) {
@@ -929,9 +949,14 @@ MeasureView::MeasureView(QWidget *parent) : QWidget(parent) {
     stepList_->setSelectionMode(QAbstractItemView::NoSelection);
     stepList_->setFocusPolicy(Qt::NoFocus);
     rv->addWidget(stepList_, 1);
+    // the run block, as in Set up: Start, then Finish step now | Stop; Show results under it
+    measureStart_ = new QPushButton(QStringLiteral("Start"), right);
+    measureStart_->setObjectName(QStringLiteral("measure"));
+    measureStart_->setEnabled(false);
+    rv->insertWidget(rv->indexOf(cellInfo_) + 1, measureStart_);
+    connect(measureStart_, &QPushButton::clicked, this, &MeasureView::startRequested);
     results_ = new QPushButton(QStringLiteral("Show results"), right);
     results_->setProperty("primary", true);
-    rv->insertWidget(rv->indexOf(cellInfo_) + 1, results_);   // run controls at the top right, under the cell
     auto *bl = new QHBoxLayout;
     finish_ = new QPushButton(QStringLiteral("Finish step now"), right);
     finish_->setObjectName(QStringLiteral("clear"));
@@ -939,7 +964,8 @@ MeasureView::MeasureView(QWidget *parent) : QWidget(parent) {
     stop_->setObjectName(QStringLiteral("stop"));
     bl->addWidget(finish_);
     bl->addWidget(stop_);
-    rv->insertLayout(rv->indexOf(results_) + 1, bl);
+    rv->insertLayout(rv->indexOf(measureStart_) + 1, bl);
+    rv->insertWidget(rv->indexOf(measureStart_) + 2, results_);
     h->addWidget(right);
 
     connect(stop_, &QPushButton::clicked, this, &MeasureView::stopRequested);
@@ -1081,6 +1107,8 @@ void MeasureView::showSettle() {
     lines << QStringLiteral("%1 of at most %2").arg(clock(ss.elapsed), clock(st.duration));
     settle_->setText(lines.join(QStringLiteral("<br>")));
 }
+
+void MeasureView::setCanStart(bool can) { measureStart_->setEnabled(can); }
 
 QJsonObject MeasureView::waitState() const {
     if (!settling(seq_, step_, kind_)) return {};
