@@ -300,7 +300,7 @@ QWidget *CyclerWindow::buildRight() {
     liveDetails_->setContentsMargins(0, 4, 0, 0);
     liveDetails_->setRowWrapPolicy(QFormLayout::DontWrapRows);
     liveDetails_->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
-    auto *mode = new QLabel(QStringLiteral("Listen · Receive only"), liveBox_);
+    auto *mode = new QLabel(QStringLiteral("Listen"), liveBox_);
     liveSource_ = new OneLineLabel(QStringLiteral("—"), liveBox_);
     liveRec_ = new OneLineLabel(QStringLiteral("—"), liveBox_);
     liveUnknown_ = new OneLineLabel(QStringLiteral("—"), liveBox_);

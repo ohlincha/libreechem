@@ -47,12 +47,8 @@ LiveDialog::LiveDialog(QWidget *parent) : QDialog(parent) {
     listen_->setChecked(true);
     drive_ = new QRadioButton(QStringLiteral("Drive: LibreCycler controls the cycler"), this);
     drive_->setEnabled(false);
-    auto *driveWhy = new QLabel(QStringLiteral("Control of the cycler is not available in this version."), this);
-    driveWhy->setProperty("role", "muted");
-    driveWhy->setContentsMargins(24, 0, 0, 0);
     l->addWidget(listen_);
     l->addWidget(drive_);
-    l->addWidget(driveWhy);
     l->addSpacing(6);
 
     auto *whereLabel = new QLabel(QStringLiteral("LISTEN ON"), this);
