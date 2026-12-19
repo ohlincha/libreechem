@@ -82,7 +82,7 @@ QString Theme::qss() const {
         {"accent", accent.name()}, {"accentHover", accentHover.name()}, {"onAccent", onAccent.name()},
         {"green", green.name()}, {"second", second.name()}, {"accentSoft", rgba(accent, 0.13)},
         {"accentFaint", rgba(accent, 0.07)}, {"segText", name == "dark" ? QStringLiteral("#FFFFFF") : text.name()}, {"greenSoft", rgba(green, 0.13)},
-        {"adminAccent", adminAccent.name()}, {"adminSoft", rgba(adminAccent, 0.14)},
+        {"adminAccent", adminAccent.name()}, {"adminSoft", rgba(adminAccent, 0.14)}, {"warn", warn.name()},
         {"ui", g_uiFamily.isEmpty() ? QStringLiteral("sans-serif") : g_uiFamily},
         {"mono", g_monoFamily.isEmpty() ? QStringLiteral("monospace") : g_monoFamily}};
     for (const auto& t : tokens) s.replace("{{" + t.first + "}}", t.second);

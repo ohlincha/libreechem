@@ -1,6 +1,9 @@
 #include "app/sispinbox.h"
 
 #include <QHideEvent>
+#include <QFocusEvent>
+#include <QStyle>
+#include <QToolTip>
 #include <QLineEdit>
 #include <QRegularExpression>
 
@@ -36,6 +39,86 @@ QString number(double m, int significant) {
 SiSpinBox::SiSpinBox(QWidget *parent) : QDoubleSpinBox(parent) {
     setDecimals(9);   // the value keeps what is typed; the text shows what matters
     setKeyboardTracking(false);
+    connect(lineEdit(), &QLineEdit::textEdited, this, [this](const QString &t) { hint(t); });
+    connect(this, &QAbstractSpinBox::editingFinished, this, [this] {
+        if (warning_.startsWith(QLatin1String("= "))) {   // a plain reading: nothing left to say
+            warning_.clear();
+            setProperty("warn", false);
+            style()->unpolish(this);
+            style()->polish(this);
+        }
+    });
+}
+
+void SiSpinBox::hint(const QString &text) {
+    double v = 0;
+    QString w;
+    bool bad = false;
+    if (!text.trimmed().isEmpty() && parse(text, &v)) {
+        const QString base = base_.isEmpty() ? suffix_.trimmed() : base_;
+        auto show = [&](double x) { return base_.isEmpty() ? textFromValue(x) : si(x * scale_, base_) + extra_; };
+        w = QStringLiteral("= ") + show(v);
+        const bool outside = v < minimum() || v > maximum();
+        const bool odd = std::isfinite(plausibleLo_) && (v < plausibleLo_ || v > plausibleHi_);
+        // m and M: a swapped prefix that would make sense is the likely meaning
+        QString swap;
+        static const QRegularExpression pre(QStringLiteral("^(\\s*[-+]?[\\d.,]+(?:[eE][-+]?\\d+)?\\s*)([mM])(.*)$"));
+        const auto m = pre.match(text);
+        if ((outside || odd) && m.hasMatch()) {
+            const QString other = m.captured(1) + (m.captured(2) == QLatin1String("m") ? QStringLiteral("M") : QStringLiteral("m")) + m.captured(3);
+            double y = 0;
+            if (parse(other, &y) && y >= minimum() && y <= maximum() &&
+                (!std::isfinite(plausibleLo_) || (y >= plausibleLo_ && y <= plausibleHi_)))
+                swap = QStringLiteral(" Did you mean %1?").arg(show(y));
+        }
+        if (outside) {
+            w = QStringLiteral("%1 is %2 the %3 %4: not taken.%5")
+                    .arg(show(v), v > maximum() ? QStringLiteral("above") : QStringLiteral("below"),
+                         v > maximum() ? QStringLiteral("maximum") : QStringLiteral("minimum"), show(v > maximum() ? maximum() : minimum()), swap);
+            bad = true;
+        } else if (odd) {
+            w = QStringLiteral("%1 is unusual here (usually %2 to %3).%4").arg(show(v), show(plausibleLo_), show(plausibleHi_), swap);
+            bad = true;
+        }
+        Q_UNUSED(base);
+    } else if (!text.trimmed().isEmpty()) {
+        w = QStringLiteral("Not a number%1: type e.g. 100k, 1e5 or 0.5m").arg(base_.isEmpty() ? QString() : QStringLiteral(" in ") + base_);
+        bad = true;
+    }
+    warning_ = w;
+    setProperty("warn", bad);
+    style()->unpolish(this);
+    style()->polish(this);
+    if (!w.isEmpty() && hasFocus()) QToolTip::showText(mapToGlobal(QPoint(0, height() + 2)), w, this);
+    else QToolTip::hideText();
+}
+
+bool SiSpinBox::typeText(const QString &text) {
+    QString t = text;
+    int pos = 0;
+    hint(text);
+    if (validate(t, pos) != QValidator::Acceptable) {
+        lineEdit()->setText(textFromValue(value()));
+        return false;
+    }
+    setValue(valueFromText(text));
+    if (warning_.startsWith(QLatin1String("= "))) warning_.clear();
+    return true;
+}
+
+void SiSpinBox::focusOutEvent(QFocusEvent *e) {
+    // a refused entry is put back to the last value: say so instead of silently (12-19: "maybe it didn't take")
+    const QString typed = lineEdit()->text();
+    double v = 0;
+    const bool refused = !typed.trimmed().isEmpty() && (!parse(typed, &v) || v < minimum() || v > maximum());
+    QDoubleSpinBox::focusOutEvent(e);
+    if (refused) {
+        hint(typed);
+        warning_ += QStringLiteral(" Kept %1.").arg(textFromValue(value()));
+        setToolTip(warning_);
+    } else {
+        setToolTip(QString());
+    }
 }
 
 void SiSpinBox::setSuffix(const QString &suffix) {
