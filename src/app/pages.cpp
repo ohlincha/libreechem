@@ -575,7 +575,6 @@ public:
         table_->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
         table_->setFixedHeight(150);   // a header and four parameters; more scroll inside the table
         form_->addRow(table_);
-        note(QStringLiteral("Tick Fixed to keep a value; edit a value to fix it there."));
         connect(slot_, &FileSlot::changed, this, [this](const QString &path) {
             loaded_ = tryLoad(path, &e_, &error_);
             fixed_.clear();

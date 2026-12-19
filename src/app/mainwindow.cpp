@@ -442,8 +442,8 @@ void MainWindow::updateHeader() {
         left << QStringLiteral("No instrument · files only");
     }
     commLeft_->setText(left.join(QStringLiteral(" · ")));
-    commRight_->setText(runner_ ? QStringLiteral("Data saved as it is measured · %1").arg(QDir::toNativeSeparators(runner_->folder()))
-                                : QStringLiteral("Saving to %1").arg(QDir::toNativeSeparators(dataRoot())));
+    commRight_->setText(runner_ ? (QDir::toNativeSeparators(runner_->folder()))
+                                : (QDir::toNativeSeparators(dataRoot())));
 }
 
 void MainWindow::selectSetup(int entry) { setup_->selectMethod(entry); }
