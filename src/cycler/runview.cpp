@@ -5,6 +5,7 @@
 #include "app/theme.h"
 #include "core/cycfile.h"
 
+#include <QAbstractItemView>
 #include <QApplication>
 #include <QClipboard>
 #include <QCheckBox>
@@ -228,7 +229,7 @@ RunView::RunView(const QString &name, bool live, QWidget *parent) : QWidget(pare
     refSettings_ = new QWidget(this);
     auto *ref = new QHBoxLayout(refSettings_);
     ref->setContentsMargins(8, 0, 0, 0);
-    ref->addWidget(new QLabel(QStringLiteral("Retention vs cycle"), this));
+    ref->addWidget(new QLabel(QStringLiteral("Reference cycle"), this));
     // the reference: chosen, or a cycle number typed in (12-20)
     refCycle_ = new QComboBox(this);
     refCycle_->setEditable(true);
@@ -236,12 +237,19 @@ RunView::RunView(const QString &name, bool live, QWidget *parent) : QWidget(pare
     refCycle_->setAccessibleName(QStringLiteral("Retention reference cycle"));
     refCycle_->addItem(QStringLiteral("After formation"), 0);
     refCycle_->addItem(QStringLiteral("First cycle"), -1);
-    refCycle_->setMinimumContentsLength(22);
+    // as narrow as the Cycles fields: it shows the cycle number; the list says what it came from (12-20)
+    refCycle_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    refCycle_->setMinimumContentsLength(3);
+    refCycle_->setMaximumWidth(first_->sizeHint().width() + 24);
+    refCycle_->view()->setMinimumWidth(190);
+    refCycle_->setToolTip(QStringLiteral("The cycle retention, fade and cycles to 80 % are measured against, on every tab. "
+                                         "Choose from the list or type a cycle number."));
     ref->addWidget(refCycle_);
+    // retention, fade and cycles to 80 % in every tab use it: shown on every tab, with the cycles and the mass (12-20)
+    controls->addWidget(refSettings_);
     // the tab's own settings share one slot as wide as the widest, so the row never moves (12-19)
     tabSettings_ = new QStackedWidget(this);
     tabSettings_->addWidget(new QWidget(tabSettings_));
-    tabSettings_->addWidget(refSettings_);
     controls->addWidget(tabSettings_);
     dqSettings_ = new QWidget(this);
     auto *dq = new QHBoxLayout(dqSettings_);
@@ -286,7 +294,7 @@ RunView::RunView(const QString &name, bool live, QWidget *parent) : QWidget(pare
 
     connect(views_, &QTabBar::currentChanged, this, [this](int i) {
         const int view = views_->tabData(i).toInt();
-        tabSettings_->setCurrentWidget(view == VDqdv ? dqSettings_ : view == VFade ? refSettings_ : tabSettings_->widget(0));
+        tabSettings_->setCurrentWidget(view == VDqdv ? dqSettings_ : tabSettings_->widget(0));
         updateCycleRange();
         plot_->resetView();
         redraw();
@@ -295,8 +303,17 @@ RunView::RunView(const QString &name, bool live, QWidget *parent) : QWidget(pare
     connect(copy_, &QPushButton::clicked, this, &RunView::copyResult);
     connect(tree_, &QTreeWidget::itemExpanded, this, &RunView::addRecords);
     connect(mass_, &QDoubleSpinBox::valueChanged, this, [this] { massEdited_ = true; analyse(); });
-    connect(refCycle_, &QComboBox::activated, this, &RunView::analyse);
-    connect(refCycle_->lineEdit(), &QLineEdit::editingFinished, this, &RunView::analyse);
+    connect(refCycle_, &QComboBox::activated, this, [this](int i) {
+        refMode_ = i == 0 ? 0 : -1;
+        analyse();
+    });
+    connect(refCycle_->lineEdit(), &QLineEdit::editingFinished, this, [this] {
+        bool ok = false;
+        const int c = refCycle_->currentText().trimmed().toInt(&ok);
+        if (!ok || c <= 0 || c == det_.referenceCycle) return;   // unchanged (or not a number): keep the choice
+        refMode_ = c;
+        analyse();
+    });
     connect(dqCycle_, &QSpinBox::valueChanged, this, [this] { dqCycleEdited_ = true; redraw(); });
     connect(dqBin_, &QDoubleSpinBox::valueChanged, this, &RunView::redraw);
     const auto rangeChanged = [this] {
@@ -610,15 +627,9 @@ void RunView::updateRecords(QTreeWidgetItem *item, int previousFirst) {
 
 // 0: after formation (found by the analysis); otherwise the cycle typed or the first cycle
 int RunView::refValue() const {
-    const QString t = refCycle_->currentText().trimmed();
-    if (t.startsWith(QLatin1String("After formation"))) return 0;
-    if (t.startsWith(QLatin1String("First cycle"))) {
-        for (const CycleRow &row : det_.rows) if (row.complete) return row.cycle;
-        return firstCycle_ > 0 ? firstCycle_ : 1;
-    }
-    bool ok = false;
-    const int c = t.section(QLatin1Char(' '), -1).toInt(&ok);
-    return ok && c > 0 ? c : 0;
+    if (refMode_ >= 0) return refMode_;
+    for (const CycleRow &row : det_.rows) if (row.complete) return row.cycle;
+    return firstCycle_ > 0 ? firstCycle_ : 1;
 }
 
 void RunView::analyse() {
@@ -644,15 +655,12 @@ void RunView::analyse() {
         return;
     }
     result_ = cycling(in, &det_);
-    {   // show the cycle the choice came to
+    {   // the box shows the cycle the choice came to; the list says how
         const QSignalBlocker b(refCycle_);
-        const bool typed = refCycle_->findText(refCycle_->currentText()) < 0 && !refCycle_->currentText().startsWith(QLatin1String("After"))
-                           && !refCycle_->currentText().startsWith(QLatin1String("First"));
-        const int pick = in.referenceCycle;
-        refCycle_->setItemText(0, QStringLiteral("After formation (cycle %1)").arg(det_.referenceCycle));
-        if (pick == 0) refCycle_->setCurrentIndex(0);
-        else if (!typed && refCycle_->currentIndex() == 1) refCycle_->setItemText(1, QStringLiteral("First cycle (%1)").arg(pick));
-        else refCycle_->setEditText(QStringLiteral("Cycle %1").arg(det_.referenceCycle > 0 ? det_.referenceCycle : pick));
+        refCycle_->setItemText(0, QStringLiteral("After formation (%1)").arg(det_.referenceCycle));
+        refCycle_->setItemText(1, QStringLiteral("First cycle"));
+        refCycle_->setCurrentIndex(refMode_ == 0 ? 0 : refMode_ < 0 ? 1 : -1);
+        refCycle_->setEditText(det_.referenceCycle > 0 ? QString::number(det_.referenceCycle) : QString());
     }
     // dQ/dV peaks followed over the cycles (at most 60 cycles, evenly spread); after the run, as it takes a moment
     if (!in.running) {

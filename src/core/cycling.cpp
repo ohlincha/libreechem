@@ -1005,7 +1005,7 @@ Result cycling(const CyclingInput &in, CyclingDetail *detail) {
         for (int k : complete)
             if (std::isfinite(det.rows[k].retention) && det.rows[k].cycle != det.referenceCycle) lastRef = &det.rows[k];
         if (lastRef)
-            r.values << Quantity{QStringLiteral("Retention at cycle %1").arg(lastRef->cycle), QStringLiteral("%"), lastRef->retention * 100, 0};
+            r.values << Quantity{QStringLiteral("Retention at cycle %1 vs cycle %2").arg(lastRef->cycle).arg(det.referenceCycle), QStringLiteral("%"), lastRef->retention * 100, 0};
     }
     if (std::isfinite(det.fadePerCycle))   // signed as a change: negative = capacity lost
         r.values << Quantity{QStringLiteral("Capacity change per cycle, cycles %1–%2").arg(det.fadeFrom).arg(det.fadeTo), QStringLiteral("%"),
@@ -1021,19 +1021,19 @@ Result cycling(const CyclingInput &in, CyclingDetail *detail) {
     if (erratic) {   // withheld (see the finding)
         det.cyclesTo80 = det.cyclesTo80Extrapolated = det.cyclesTo80After = 0;
     } else if (modelInGap && !tooUncertain(det.models.first())) {
-        r.values << Quantity{QStringLiteral("Cycles to 80 % retention (%1 fit, between cycle %2 and %3)").arg(det.models.first().name)
-                                 .arg(det.cyclesTo80After).arg(det.cyclesTo80),
+        r.values << Quantity{QStringLiteral("Cycles to 80 % of cycle %4 (%1 fit, between cycle %2 and %3)").arg(det.models.first().name)
+                                 .arg(det.cyclesTo80After).arg(det.cyclesTo80).arg(det.referenceCycle),
                              QString(), std::round(det.models.first().cyclesTo80), det.models.first().cyclesTo80Err};
     } else if (det.cyclesTo80After) {
-        r.values << Quantity{QStringLiteral("Cycles to 80 % retention (between cycle %1 and %2)").arg(det.cyclesTo80After).arg(det.cyclesTo80),
+        r.values << Quantity{QStringLiteral("Cycles to 80 % of cycle %3 (between cycle %1 and %2)").arg(det.cyclesTo80After).arg(det.cyclesTo80).arg(det.referenceCycle),
                              QString(), double(det.cyclesTo80), 0};
     } else if (det.cyclesTo80) {
-        r.values << Quantity{QStringLiteral("Cycles to 80 % retention"), QString(), double(det.cyclesTo80), 0};
+        r.values << Quantity{QStringLiteral("Cycles to 80 % of cycle %1").arg(det.referenceCycle), QString(), double(det.cyclesTo80), 0};
     } else if (!det.models.isEmpty() && std::isfinite(det.models.first().cyclesTo80) && !tooUncertain(det.models.first())) {
-        r.values << Quantity{QStringLiteral("Cycles to 80 % retention (%1 fit, extrapolated)").arg(det.models.first().name), QString(),
+        r.values << Quantity{QStringLiteral("Cycles to 80 % of cycle %2 (%1 fit, extrapolated)").arg(det.models.first().name).arg(det.referenceCycle), QString(),
                              std::round(det.models.first().cyclesTo80), det.models.first().cyclesTo80Err};
     } else if (det.cyclesTo80Extrapolated) {
-        r.values << Quantity{QStringLiteral("Cycles to 80 % retention (extrapolated)"), QString(), double(det.cyclesTo80Extrapolated), 0};
+        r.values << Quantity{QStringLiteral("Cycles to 80 % of cycle %1 (extrapolated)").arg(det.referenceCycle), QString(), double(det.cyclesTo80Extrapolated), 0};
     }
     {
         const double rl = std::isfinite(last.rDischarge) ? last.rDischarge : last.rCharge;
