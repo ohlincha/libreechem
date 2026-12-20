@@ -879,8 +879,12 @@ bool G1010Instrument::runEis(Plan *pp, const Step &s, const std::function<void(c
             if (p.eisForceRange >= 0) none.measured[p.eisForceRange] = true;
             const std::complex<double> z = r.z * eisCorrection(ac_, p.eisForceRange >= 0 ? none : ie_, es, r.frequency, &known);
             if (!known) {
-                *error = QStringLiteral("Current range %1 has not been calibrated on this instrument: run Calibrate "
-                                        "current ranges first.").arg(ch.ieRange);
+                const double fs = double(ieFullScale(ch.ieRange));
+                *error = QStringLiteral("The %1 current range has not been calibrated on this instrument: Instrument ▸ Calibrate "
+                                        "current ranges with the 2 kΩ calibration cell (stored on this computer, nothing is "
+                                        "written to the instrument).")
+                             .arg(fs >= 1e-3 ? QStringLiteral("%1 mA").arg(fs * 1e3, 0, 'g', 2) : fs >= 1e-6 ? QStringLiteral("%1 µA").arg(fs * 1e6, 0, 'g', 3)
+                                                                                                   : QStringLiteral("%1 nA").arg(fs * 1e9, 0, 'g', 2));
                 return false;
             }
             st.zmod = std::abs(z);

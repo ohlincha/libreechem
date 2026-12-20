@@ -57,6 +57,7 @@ CalibrationDialog::CalibrationDialog(std::shared_ptr<echem::Instrument> inst, QW
     for (int r = 0; r < 5; ++r)
         for (int c = 0; c < 2; ++c) leads->setItem(r, c, new QTableWidgetItem(QString::fromLatin1(rows[r][c])));
     leads->verticalHeader()->hide();
+    leads->horizontalHeader()->setDefaultAlignment(Qt::AlignLeft | Qt::AlignVCenter);   // headers over their cells (12-20)
     leads->setEditTriggers(QAbstractItemView::NoEditTriggers);
     leads->setSelectionMode(QAbstractItemView::NoSelection);
     leads->setFocusPolicy(Qt::NoFocus);
@@ -98,6 +99,7 @@ CalibrationDialog::CalibrationDialog(std::shared_ptr<echem::Instrument> inst, QW
     ranges_ = new QTableWidget(9, 4, rangesBox);
     ranges_->setHorizontalHeaderLabels({QStringLiteral("Full scale"), QStringLiteral("Suitable resistor"), QStringLiteral("With this cell"),
                                         QStringLiteral("Status")});
+    ranges_->horizontalHeader()->setDefaultAlignment(Qt::AlignLeft | Qt::AlignVCenter);
     ranges_->verticalHeader()->hide();
     ranges_->setEditTriggers(QAbstractItemView::NoEditTriggers);
     ranges_->setSelectionMode(QAbstractItemView::NoSelection);
