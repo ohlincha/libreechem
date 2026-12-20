@@ -66,7 +66,8 @@ if(LIBREECHEM_GUI)
   file(GLOB CYCLER_SOURCES CONFIGURE_DEPENDS src/cycler/*.cpp src/cycler/*.h)
   qt_add_executable(librecycler WIN32 MACOSX_BUNDLE ${CYCLER_SOURCES} src/app/plot.cpp src/app/plot.h src/app/sispinbox.cpp src/app/sispinbox.h src/app/theme.cpp
                     src/app/theme.h src/app/format.cpp src/app/format.h)
-  qt_add_resources(librecycler cyclericon PREFIX "/" BASE resources FILES resources/icon.png resources/theme.qss
+  qt_add_resources(librecycler cyclericon PREFIX "/" BASE resources/cycler FILES resources/cycler/icon.png)
+  qt_add_resources(librecycler cyclertheme PREFIX "/" BASE resources FILES resources/theme.qss
                    resources/fonts/Inter-Regular.ttf resources/fonts/Inter-Medium.ttf resources/fonts/Inter-SemiBold.ttf
                    resources/fonts/Inter-Bold.ttf resources/fonts/JetBrainsMono-Regular.ttf resources/fonts/JetBrainsMono-SemiBold.ttf)
   file(GLOB CYCLER_HELP CONFIGURE_DEPENDS src/cycler/help/*.html)
