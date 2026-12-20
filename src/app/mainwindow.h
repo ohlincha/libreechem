@@ -88,4 +88,6 @@ private:
     Runner *runner_ = nullptr;
     double speed_ = 100;
     bool resultsWhenDone_ = false;
+    class QPlainTextEdit *comms_ = nullptr;   // the comms bar at the bottom
+    qint64 commsSeq_ = 0;
 };

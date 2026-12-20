@@ -1,5 +1,9 @@
 #include "calibrationdialog.h"
 #include "app/mainwindow.h"
+#include "core/traffic.h"
+
+#include <QFontDatabase>
+#include <QPlainTextEdit>
 #include "core/g1010enc.h"
 #include "app/remote.h"
 
@@ -290,6 +294,32 @@ MainWindow::MainWindow() {
     views_->addWidget(measure_);
     views_->addWidget(results);
     rootL->addWidget(views_, 1);
+    // the comms bar: the last exchanges with the instrument, always in view
+    comms_ = new QPlainTextEdit(root);
+    comms_->setObjectName(QStringLiteral("commsBar"));
+    comms_->setReadOnly(true);
+    comms_->setMaximumBlockCount(300);
+    comms_->setLineWrapMode(QPlainTextEdit::NoWrap);
+    comms_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    comms_->setFocusPolicy(Qt::NoFocus);
+    {
+        QFont f = QFontDatabase::systemFont(QFontDatabase::FixedFont);
+        f.setPointSizeF(std::max(8.0, font().pointSizeF() * 0.9));
+        comms_->setFont(f);
+        comms_->setFixedHeight(QFontMetrics(f).lineSpacing() * 3 + 10);
+    }
+    comms_->setPlaceholderText(QStringLiteral("No traffic with an instrument yet."));
+    rootL->addWidget(comms_);
+    auto *commsTimer = new QTimer(this);
+    connect(commsTimer, &QTimer::timeout, this, [this] {
+        const auto lines = echem::trafficSince(commsSeq_);
+        if (lines.isEmpty()) return;
+        commsSeq_ = lines.last().seq;
+        QStringList t;
+        for (qsizetype i = std::max<qsizetype>(0, lines.size() - 300); i < lines.size(); ++i) t << lines[i].text;
+        comms_->appendPlainText(t.join(QLatin1Char('\n')));
+    });
+    commsTimer->start(300);
     setCentralWidget(root);
 
     commLeft_ = new QLabel(this);
@@ -300,16 +330,23 @@ MainWindow::MainWindow() {
 
     connect(connect_, &QPushButton::clicked, this, [this] {
         if (runner_ && runner_->running()) return;
-        if (inst_) inst_.reset();
-        else if (instrumentBox_->currentIndex() == 0) connectSimulator();
+        if (inst_) {
+            echem::traffic('.', QStringLiteral("disconnected from %1").arg(inst_->name()));
+            inst_.reset();
+        } else if (instrumentBox_->currentIndex() == 0) connectSimulator();
         else {
             auto dev = std::make_shared<echem::G1010Instrument>();
             QString error;
             QApplication::setOverrideCursor(Qt::WaitCursor);
             const bool ok = dev->connectUsb(&error);
             QApplication::restoreOverrideCursor();
-            if (ok) inst_ = dev;
-            else QMessageBox::warning(this, QStringLiteral("Interface 1010E"), error);
+            if (ok) {
+                inst_ = dev;
+                echem::traffic('.', QStringLiteral("connected to %1").arg(dev->name()));
+            } else {
+                echem::traffic('.', QStringLiteral("Interface 1010E: %1").arg(error));
+                QMessageBox::warning(this, QStringLiteral("Interface 1010E"), error);
+            }
         }
         updateHeader();
     });
@@ -423,6 +460,7 @@ void MainWindow::connectSimulator() {
     instrumentBox_->setCurrentIndex(0);
     // the cell follows the method (set when the run starts)
     inst_ = std::make_shared<echem::SimInstrument>(echem::SimInstrument::TestCell, speed_);
+    echem::traffic('.', QStringLiteral("connected to the simulator (%1× speed)").arg(speed_));
     updateHeader();
 }
 

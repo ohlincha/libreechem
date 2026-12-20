@@ -1,4 +1,5 @@
 #include "core/g1010dev.h"
+#include "core/traffic.h"
 
 #include <QElapsedTimer>
 #include <QThread>
@@ -56,7 +57,10 @@ G1010Link::G1010Link(std::unique_ptr<Transport> t) : t_(std::move(t)) {
 }
 
 void G1010Link::logBytes(char dir, const QByteArray &b) {
-    if (!log_ || b.isEmpty()) return;
+    if (b.isEmpty()) return;
+    traffic(dir, QStringLiteral("%1 bytes: %2").arg(b.size()).arg(QString::fromLatin1(b.left(48).toHex(' ')) +
+                                                                 (b.size() > 48 ? QStringLiteral(" …") : QString())));
+    if (!log_) return;
     log_->write(QStringLiteral("%1 %2 %3\n").arg(logClock_.elapsed() / 1000.0, 0, 'f', 3).arg(QLatin1Char(dir))
                     .arg(QString::fromLatin1(b.toHex())).toLatin1());
     log_->flush();

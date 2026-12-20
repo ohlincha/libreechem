@@ -1,4 +1,5 @@
 #include "app/runner.h"
+#include "core/traffic.h"
 
 #include <QDateTime>
 #include <QDir>
@@ -23,7 +24,7 @@ QString CellRecord::notes() const {
 }
 
 Runner::Runner(std::shared_ptr<Instrument> inst, const Sequence &seq, const CellRecord &cell, const QString &folder, QObject *parent)
-    : QObject(parent), inst_(std::move(inst)), seq_(seq), cell_(cell), folder_(folder) {
+    : QObject(parent), inst_(std::make_shared<echem::TrafficInstrument>(std::move(inst))), seq_(seq), cell_(cell), folder_(folder) {
     qRegisterMetaType<echem::Point>("echem::Point");
     seq_.steps.detach();   // the run's own copy: later edits in Set up never reach it
 }
