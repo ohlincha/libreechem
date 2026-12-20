@@ -80,7 +80,9 @@ int main(int argc, char **argv) {
     MainWindow w;
     // on a small screen (a laptop at 1536 × 864) the window opens maximised
     const QSize avail = w.screen() ? w.screen()->availableSize() : QSize(1536, 864);
-    if (avail.width() <= 1600 || avail.height() <= 1000) w.showMaximized();
+    if (qEnvironmentVariableIsSet("LIBRE_MAXIMIZED"))   // demonstrations: the whole screen (again once mapped:
+        QTimer::singleShot(400, &w, [&w] { w.setWindowState(w.windowState() | Qt::WindowMaximized); });   // some WMs drop the first)
+    if (avail.width() <= 1600 || avail.height() <= 1000 || qEnvironmentVariableIsSet("LIBRE_MAXIMIZED")) w.showMaximized();   // (demonstrations: always)
     else w.show();
     // LIBREECHEM_MAXIMISE=1: the window fills the screen (screenshots at 1536×864 without a window manager)
     if (qEnvironmentVariableIsSet("LIBREECHEM_MAXIMISE")) w.setGeometry(w.screen()->availableGeometry());
