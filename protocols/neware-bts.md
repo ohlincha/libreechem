@@ -38,6 +38,10 @@ FF FF FF FF FF FF FF FF | ver | addr | len u16 LE | type (1 or 2 bytes) | payloa
 | 7F27 | unit | 41 | every 60 s, a counter |
 | 30 | unit | 15 | every 17 s, no payload |
 | FF00 | PC | 22 | acknowledgement of a record frame: `<type low byte> 80 <id u32>` |
+| 7F24 | PC | 17 | every 6 h (00:00, 06:00, 12:00, 18:00), payload `00`: starts the clock setting |
+| 031A | PC | 21 | right after: the PC's clock, `<month> <day> <hour> <min> <s>` (e.g. `0c 13 12 00 00` = 19 Dec 18:00:00) |
+| 7433 | PC | 19 | right after, payload `01 00 00` |
+| 8300, F400, FF00 (19 bytes) | unit | 16, 20, 19 | the unit's answers to these (F400 `33 01 00 00` echoes 7433) |
 
 A record frame the PC has not acknowledged is held by the unit and sent again (the resume mechanism after the PC was
 away); duplicates are recognised by the record number.

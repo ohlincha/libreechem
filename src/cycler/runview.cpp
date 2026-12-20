@@ -660,10 +660,15 @@ void RunView::analyse() {
     result_ = cycling(in, &det_);
     {   // the box shows the cycle the choice came to; the list says how
         const QSignalBlocker b(refCycle_);
-        refCycle_->setItemText(0, QStringLiteral("After formation (cycle %1)").arg(det_.referenceCycle));
-        refCycle_->setItemText(1, QStringLiteral("First cycle (cycle %1)").arg(refMode_ < 0 ? det_.referenceCycle : refValueFirst()));
+        // no complete cycle yet: no cycle to name
+        const bool any = det_.referenceCycle > 0;
+        refCycle_->setItemText(0, any && refMode_ == 0 ? QStringLiteral("After formation (cycle %1)").arg(det_.referenceCycle)
+                                                       : QStringLiteral("After formation"));
+        refCycle_->setItemText(1, any && refMode_ < 0 ? QStringLiteral("First cycle (cycle %1)").arg(det_.referenceCycle)
+                                                      : QStringLiteral("First cycle"));
         refCycle_->setCurrentIndex(refMode_ == 0 ? 0 : refMode_ < 0 ? 1 : -1);
-        if (refMode_ > 0) refCycle_->setEditText(QStringLiteral("Cycle %1").arg(det_.referenceCycle));
+        if (refMode_ > 0) refCycle_->setEditText(QStringLiteral("Cycle %1").arg(any ? det_.referenceCycle : refMode_));
+        refCycle_->lineEdit()->setCursorPosition(0);   // the start of the text in view, not its end
     }
     // dQ/dV peaks followed over the cycles (at most 60 cycles, evenly spread); after the run, as it takes a moment
     if (!in.running) {

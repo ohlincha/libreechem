@@ -539,7 +539,8 @@ void BtsListener::streamBytes(Conn &c, const QByteArray &bytes, bool hole, doubl
 void BtsListener::frame(const BtsFrame &f, const Conn &c, double time) {
     const QByteArray &p = f.payload;
     if (c.fromPc) {
-        if (f.type != BtsAck) unknown(f, true, time);
+        // the BTS PC's clock setting every 6 h (12-19 captures): 7F24, 031A <month day hour min s>, 7433
+        if (f.type != BtsAck && f.type != 0x7F24 && f.type != 0x031A && f.type != 0x7433) unknown(f, true, time);
         return;
     }
     switch (f.type) {
@@ -577,7 +578,10 @@ void BtsListener::frame(const BtsFrame &f, const Conn &c, double time) {
     }
     case BtsHeartbeat:
     case BtsClock:
-    case BtsPing30: return;
+    case BtsPing30:
+    case 0x8300:   // the unit's answers to the clock setting (12-19 captures)
+    case 0xF400:
+    case BtsAck: return;
     default: break;
     }
     unknown(f, false, time);

@@ -4,7 +4,8 @@ Open software for electrochemistry instruments: **LibreEchem** (potentiostats, t
 **LibreCycler** (battery cyclers, Neware first) and **DTA Converter** (Gamry .DTA files to Excel and CSV). The
 programs share one core and open each other's files.
 
-**Latest release: [0.7.37](https://github.com/ohlincha/libreechem/releases/latest)** (20 December 2026): calibration
+**Latest release: [0.7.38](https://github.com/ohlincha/libreechem/releases/latest)** (20 December 2026): LibreCycler
+knows the BTS clock setting (every 6 h) and no longer lists it as unknown; reference box before the first cycle. 0.7.37: calibration
 tables aligned; an uncalibrated current range is named by its full scale with what to do. 0.7.36: Instrument ▸
 Check on a dummy cell: pick the 2 kΩ calibration cell or the AC dummy cell (R0 + R1‖C1) and get pass/fail. 0.7.35: LibreCycler's
 reference box shows the cycle it picked ("After formation (cycle 15)"). 0.7.34: LibreCycler's
