@@ -38,7 +38,7 @@ struct CvCurveDetail {
     CvPeak anodic, cathodic;        // the main peaks of the cycle used: the largest current in each sweep
     QVector<CvPeak> peaksA, peaksC; // every clear peak of the cycle used, by potential
     QVector<CvCouple> couples;      // the peaks paired into redox couples, the main one first
-    QVector<double> cycleIpa, cycleIpc;   // per complete cycle (NaN: no peak)
+    QVector<double> cycleIpa, cycleIpc;   // per complete cycle: the measured current at the main peak (A; NaN: no peak)
     bool excluded = false;          // one of several rates, overloaded at a peak: left out of every result
 };
 

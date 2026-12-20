@@ -538,8 +538,10 @@ Result cyclicVoltammetry(const CvInput &in, CvDetail *detail) {
         for (const Cyc &cy : cycles) {
             const QVector<CvPeak> pa = findPeaks(c, cy.an), pc = findPeaks(c, cy.ca);
             const int ma = mainPeak(pa), mc = mainPeak(pc);
-            cd.cycleIpa << (ma >= 0 ? pa[ma].ip : kNaN);
-            cd.cycleIpc << (mc >= 0 ? pc[mc].ip : kNaN);
+            // settled or not: whether the voltammogram repeats, so the measured current at the peak (the baseline
+            // under it is extrapolated from a few points and moves more from cycle to cycle than the data do)
+            cd.cycleIpa << (ma >= 0 ? std::abs(pa[ma].iRaw) : kNaN);
+            cd.cycleIpc << (mc >= 0 ? std::abs(pc[mc].iRaw) : kNaN);
         }
         CvSweep useA{-1, -1, true}, useC{-1, -1, false};
         if (!cycles.isEmpty()) {
