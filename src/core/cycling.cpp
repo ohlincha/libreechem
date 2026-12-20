@@ -431,6 +431,36 @@ Result cycling(const CyclingInput &in, CyclingDetail *detail) {
             }
         }
     }
+    // activation: the capacity first rises for some cycles, then fades (24-2-8: 0.2514 -> 0.256 by cycle 15, then down).
+    // The fade starts at the top of the rise, so "after formation" is the capacity maximum (a running median of five
+    // cycles, so one high cycle does not decide it), when the rise is clear and the capacity falls after it
+    if (in.referenceCycle <= 0) {
+        const int p0 = int(complete.indexOf(ref));
+        QVector<int> st;
+        for (int j = p0; j < complete.size(); ++j) {
+            if (j > p0 && det.rateBreaks.contains(det.rows[complete[j]].cycle)) break;
+            if (cap(det.rows[complete[j]]) > 0) st << complete[j];
+        }
+        if (st.size() >= 10) {
+            QVector<double> sm(st.size());
+            for (int j = 0; j < st.size(); ++j) {
+                QVector<double> w;
+                for (int k = std::max(0, j - 2); k <= std::min(int(st.size()) - 1, j + 2); ++k) w << cap(det.rows[st[k]]);
+                sm[j] = median(w);
+            }
+            const int top = int(std::max_element(sm.begin(), sm.end()) - sm.begin());
+            const double rise = sm[top] / cap(det.rows[ref]) - 1, fall = 1 - sm.last() / sm[top];
+            if (top >= 3 && top + 3 < st.size() && rise > 0.005 && fall > 0.002) {
+                const int before = det.rows[ref].cycle;
+                ref = st[top];
+                r.findings << make(Finding::Note,
+                                   QStringLiteral("Activation: the capacity rises by %1 % from cycle %2 to cycle %3, then fades. Retention "
+                                                  "and fade are relative to cycle %3, the top of the rise.")
+                                       .arg(rise * 100, 0, 'f', 1).arg(before).arg(det.rows[ref].cycle),
+                                   QStringLiteral("To measure against another cycle: Fade tab, \"Retention vs cycle\"."));
+            }
+        }
+    }
     det.referenceCycle = det.rows[ref].cycle;
     const double qRef = cap(det.rows[ref]);
     // retention compares cycles at the reference cycle's current only (in a rate test the others measure the rate)

@@ -411,6 +411,39 @@ private slots:
         for (double c : det.fitCycles) QVERIFY(c >= 62);
         QVERIFY(!hasValue(r, "fit, extrapolated"));
     }
+    void poorEfficiencyAtOneCurrent() {
+        // batch 3: CE about 90 % at the slow current, near 100 % at the fast ones; a warning about the slow current
+        QVector<Cyc> cs;
+        for (int b = 0; b < 3; ++b) {
+            for (int c = 0; c < 10; ++c) cs << Cyc{1.0e-3, 0.9e-3, 0.05e-3};
+            for (int c = 0; c < 10; ++c) cs << Cyc{0.8e-3, 0.8e-3, 0.4e-3};
+        }
+        CyclingInput in;
+        in.data = cells(cs);
+        CyclingDetail det;
+        Result r = cycling(in, &det);
+        QVERIFY(has(r, "Coulombic efficiency is poor at 0.05 mA", Finding::Warning));
+        QVERIFY(!det.transitions.isEmpty());
+        for (const auto &t : det.transitions) QVERIFY(det.rateBreaks.contains(t.cycle));
+    }
+    void activationThenFade() {
+        // 24-2-8: cycle 1 formation (CE 84 %), the capacity rises 0.2514 -> 0.256 by cycle 15, then fades slowly; no
+        // outliers, reference at the top of the rise, fade from there
+        QVector<Cyc> cs;
+        cs << Cyc{0.2954e-3, 0.2483e-3, 0.02e-3};
+        const double early[] = {0.2514, 0.2527, 0.2536, 0.2540, 0.2544, 0.2547, 0.2549, 0.2551, 0.2553, 0.2555};
+        for (double q : early) cs << Cyc{q * 1.08e-3, q * 1e-3, 0.02e-3};
+        for (int c = 12; c <= 16; ++c) cs << Cyc{0.2765e-3, (0.2555 + 0.0001 * (c - 11)) * 1e-3, 0.02e-3};
+        for (int c = 17; c <= 91; ++c) cs << Cyc{0.27e-3, (0.2560 - 0.00004 * (c - 16)) * 1e-3, 0.02e-3};
+        CyclingInput in;
+        in.data = cells(cs);
+        CyclingDetail det;
+        Result r = cycling(in, &det);
+        QVERIFY(det.outliers.isEmpty());
+        QVERIFY2(det.referenceCycle >= 13 && det.referenceCycle <= 17, qPrintable(QString::number(det.referenceCycle)));
+        QVERIFY(has(r, "Activation: the capacity rises", Finding::Note));
+        QVERIFY2(det.fadePerCycle > 0.0001 && det.fadePerCycle < 0.0003, qPrintable(QString::number(det.fadePerCycle)));
+    }
     void rateTestThenLongCycling() {
         // 24-1-7: a rate test (8 cycles per current), then 150 cycles at a slow current fading to about half; the
         // long block is not a rate (fit over the rate steps only) and gets its own retention against its first cycle
