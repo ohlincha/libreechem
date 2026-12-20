@@ -56,6 +56,8 @@ struct CyclingDetail {
     // run (the formation cycle apart); again: a current run before (a return, e.g. to the first rate after the fastest)
     struct RateLevel { double i = 0; QVector<int> cycles; QVector<double> q; double mean = 0, sd = 0; bool again = false; };
     QVector<RateLevel> rateLevels;
+    struct Transition { int cycle = 0; double i = 0, q = 0; };
+    QVector<Transition> transitions;   // first cycle at each new current: left out of means and fade (shown apart)
     // rate capability fitted to the first visit of each current (Tian et al., Nat. Commun. 10 (2019) 1933,
     // doi:10.1038/s41467-019-09792-9): Q(R) = Qm [1 - (R tau)^n (1 - exp(-(R tau)^-n))], R = I / Q the measured rate
     // (1/h). 1/tau: the rate where the capacity has fallen to 1/e of Qm; n = 1/2 for diffusion-limited electrodes

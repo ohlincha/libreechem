@@ -246,6 +246,7 @@ Result cycling(const CyclingInput &in, CyclingDetail *detail) {
     // ---- per cycle: the charge and discharge passed, energies, currents
     QMap<int, CycleRow> rows;
     QMap<int, bool> sawCharge, sawDischarge, firstSet;
+    QMap<int, double> mainQCharge, mainQDischarge;   // the largest step of each half: its current is the cycle's
     for (const Run &u : rs) {
         const bool ch = isCharge(u.kind), dis = isDischarge(u.kind);
         if (!ch && !dis) continue;
@@ -273,12 +274,12 @@ Result cycling(const CyclingInput &in, CyclingDetail *detail) {
         if (u.kind == CycStep::CvCharge) qCv = q;
         if (ch) {
             row.qCharge += q, row.eCharge += e;
-            if (u.kind != CycStep::CvCharge && !cc.isEmpty()) row.iCharge = median(cc);
+            if (u.kind != CycStep::CvCharge && !cc.isEmpty() && q > mainQCharge.value(u.cycle, -1)) row.iCharge = median(cc), mainQCharge[u.cycle] = q;
             row.cvShare = (std::isfinite(row.cvShare) ? row.cvShare : 0) + qCv;   // Ah for now
             sawCharge[u.cycle] = sawCharge.value(u.cycle) || q > 0;
         } else {
             row.qDischarge += q, row.eDischarge += e;
-            if (u.kind != CycStep::CvDischarge && !cc.isEmpty()) row.iDischarge = median(cc);
+            if (u.kind != CycStep::CvDischarge && !cc.isEmpty() && q > mainQDischarge.value(u.cycle, -1)) row.iDischarge = median(cc), mainQDischarge[u.cycle] = q;
             sawDischarge[u.cycle] = sawDischarge.value(u.cycle) || q > 0;
         }
     }
@@ -503,6 +504,39 @@ Result cycling(const CyclingInput &in, CyclingDetail *detail) {
         else if (later.size() >= 3)
             r.findings << make(Finding::Note, QStringLiteral("Coulombic efficiency after the first cycle: median %1 %.").arg(mce * 100, 0, 'f', 2));
     }
+    // the same per current (a rate test): a slow block can lose a tenth of its charge every cycle while fast blocks
+    // near 100 % pull the overall median up
+    if (!det.rateBreaks.isEmpty() && complete.size() > 1) {
+        struct Block { double i; QVector<double> ce; int first, last; };
+        QVector<Block> blocks;
+        for (int j = 1; j < complete.size(); ++j) {
+            const CycleRow &row = det.rows[complete[j]];
+            const double x = firstHalfI(row);
+            if (!(x > 0) || !std::isfinite(row.ce) || row.ce > 1.05 || det.rateBreaks.contains(row.cycle)) continue;
+            Block *b = nullptr;
+            for (Block &q : blocks) if (std::abs(x / q.i - 1) <= 0.15) b = &q;
+            if (!b) blocks << Block{x, {}, row.cycle, row.cycle}, b = &blocks.last();
+            b->ce << row.ce, b->last = row.cycle;
+        }
+        const Block *worst = nullptr;
+        double wm = 1;
+        for (const Block &b : blocks)
+            if (b.ce.size() >= 5 && median(b.ce) < wm) wm = median(b.ce), worst = &b;
+        double all = 0;
+        {
+            QVector<double> later;
+            for (int j = 1; j < complete.size(); ++j) if (std::isfinite(det.rows[complete[j]].ce)) later << det.rows[complete[j]].ce;
+            all = median(later);
+        }
+        if (worst && wm < 0.95 && !(all < 0.95))
+            r.findings << make(Finding::Warning,
+                               QStringLiteral("Coulombic efficiency is poor at %1 mA: median %2 % over %3 cycles (cycles %4–%5), so %6 % "
+                                              "of the charge is lost to side reactions every cycle at that current.")
+                                   .arg(worst->i * 1e3, 0, 'g', 3).arg(wm * 100, 0, 'f', 1).arg(worst->ce.size())
+                                   .arg(worst->first).arg(worst->last).arg((1 - wm) * 100, 0, 'f', 1),
+                               QStringLiteral("Slow cycles show side reactions most (electrolyte decomposition, a shuttle); check the "
+                                              "electrolyte, the upper cut-off voltage and moisture."));
+    }
 
     // ---- sudden capacity jumps (not part of a trend): more than 5 % from one cycle to the next at the same current
     // (the first two cycles after a change of current settle and are left out, like the first cycle of the test)
@@ -521,21 +555,30 @@ Result cycling(const CyclingInput &in, CyclingDetail *detail) {
     }
 
     // ---- fade: over the last stretch at one current (from the last rate change), at least five cycles
-    int stretchFrom = 0;   // index into complete: where that stretch starts
+    int stretchFrom = 0, stretchTo = 0;   // indices into complete: the stretch the fade is taken over
     {
-        int from = 0;
-        for (int j = 0; j < complete.size(); ++j)
-            if (det.rateBreaks.contains(det.rows[complete[j]].cycle)) from = j;
+        // the stretches at one current, from the reference on; the last with five cycles at the reference current
+        // (a short final block, e.g. a repeat after a rate test, gives way to the one before)
         const int refPos = int(complete.indexOf(ref));
-        if (from < refPos) from = refPos;                                            // formation left out
-        const bool fromRef = from == refPos;   // the stretch starts at the reference cycle
-        if (from == 0 && complete.size() > 1 && in.referenceCycle <= 0 && ref == complete.first()) from = 1;   // the first cycle left out
+        QVector<int> starts{refPos};
+        for (int j = refPos + 1; j < complete.size(); ++j)
+            if (det.rateBreaks.contains(det.rows[complete[j]].cycle)) starts << j;
+        int from = refPos, to = int(complete.size());
         QVector<double> x, y;
-        for (int j = from; j < complete.size(); ++j) {
-            const CycleRow &row = det.rows[complete[j]];
-            if (std::isfinite(row.retention) && atRefRate(row)) x << row.cycle, y << row.retention;
+        for (int sIdx = int(starts.size()) - 1; sIdx >= 0; --sIdx) {
+            from = starts[sIdx], to = sIdx + 1 < starts.size() ? starts[sIdx + 1] : int(complete.size());
+            int a = from;
+            if (a == 0 && complete.size() > 1 && in.referenceCycle <= 0 && ref == complete.first()) a = 1;   // the first cycle left out
+            x.clear(), y.clear();
+            for (int j = a; j < to; ++j) {
+                const CycleRow &row = det.rows[complete[j]];
+                if (det.rateBreaks.contains(row.cycle)) continue;   // the first cycle at a new current: a transition
+                if (std::isfinite(row.retention) && atRefRate(row)) x << row.cycle, y << row.retention;
+            }
+            if (x.size() >= 5) break;
         }
-        stretchFrom = from;
+        const bool fromRef = from == refPos;   // the stretch starts at the reference cycle
+        stretchFrom = from, stretchTo = to;
         if (x.size() >= 5) {
             // the average over the stretch: the mean of its first three cycles against the mean of its last three. A
             // straight-line fit would weigh the long slow tail and hide a steep start
@@ -577,9 +620,10 @@ Result cycling(const CyclingInput &in, CyclingDetail *detail) {
     // typical of surface-layer (SEI) growth, an accelerating power law (z > 1) of a "knee" coming
     {
         QVector<double> x, y;
-        for (int j = stretchFrom; j < complete.size(); ++j) {   // one current only: never across a rate step
+        for (int j = stretchFrom; j < stretchTo; ++j) {   // one current only: never across a rate step
             const CycleRow &row = det.rows[complete[j]];
             if (row.cycle < det.referenceCycle) continue;                                     // formation
+            if (det.rateBreaks.contains(row.cycle)) continue;                                   // a transition cycle
             if (j == 0 && complete.size() > 6 && in.referenceCycle <= 0) continue;              // the first cycle
             if (std::isfinite(row.retention)) x << row.cycle, y << row.retention;
         }
@@ -975,6 +1019,10 @@ Result cycling(const CyclingInput &in, CyclingDetail *detail) {
             const CycleRow &row = det.rows[k];
             const double x = firstHalfI(row);
             if (!(x > 0) || row.cycle == det.rows[complete.first()].cycle) continue;   // the formation cycle apart
+            if (det.rateBreaks.contains(row.cycle)) {   // its other half often still ran at the old current: a transition
+                det.transitions << CyclingDetail::Transition{row.cycle, x, cap(row)};
+                continue;
+            }
             // the block in progress if the current is still its own; else a new block (marked when that current ran before)
             CyclingDetail::RateLevel *lv = !det.rateLevels.isEmpty() && std::abs(x / det.rateLevels.last().i - 1) <= 0.15
                                                ? &det.rateLevels.last() : nullptr;
@@ -995,6 +1043,13 @@ Result cycling(const CyclingInput &in, CyclingDetail *detail) {
             l.sd = l.q.size() > 1 ? std::sqrt(ss / (l.q.size() - 1)) : 0;
         }
         det.rateFit = fitRateCapability(det.rateLevels);
+        if (!det.transitions.isEmpty()) {
+            QStringList c;
+            for (const auto &t : det.transitions) c << QString::number(t.cycle);
+            r.findings << make(Finding::Note,
+                               QStringLiteral("The first cycle at each new current (%1) is a transition: shown apart (open circles) and "
+                                              "left out of the capacity at each current and of the fade.").arg(c.join(QStringLiteral(", "))));
+        }
         // a current repeated after faster ones: how much of its first visit's capacity comes back
         for (const auto &l : det.rateLevels) {
             if (!l.again) continue;

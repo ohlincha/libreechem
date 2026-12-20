@@ -386,7 +386,10 @@ void RunView::renderFindings() {
                     .arg(t.muted.name(), q.name.toHtmlEscaped(), formatQuantity(q).toHtmlEscaped());
     }
     if (!keys.isEmpty()) sum += QStringLiteral("<table style='margin-top:6px'>%1</table>").arg(keys.join(QString()));
-    const QString wholeOnly = block([&](const Finding &f) { return tabsOf(f).isEmpty() && f.level != Finding::Note; });
+    // the whole test's warnings, and poor coulombic efficiency (it is about the cell, not one plot)
+    const QString wholeOnly = block([&](const Finding &f) {
+        return f.level != Finding::Note && (tabsOf(f).isEmpty() || f.text.startsWith(QLatin1String("Coulombic efficiency is poor")));
+    });
     sum += wholeOnly.isEmpty() ? QStringLiteral("<p style='color:%1'>No warnings about the measurement as a whole.</p>").arg(t.muted.name())
                                : wholeOnly;
     summary_ = sum;
@@ -784,6 +787,14 @@ void RunView::redraw() {
         }
         s << cycles << sorted;
         if (!again.pts.isEmpty()) s << again;
+        {   // the first cycle at each new current: apart, open, not in the means
+            Plot::Series tr{{}, t.muted, false, true, QStringLiteral("First cycle at a new current (left out)")};
+            tr.ring = true;
+            tr.size = 3.2;
+            for (const auto &x : det_.transitions)
+                if (inRange(x.cycle)) tr.pts << QPointF(x.i * xs, x.q * qs);
+            if (!tr.pts.isEmpty()) s << tr;
+        }
         // the fitted rate capability (Tian et al. 2019), drawn over the measured rates and a little beyond
         if (det_.rateFit.ok) {
             const auto &f = det_.rateFit;

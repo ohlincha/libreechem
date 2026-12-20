@@ -96,7 +96,7 @@ private slots:
         QVERIFY(r.reportable());
         QCOMPARE(det.rows.size(), 30);
         QVERIFY(std::abs(det.rows[0].ce - 0.88) < 0.01);              // the simulated first-cycle loss
-        QVERIFY(std::abs(det.fadePerCycle - 0.0012) < 0.0003);        // the simulated fade (0.12 %/cycle)
+        QVERIFY2(std::abs(det.fadePerCycle - 0.0012) < 0.0003, qPrintable(QString::number(det.fadePerCycle) + " breaks " + QString::number(det.rateBreaks.size()) + " ref " + QString::number(det.referenceCycle)));   // the simulated fade (0.12 %/cycle)
         QCOMPARE(det.gaps.size(), 1);
         QCOMPARE(det.gaps[0].cycle, 12);
         QCOMPARE(det.rateBreaks, (QVector<int>{21, 26}));
@@ -406,9 +406,9 @@ private slots:
         in.data = cells(cs);
         CyclingDetail det;
         Result r = cycling(in, &det);
-        QVERIFY(hasValue(r, "Capacity change per cycle, cycles 61–71"));
+        QVERIFY(hasValue(r, "Capacity change per cycle, cycles 62–71"));
         QVERIFY(det.fadePerCycle < 0);                         // capacity rises in that stretch: a positive change
-        for (double c : det.fitCycles) QVERIFY(c >= 61);
+        for (double c : det.fitCycles) QVERIFY(c >= 62);
         QVERIFY(!hasValue(r, "fit, extrapolated"));
     }
     void erraticRetentionBlocksCyclesTo80() {

@@ -25,6 +25,8 @@ namespace {
 struct Found {
     QString node, where;
     bool winusb = false;   // Windows: the device runs under Windows' WinUSB driver, not the instrument's own
+    QString instance;      // Windows: the device's instance ID (one device can show under several interfaces)
+    QStringList paths;     // Windows: every interface path of this device (tried in turn when opening)
 };
 
 QString readSys(const QString &dir, const char *name) {
@@ -69,8 +71,13 @@ QList<Found> scanOne(const GUID &kDriverInterface, uint16_t vid, uint16_t pid) {
             if (SetupDiGetDeviceRegistryPropertyA(set, &dev, SPDRP_HARDWAREID, &type, reinterpret_cast<PBYTE>(hw), sizeof hw - 2, &got))
                 for (DWORD i = 0; i < got; ++i) ids += hw[i] ? QChar::fromLatin1(hw[i]) : QChar(' ');
         }
-        if (path.toLower().contains(want) || ids.toLower().contains(want))
-            out << Found{path, QStringLiteral("USB device %1").arg(out.size() + 1)};
+        if (path.toLower().contains(want) || ids.toLower().contains(want)) {
+            Found f{path, QStringLiteral("USB device %1").arg(out.size() + 1)};
+            char inst[512] = {0};
+            if (SetupDiGetDeviceInstanceIdA(set, &dev, inst, sizeof inst - 1, nullptr)) f.instance = QString::fromLatin1(inst);
+            f.paths << path;
+            out << f;
+        }
     }
     SetupDiDestroyDeviceInfoList(set);
     return out;
@@ -126,11 +133,21 @@ QList<Found> scanWinUsb(uint16_t vid, uint16_t pid) {
     SetupDiDestroyDeviceInfoList(set);
     return out;
 }
+// every interface of the driver's classes, one entry per device, its paths in the order found (12-20: the first path
+// of the real 1010E could not be opened, error 3, so each is tried)
 QList<Found> scan(uint16_t vid, uint16_t pid) {
-    for (const GUID &g : kDriverInterfaces) {
-        QList<Found> out = scanOne(g, vid, pid);
-        if (!out.isEmpty()) return out;
-    }
+    QList<Found> out;
+    for (const GUID &g : kDriverInterfaces)
+        for (const Found &f : scanOne(g, vid, pid)) {
+            auto same = std::find_if(out.begin(), out.end(), [&](const Found &o) {
+                return (!f.instance.isEmpty() && o.instance.compare(f.instance, Qt::CaseInsensitive) == 0) || o.paths.contains(f.node);
+            });
+            if (same == out.end()) {
+                out << f;
+                out.last().where = QStringLiteral("USB device %1").arg(out.size());
+            } else if (!same->paths.contains(f.node)) same->paths << f.node;
+        }
+    if (!out.isEmpty()) return out;
     return scanWinUsb(vid, pid);
 }
 #else
@@ -491,7 +508,11 @@ bool UsbLink::open(uint16_t vid, uint16_t pid, QString *error, int index) {
         }
         HANDLE dev = openPath(path_);
         if (dev == INVALID_HANDLE_VALUE) {
-            *error = QStringLiteral("The instrument is in use by another program (%1).").arg(lastError());
+            const DWORD code = GetLastError();
+            *error = (code == ERROR_ACCESS_DENIED || code == ERROR_SHARING_VIOLATION
+                          ? QStringLiteral("The instrument is in use by another program ")
+                          : QStringLiteral("The instrument could not be opened ")) +
+                     QStringLiteral("(%1: Windows error %2, %3).").arg(path_).arg(code).arg(lastError());
             return false;
         }
         void *wu = nullptr;
@@ -507,9 +528,24 @@ bool UsbLink::open(uint16_t vid, uint16_t pid, QString *error, int index) {
         fd_ = 1;
         return true;
     }
-    HANDLE dev = openPath(path_);
+    HANDLE dev = INVALID_HANDLE_VALUE;
+    QStringList tried;
+    DWORD code = 0;
+    const QStringList paths = found[index].paths.isEmpty() ? QStringList{path_} : found[index].paths;
+    for (const QString &p : paths) {
+        dev = openPath(p);
+        if (dev != INVALID_HANDLE_VALUE) {
+            path_ = p;
+            break;
+        }
+        code = GetLastError();
+        tried << QStringLiteral("%1: Windows error %2 (%3)").arg(p).arg(code).arg(lastError());
+    }
     if (dev == INVALID_HANDLE_VALUE) {
-        *error = QStringLiteral("The instrument is in use by another program (%1).").arg(lastError());
+        *error = (code == ERROR_ACCESS_DENIED || code == ERROR_SHARING_VIOLATION
+                      ? QStringLiteral("The instrument is in use by another program. ")
+                      : QStringLiteral("Windows lists the instrument but it could not be opened. ")) +
+                 tried.join(QStringLiteral("; "));
         return false;
     }
     // configuration 0, one interface, 4 KiB transfers (as the instrument is always set up)
