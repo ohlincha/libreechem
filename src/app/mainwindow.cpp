@@ -549,6 +549,7 @@ void MainWindow::startRun() {
 void MainWindow::runFinished(bool completed, const QString &error) {
     if (sender() != runner_ || !runner_) return;   // a run already replaced
     runner_->wait();   // the worker has returned: the run's files and lists are final
+    runner_->releaseInstrument();
     measure_->end(completed, error);
     // the run's own method and cell (Set up may have changed since Start); a stopped run's files are still opened, and
     // their checks say they are incomplete

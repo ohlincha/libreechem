@@ -28,6 +28,7 @@ public:
     ~Runner() override;
     void start();
     void stop();         // ends the run (the files so far stay)
+    void releaseInstrument() { inst_.reset(); }   // after the run (wait()): a disconnect then frees the device
     void finishStep();   // ends the current step and goes on with the next
     bool running() const { return thread_ && thread_->isRunning(); }
     void wait() { if (thread_) thread_->wait(); }              // after finished(): the worker has returned
