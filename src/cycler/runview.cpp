@@ -7,6 +7,7 @@
 
 #include <QAbstractItemView>
 #include <QApplication>
+#include <QTimer>
 #include <QClipboard>
 #include <QCheckBox>
 #include <QPainter>
@@ -669,6 +670,7 @@ void RunView::analyse() {
         refCycle_->setCurrentIndex(refMode_ == 0 ? 0 : refMode_ < 0 ? 1 : -1);
         if (refMode_ > 0) refCycle_->setEditText(QStringLiteral("Cycle %1").arg(any ? det_.referenceCycle : refMode_));
         refCycle_->lineEdit()->setCursorPosition(0);   // the start of the text in view, not its end
+        QTimer::singleShot(0, refCycle_, [this] { refCycle_->lineEdit()->setCursorPosition(0); });   // after the box has resized
     }
     // dQ/dV peaks followed over the cycles (at most 60 cycles, evenly spread); after the run, as it takes a moment
     if (!in.running) {

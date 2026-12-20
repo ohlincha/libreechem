@@ -205,6 +205,8 @@ CyclingDetail::RateFit fitRateCapability(const QVector<CyclingDetail::RateLevel>
     out.ok = std::isfinite(out.qm) && std::isfinite(out.tau) && out.qm > 0 && out.tau > 0;
     // n stuck at a bound, or the curve far from the points: the model does not describe them; no numbers
     if (out.ok && (out.n <= 0.051 || out.n >= 4.99 || out.rms > 0.08)) out.ok = false, out.failed = true;
+    // Qm far above every measured capacity: no plateau measured, the low-rate end is a guess (12-20: 1.73 vs 1.13 mAh)
+    if (out.ok && out.qm > 1.3 * qmax) out.ok = false, out.failed = true;
     return out;
 }
 
@@ -1090,7 +1092,10 @@ Result cycling(const CyclingInput &in, CyclingDetail *detail) {
                                QStringLiteral("Rate fit failed (Tian et al. 2019 model): %1, so no rate-capability numbers are given.")
                                    .arg(det.rateFit.n <= 0.051 || det.rateFit.n >= 4.99
                                             ? QStringLiteral("the exponent n runs to its limit (%1)").arg(det.rateFit.n, 0, 'f', 2)
-                                            : QStringLiteral("the curve misses the points by %1 % on average").arg(det.rateFit.rms * 100, 0, 'f', 0)),
+                                        : det.rateFit.rms > 0.08
+                                            ? QStringLiteral("the curve misses the points by %1 % on average").arg(det.rateFit.rms * 100, 0, 'f', 0)
+                                            : QStringLiteral("even the slowest rate is past the knee, so the low-rate capacity "
+                                                             "would be a guess well above every measured one")),
                                QStringLiteral("Read the capacities at each current directly; for a fit, run a rate test with a slow "
                                               "current where the capacity levels off and fast ones well past the knee."));
         // the long cycling after the rate test: its own fade, against its own first cycle
