@@ -14,8 +14,10 @@ current offset, not a better cell. Telling 99.9 % from 99.99 % needs high-precis
 <p>Retention is each cycle's capacity (the half that comes back out) over the reference cycle's. The reference is the
 first complete cycle after formation: leading cycles whose coulombic efficiency is below 0.9 × the typical value at
 that current, or above 105 % (the cell was not empty or full at the start), are left out, and a note names the
-reference. The fade per cycle is a straight-line fit of retention against cycle number over the last stretch at one
-current (from the last change of current; formation left out), with its standard error. Cycles to 80 % is the first
+reference. The capacity change per cycle is the average over the last stretch at one current (from the last change of
+current; formation left out): from the reference cycle (or the mean of the stretch's first three cycles) to the mean
+of its last three, as a percentage of the reference capacity per cycle; negative is a loss. The cycles it covers are
+named. Cycles to 80 % is the first
 cycle measured below 80 % that stays below for the next three cycles at that current; when not reached, it is
 extrapolated from the fade, but only as far ahead as the cycles measured, and marked as extrapolated. When retention
 rises above 120 % the reference says nothing about the cell and cycles to 80 % is not given.</p>
@@ -31,12 +33,14 @@ bins. Constant-voltage parts carry no dV and are left out. Peaks mark phase tran
 shift and shrinkage over cycling tell loss of lithium from loss of active material [2]. Read it from slow
 constant-current cycles (C/10 or slower): at high rates the resistance smears the peaks.</p>
 <h3>Fade fit</h3>
-<p>Retention at the reference current (formation left out) is fitted with four shapes: linear, square root
+<p>Retention over the last stretch at the reference current (formation left out; never across a change of current) is
+fitted with four shapes: linear, square root
 (R = a − b·√n), power law (R = a − b·nᶻ) and exponential. They are ranked by the small-sample Akaike criterion; shapes
 within 2 of the best fit about as well. The best shape gives the cycles to 80 % with an uncertainty from the parameter
 errors; it is not extrapolated further than twice the cycles measured. A √n shape is typical of a growing surface
 layer; a power law with z above 1 means the fade accelerates. Cycles far off the best curve (more than four robust
-standard deviations) are named.</p>
+standard deviations from a quadratic through up to three neighbours on each side, so that a steep start is not
+flagged) are named. A fitted crossing whose uncertainty is more than a quarter of its value is not given as a number.</p>
 <h3>DC resistance</h3>
 <p>Where a charge or discharge starts after a rest, ΔV/ΔI between the last rest record and the first record with
 current. It includes the polarisation built up until that first record; record at 0.1 s or faster at step starts for

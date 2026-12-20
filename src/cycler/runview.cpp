@@ -751,6 +751,7 @@ void RunView::redraw() {
         };
         cycles.label = QStringLiteral("Cycles, yellow first → purple last");
         cycles.color = order(0.5);
+        cycles.legendColors = {order(0), order(0.5), order(1)};
         cycles.size = 3.2;
         for (const auto &l : det_.rateLevels) {
             QVector<double> q;

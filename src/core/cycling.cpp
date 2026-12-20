@@ -521,22 +521,33 @@ Result cycling(const CyclingInput &in, CyclingDetail *detail) {
     }
 
     // ---- fade: over the last stretch at one current (from the last rate change), at least five cycles
+    int stretchFrom = 0;   // index into complete: where that stretch starts
     {
         int from = 0;
         for (int j = 0; j < complete.size(); ++j)
             if (det.rateBreaks.contains(det.rows[complete[j]].cycle)) from = j;
         const int refPos = int(complete.indexOf(ref));
         if (from < refPos) from = refPos;                                            // formation left out
+        const bool fromRef = from == refPos;   // the stretch starts at the reference cycle
         if (from == 0 && complete.size() > 1 && in.referenceCycle <= 0 && ref == complete.first()) from = 1;   // the first cycle left out
         QVector<double> x, y;
         for (int j = from; j < complete.size(); ++j) {
             const CycleRow &row = det.rows[complete[j]];
             if (std::isfinite(row.retention) && atRefRate(row)) x << row.cycle, y << row.retention;
         }
+        stretchFrom = from;
         if (x.size() >= 5) {
-            const Line l = fitLine(x, y);
-            det.fadePerCycle = -l.slope;
-            det.fadeErr = l.slopeErr;
+            // the average over the stretch: the mean of its first three cycles against the mean of its last three. A
+            // straight-line fit would weigh the long slow tail and hide a steep start
+            // when the stretch starts at the reference, it is the start itself (retention 1 by definition)
+            const int m = 3, k = int(x.size());
+            double x0 = 0, y0 = 0, x1 = 0, y1 = 0, v0 = 0, v1 = 0;
+            for (int j = 0; j < m; ++j) x0 += x[j] / m, y0 += y[j] / m, x1 += x[k - 1 - j] / m, y1 += y[k - 1 - j] / m;
+            for (int j = 0; j < m; ++j) v0 += std::pow(y[j] - y0, 2), v1 += std::pow(y[k - 1 - j] - y1, 2);
+            if (fromRef) x0 = det.referenceCycle, y0 = 1, v0 = 0;
+            det.fadePerCycle = (y0 - y1) / (x1 - x0);
+            det.fadeErr = std::sqrt((v0 + v1) / (m - 1) / m) / (x1 - x0);
+            det.fadeFrom = fromRef ? det.referenceCycle : int(x.first()), det.fadeTo = int(x.last());
         }
         // the first cycle below 80 % that stays below: the next three cycles at the reference current are below too
         QVector<int> refRows;
@@ -566,7 +577,7 @@ Result cycling(const CyclingInput &in, CyclingDetail *detail) {
     // typical of surface-layer (SEI) growth, an accelerating power law (z > 1) of a "knee" coming
     {
         QVector<double> x, y;
-        for (int j = 0; j < complete.size(); ++j) {
+        for (int j = stretchFrom; j < complete.size(); ++j) {   // one current only: never across a rate step
             const CycleRow &row = det.rows[complete[j]];
             if (row.cycle < det.referenceCycle) continue;                                     // formation
             if (j == 0 && complete.size() > 6 && in.referenceCycle <= 0) continue;              // the first cycle
@@ -619,9 +630,41 @@ Result cycling(const CyclingInput &in, CyclingDetail *detail) {
             det.fitCycles = x, det.fitRetention = y;
             if (!det.models.isEmpty()) {
                 const FadeModel &b = det.models.first();
-                // outliers: residual beyond 4 robust standard deviations (median absolute deviation)
+                // outliers: off the local trend, not the global curve (a steep start is no outlier): each cycle against a
+                // quadratic through up to three neighbours on each side (itself left out), beyond 4 robust SDs
                 QVector<double> res;
-                for (int k = 0; k < x.size(); ++k) res << std::abs(y[k] - b.eval(x[k]));
+                for (int k = 0; k < x.size(); ++k) {
+                    QVector<double> nx, ny;
+                    for (int q = std::max(0, k - 3); q <= std::min(int(x.size()) - 1, k + 3); ++q)
+                        if (q != k) nx << x[q] - x[k], ny << y[q];
+                    double pred = b.eval(x[k]);
+                    const int left = std::min(k, 3), right = std::min(int(x.size()) - 1 - k, 3);
+                    if (left < 2 || right < 2) { res << 0.0; continue; }   // the ends of the stretch: no local trend to judge by
+                    if (nx.size() >= 4) {   // least squares a + b·t + c·t², t = cycle offset; prediction = a
+                        double S[3][4] = {};
+                        for (int q = 0; q < nx.size(); ++q) {
+                            const double t[3] = {1, nx[q], nx[q] * nx[q]};
+                            for (int a = 0; a < 3; ++a) {
+                                for (int c = 0; c < 3; ++c) S[a][c] += t[a] * t[c];
+                                S[a][3] += t[a] * ny[q];
+                            }
+                        }
+                        bool ok = true;
+                        for (int c = 0; c < 3 && ok; ++c) {
+                            int pv = c;
+                            for (int r2 = c + 1; r2 < 3; ++r2) if (std::abs(S[r2][c]) > std::abs(S[pv][c])) pv = r2;
+                            if (std::abs(S[pv][c]) < 1e-12) { ok = false; break; }
+                            std::swap(S[c], S[pv]);
+                            for (int r2 = 0; r2 < 3; ++r2) {
+                                if (r2 == c) continue;
+                                const double f = S[r2][c] / S[c][c];
+                                for (int c2 = c; c2 < 4; ++c2) S[r2][c2] -= f * S[c][c2];
+                            }
+                        }
+                        if (ok) pred = S[0][3] / S[0][0];
+                    }
+                    res << std::abs(y[k] - pred);
+                }
                 const double mad = median(res) * 1.4826;
                 for (int k = 0; k < x.size(); ++k)
                     if (mad > 0 && res[k] > 4 * mad && res[k] > 0.005) det.outliers << int(x[k]);
@@ -677,7 +720,8 @@ Result cycling(const CyclingInput &in, CyclingDetail *detail) {
                                                      .arg(det.models.first().cyclesTo80Err, 0, 'f', 0)
                                                : QStringLiteral(" The upper end is reported.")),
                            QStringLiteral("Cycle at one current (no rate test in between) to measure cycles to 80 % directly."));
-    else if (!erratic && det.cyclesTo80 && !det.models.isEmpty() && std::isfinite(det.models.first().cyclesTo80)) {
+    else if (!erratic && det.cyclesTo80 && !det.models.isEmpty() && std::isfinite(det.models.first().cyclesTo80) &&
+             !det.fitCycles.isEmpty() && det.fitCycles.first() <= det.cyclesTo80) {   // a model fitted after the crossing says nothing on it
         const FadeModel &b = det.models.first();
         const double diff = std::abs(b.cyclesTo80 - det.cyclesTo80);
         if (diff > std::max({3.0, 2 * b.cyclesTo80Err, 0.15 * det.cyclesTo80})) {
@@ -887,11 +931,20 @@ Result cycling(const CyclingInput &in, CyclingDetail *detail) {
         if (lastRef)
             r.values << Quantity{QStringLiteral("Retention at cycle %1").arg(lastRef->cycle), QStringLiteral("%"), lastRef->retention * 100, 0};
     }
-    if (std::isfinite(det.fadePerCycle))
-        r.values << Quantity{QStringLiteral("Fade per cycle"), QStringLiteral("%"), det.fadePerCycle * 100, det.fadeErr * 100};
+    if (std::isfinite(det.fadePerCycle))   // signed as a change: negative = capacity lost
+        r.values << Quantity{QStringLiteral("Capacity change per cycle, cycles %1–%2").arg(det.fadeFrom).arg(det.fadeTo), QStringLiteral("%"),
+                             -det.fadePerCycle * 100, det.fadeErr * 100};
+    // a fitted crossing whose uncertainty is a large part of it says nothing: a note instead of a number
+    auto tooUncertain = [&](const FadeModel &m) {
+        if (!(m.cyclesTo80Err > 0.25 * m.cyclesTo80)) return false;
+        r.findings << make(Finding::Note, QStringLiteral("The %1 fade model reaches 80 % retention near cycle %2, but ± %3: too uncertain to report.")
+                                              .arg(m.name).arg(m.cyclesTo80, 0, 'f', 0).arg(m.cyclesTo80Err, 0, 'f', 0),
+                           QStringLiteral("Cycle longer at one current."));
+        return true;
+    };
     if (erratic) {   // withheld (see the finding)
         det.cyclesTo80 = det.cyclesTo80Extrapolated = det.cyclesTo80After = 0;
-    } else if (modelInGap) {
+    } else if (modelInGap && !tooUncertain(det.models.first())) {
         r.values << Quantity{QStringLiteral("Cycles to 80 % retention (%1 fit, between cycle %2 and %3)").arg(det.models.first().name)
                                  .arg(det.cyclesTo80After).arg(det.cyclesTo80),
                              QString(), std::round(det.models.first().cyclesTo80), det.models.first().cyclesTo80Err};
@@ -900,7 +953,7 @@ Result cycling(const CyclingInput &in, CyclingDetail *detail) {
                              QString(), double(det.cyclesTo80), 0};
     } else if (det.cyclesTo80) {
         r.values << Quantity{QStringLiteral("Cycles to 80 % retention"), QString(), double(det.cyclesTo80), 0};
-    } else if (!det.models.isEmpty() && std::isfinite(det.models.first().cyclesTo80)) {
+    } else if (!det.models.isEmpty() && std::isfinite(det.models.first().cyclesTo80) && !tooUncertain(det.models.first())) {
         r.values << Quantity{QStringLiteral("Cycles to 80 % retention (%1 fit, extrapolated)").arg(det.models.first().name), QString(),
                              std::round(det.models.first().cyclesTo80), det.models.first().cyclesTo80Err};
     } else if (det.cyclesTo80Extrapolated) {

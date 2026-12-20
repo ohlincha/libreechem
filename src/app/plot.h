@@ -24,6 +24,7 @@ public:
         bool ring = false;       // markers as open rings (a point read off another series)
         bool rightAxis = false;  // use the secondary vertical scale
         QVector<QColor> pointColor;   // per point: its own colour (e.g. a gradient by order); empty: the series colour
+        QVector<QColor> legendColors;  // the legend shows these as small dots side by side (a colour scale); empty: the series colour
     };
     explicit Plot(QWidget *parent = nullptr);
     void setSeries(const QVector<Series> &s);

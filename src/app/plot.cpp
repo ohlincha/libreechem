@@ -523,7 +523,14 @@ void Plot::paintEvent(QPaintEvent *) {
         const Series &s = *e.s;
         const int lx = int(lo.x()) + 10 + e.at.x(), ly = int(lo.y()) + e.at.y();
         p.setPen(QPen(s.color, 2));
-        if (s.line) p.drawLine(lx, ly + 14, lx + 18, ly + 14);
+        if (!s.legendColors.isEmpty()) {   // a colour scale: its colours as dots, first to last
+            p.setPen(Qt::NoPen);
+            const int nc = int(s.legendColors.size());
+            for (int c = 0; c < nc; ++c) {
+                p.setBrush(s.legendColors[c]);
+                p.drawEllipse(QPointF(lx + 3 + (nc > 1 ? 12.0 * c / (nc - 1) : 6), ly + 14), 2.6, 2.6);
+            }
+        } else if (s.line) p.drawLine(lx, ly + 14, lx + 18, ly + 14);
         else if (s.ring) {
             p.setBrush(Qt::NoBrush);
             p.drawEllipse(QPointF(lx + 9, ly + 14), 4.5, 4.5);

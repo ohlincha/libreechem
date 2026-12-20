@@ -355,6 +355,62 @@ private slots:
         r = cycling(in, &det);
         QVERIFY(has(r, "from cycle 14 to 15", Finding::Note));
     }
+    // channel 37-1-5 (a coin cell, 77 cycles at one current): cycles 1-13 as the cycler reported them, the rest read
+    // off its capacity plot. Formation-steep start, slow fade, a bump near cycle 40, below 80 % of cycle 2 from about 31
+    static QVector<Cyc> channel3715() {
+        const double qd[] = {2.136, 1.046, 0.9833, 0.9549, 0.9330, 0.9174, 0.9069, 0.9002, 0.8968, 0.8894, 0.8848, 0.8782, 0.8741};
+        const double qc[] = {0, 1.124, 1.000, 0.9588, 0.9341, 0.9169, 0.9032, 0.8965, 0.8903, 0.8873, 0.8799, 0.8753, 0.8702};
+        QVector<Cyc> cs;
+        for (int k = 0; k < 13; ++k) cs << Cyc{qc[k] * 1e-3, qd[k] * 1e-3, 1.4e-4};
+        const QVector<QPair<int, double>> at{{13, 0.8741}, {20, 0.8545}, {25, 0.847}, {30, 0.839}, {34, 0.829}, {36, 0.829}, {40, 0.834},
+                                             {45, 0.832}, {50, 0.826}, {55, 0.822}, {58, 0.821}, {60, 0.813}, {65, 0.808}, {70, 0.807},
+                                             {77, 0.8038}};
+        for (int c = 14; c <= 77; ++c) {
+            int j = 0;
+            while (at[j + 1].first < c) ++j;
+            const double f = double(c - at[j].first) / (at[j + 1].first - at[j].first);
+            const double d = (at[j].second + f * (at[j + 1].second - at[j].second) + 0.0008 * std::sin(c * 2.3)) * 1e-3;
+            cs << Cyc{0.997 * d, d, 1.4e-4};
+        }
+        return cs;
+    }
+    void channel3715Fade() {
+        CyclingInput in;
+        in.data = cells(channel3715());
+        CyclingDetail det;
+        Result r = cycling(in, &det);
+        QCOMPARE(det.referenceCycle, 2);
+        QVERIFY(det.outliers.isEmpty());                       // the steep start is the trend, not an outlier
+        QVERIFY(!has(r, "off the fade trend", Finding::Warning));
+        // the average loss since cycle 2: (1 − 0.769) / 75 ≈ 0.31 %, reported as a negative change with its range
+        QVERIFY(hasValue(r, "Capacity change per cycle, cycles 2–77"));
+        QVERIFY(std::abs(det.fadePerCycle - 0.0031) < 0.0002);
+        QVERIFY(det.cyclesTo80 >= 30 && det.cyclesTo80 <= 34);   // 80 % of 1.046 mAh = 0.837 mAh, crossed near cycle 31
+        // a real outlier in the slow part is still found
+        QVector<Cyc> cs = channel3715();
+        cs[49].qd *= 0.95;
+        in.data = cells(cs);
+        r = cycling(in, &det);
+        QVERIFY(det.outliers.contains(50));
+    }
+    void rateTestFade() {
+        // ten cycles each at 0.11, 0.2, 0.4, 0.8, 1.5, 3 mA, then 0.11 mA again, recovering: fade only within one
+        // current, never across the rate steps; a recovering stretch is a rise
+        QVector<Cyc> cs;
+        const double cur[] = {0.11e-3, 0.2e-3, 0.4e-3, 0.8e-3, 1.5e-3, 3e-3};
+        const double q0[] = {1.10, 0.95, 0.84, 0.72, 0.58, 0.40};
+        for (int b = 0; b < 6; ++b)
+            for (int c = 0; c < 10; ++c) cs << Cyc{q0[b] * 1e-3, q0[b] * (1 - 0.002 * c) * 1e-3, cur[b]};
+        for (int c = 0; c < 11; ++c) cs << Cyc{1.0e-3, (0.99 + 0.0035 * c) * 1e-3, 0.11e-3};
+        CyclingInput in;
+        in.data = cells(cs);
+        CyclingDetail det;
+        Result r = cycling(in, &det);
+        QVERIFY(hasValue(r, "Capacity change per cycle, cycles 61–71"));
+        QVERIFY(det.fadePerCycle < 0);                         // capacity rises in that stretch: a positive change
+        for (double c : det.fitCycles) QVERIFY(c >= 61);
+        QVERIFY(!hasValue(r, "fit, extrapolated"));
+    }
     void erraticRetentionBlocksCyclesTo80() {
         QVector<Cyc> cs;
         for (int c = 0; c < 20; ++c) cs << Cyc{1.0e-3, 0.97e-3 * (1 - 0.03 * c), 1e-4};   // below 80 % from cycle 8
@@ -391,7 +447,7 @@ private slots:
         Result r = cycling(in, &det);
         QCOMPARE(det.cyclesTo80, 7);
         QVERIFY(!det.models.isEmpty());
-        QVERIFY(std::abs(det.models.first().cyclesTo80 - 7) < 3);
+        for (double c : det.fitCycles) QVERIFY(c >= 57);   // the fade models never span the rate block
         QVERIFY(!has(r, "Measured, retention stays below", Finding::Note));
         // a dip below 80 % before the rate block that recovers afterwards: the crossing is the later, lasting one
         for (int c = 0; c < 60; ++c) cs[56 + c] = Cyc{0.9e-3, 0.97e-3 * (0.85 - 0.003 * c), 1e-4};

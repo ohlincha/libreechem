@@ -64,8 +64,9 @@ struct CyclingDetail {
     static double rateModel(double r, double qm, double tau, double n);
     struct Gap { double at = 0, length = 0; int cycle = 0; };
     QVector<Gap> gaps;          // interruptions: no record for longer than the test's rhythm explains
-    double fadePerCycle = kNaN; // fraction of the reference capacity lost per cycle (fit over the last cycles at one rate)
+    double fadePerCycle = kNaN; // fraction of the reference capacity lost per cycle, averaged over the last stretch at one rate
     double fadeErr = 0;
+    int fadeFrom = 0, fadeTo = 0;   // the cycles the fade is averaged over
     int cyclesTo80 = 0;         // the first cycle below 80 % retention that stays below (0: not reached)
     int cyclesTo80After = 0;    // when cycles at other currents lie before that one (a rate test): the last cycle at the
                                 // reference current still above 80 % (the crossing lies between the two); else 0
