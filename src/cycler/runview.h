@@ -11,6 +11,7 @@ class QDoubleSpinBox;
 class QLabel;
 class QPushButton;
 class QSpinBox;
+class QComboBox;
 class QTabBar;
 class QTableWidget;
 class QTextBrowser;
@@ -68,7 +69,9 @@ private:
     Plot *plot_ = nullptr;
     QTreeWidget *tree_ = nullptr;
     QDoubleSpinBox *mass_ = nullptr, *dqBin_ = nullptr;
-    QSpinBox *first_ = nullptr, *last_ = nullptr, *refCycle_ = nullptr, *dqCycle_ = nullptr;
+    QSpinBox *first_ = nullptr, *last_ = nullptr, *dqCycle_ = nullptr;
+    QComboBox *refCycle_ = nullptr;   // After formation (resolved cycle shown) / First cycle / a typed cycle number
+    int refValue() const;
     QWidget *dqSettings_ = nullptr, *refSettings_ = nullptr;
     QLabel *verdict_ = nullptr;
     QTableWidget *values_ = nullptr;

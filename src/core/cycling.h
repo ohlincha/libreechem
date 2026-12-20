@@ -54,14 +54,17 @@ struct CyclingDetail {
     QVector<int> rateBreaks;    // cycles where the current changes (a rate test)
     // a rate test: the capacity that comes back out at each block of cycles at one current (within 15 %), in the order
     // run (the formation cycle apart); again: a current run before (a return, e.g. to the first rate after the fastest)
-    struct RateLevel { double i = 0; QVector<int> cycles; QVector<double> q; double mean = 0, sd = 0; bool again = false; };
+    struct RateLevel { double i = 0; QVector<int> cycles; QVector<double> q; double mean = 0, sd = 0; bool again = false;
+                       bool longRun = false; };   // longRun: long cycling after the rate test, not a rate step
     QVector<RateLevel> rateLevels;
     struct Transition { int cycle = 0; double i = 0, q = 0; };
+    int longFrom = 0, longTo = 0;      // long cycling after a rate test (0: none); its retention against its own first cycle
+    double longRetention = kNaN;
     QVector<Transition> transitions;   // first cycle at each new current: left out of means and fade (shown apart)
     // rate capability fitted to the first visit of each current (Tian et al., Nat. Commun. 10 (2019) 1933,
     // doi:10.1038/s41467-019-09792-9): Q(R) = Qm [1 - (R tau)^n (1 - exp(-(R tau)^-n))], R = I / Q the measured rate
     // (1/h). 1/tau: the rate where the capacity has fallen to 1/e of Qm; n = 1/2 for diffusion-limited electrodes
-    struct RateFit { bool ok = false; double qm = 0, qmErr = 0, tau = 0, tauErr = 0, n = 0, nErr = 0, rms = 0, drop = 0, rmax = 0; int levels = 0; };
+    struct RateFit { bool ok = false, failed = false; double qm = 0, qmErr = 0, tau = 0, tauErr = 0, n = 0, nErr = 0, rms = 0, drop = 0, rmax = 0; int levels = 0; };
     RateFit rateFit;
     static double rateModel(double r, double qm, double tau, double n);
     struct Gap { double at = 0, length = 0; int cycle = 0; };

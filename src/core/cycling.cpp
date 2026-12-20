@@ -82,7 +82,7 @@ CyclingDetail::RateFit fitRateCapability(const QVector<CyclingDetail::RateLevel>
     CyclingDetail::RateFit out;
     QVector<double> R, Q;
     for (const auto &l : levels)
-        if (!l.again && l.mean > 0 && l.i > 0) R << l.i / l.mean, Q << l.mean;   // the measured rate, 1/h
+        if (!l.again && !l.longRun && l.mean > 0 && l.i > 0) R << l.i / l.mean, Q << l.mean;   // the measured rate, 1/h
     out.levels = int(R.size());
     const int m = out.levels;
     if (m < 4 || m > 64) return out;
@@ -203,6 +203,8 @@ CyclingDetail::RateFit fitRateCapability(const QVector<CyclingDetail::RateLevel>
         out.qmErr = out.tauErr = out.nErr = INFINITY;
     }
     out.ok = std::isfinite(out.qm) && std::isfinite(out.tau) && out.qm > 0 && out.tau > 0;
+    // n stuck at a bound, or the curve far from the points: the model does not describe them; no numbers
+    if (out.ok && (out.n <= 0.051 || out.n >= 4.99 || out.rms > 0.08)) out.ok = false, out.failed = true;
     return out;
 }
 
@@ -1042,7 +1044,62 @@ Result cycling(const CyclingInput &in, CyclingDetail *detail) {
             for (double q : l.q) ss += (q - l.mean) * (q - l.mean);
             l.sd = l.q.size() > 1 ? std::sqrt(ss / (l.q.size() - 1)) : 0;
         }
+        // a long block at the end, much longer than the rate steps: long cycling after the rate test, not a rate
+        if (det.rateLevels.size() >= 3) {
+            QVector<double> sizes;
+            for (int k = 0; k + 1 < det.rateLevels.size(); ++k) sizes << det.rateLevels[k].cycles.size();
+            CyclingDetail::RateLevel &L = det.rateLevels.last();
+            if (L.cycles.size() >= std::max(20.0, 3 * median(sizes))) L.longRun = true;
+        }
         det.rateFit = fitRateCapability(det.rateLevels);
+        if (det.rateFit.failed)
+            r.findings << make(Finding::Warning,
+                               QStringLiteral("Rate fit failed (Tian et al. 2019 model): %1, so no rate-capability numbers are given.")
+                                   .arg(det.rateFit.n <= 0.051 || det.rateFit.n >= 4.99
+                                            ? QStringLiteral("the exponent n runs to its limit (%1)").arg(det.rateFit.n, 0, 'f', 2)
+                                            : QStringLiteral("the curve misses the points by %1 % on average").arg(det.rateFit.rms * 100, 0, 'f', 0)),
+                               QStringLiteral("Read the capacities at each current directly; for a fit, run a rate test with a slow "
+                                              "current where the capacity levels off and fast ones well past the knee."));
+        // the long cycling after the rate test: its own fade, against its own first cycle
+        if (!det.rateLevels.isEmpty() && det.rateLevels.last().longRun) {
+            const auto &L = det.rateLevels.last();
+            const int k0 = L.cycles.first(), k1 = L.cycles.last();
+            const double q0 = L.q.first(), q1 = L.q.last();
+            const int m = std::min(3, int(L.q.size()));
+            double tail = 0;
+            for (int j = 0; j < m; ++j) tail += L.q[L.q.size() - 1 - j] / m;
+            if (q0 > 0 && k1 > k0) {
+                const double ret = q1 / q0, perCycle = (tail / q0 - 1) / (k1 - (m - 1) / 2.0 - k0);
+                det.longFrom = k0, det.longTo = k1, det.longRetention = ret;
+                // the main result of such a test: first in the list (the summary shows the first values)
+                r.values.insert(0, Quantity{QStringLiteral("Long cycling: capacity change per cycle, cycles %1–%2").arg(k0).arg(k1),
+                                            QStringLiteral("%"), perCycle * 100, 0});
+                r.values.insert(0, Quantity{QStringLiteral("Long cycling at %1 mA: retention at cycle %2 (vs cycle %3)").arg(L.i * 1e3, 0, 'g', 3).arg(k1).arg(k0),
+                                            QStringLiteral("%"), ret * 100, 0});
+                // interruptions inside the block, and capacity jumps up at one cycle (often after a pause or a restart)
+                QStringList events;
+                for (const auto &g : det.gaps)
+                    if (g.cycle > k0 && g.cycle <= k1)
+                        events << (g.length > 0 ? QStringLiteral("a %1 h pause before cycle %2").arg(g.length / 3600, 0, 'f', 1).arg(g.cycle)
+                                                 : QStringLiteral("a restart at cycle %1").arg(g.cycle));
+                for (int j = 1; j + 1 < L.q.size(); ++j)
+                    if (L.q[j] > 1.08 * L.q[j - 1] && L.q[j - 1] > 0) {
+                        bool known = false;
+                        for (const auto &g : det.gaps) known = known || std::abs(g.cycle - L.cycles[j]) <= 1;
+                        if (!known) events << QStringLiteral("a jump up at cycle %1 with no pause in the records").arg(L.cycles[j]);
+                    }
+                const QString ev = events.isEmpty() ? QString() : QStringLiteral(" Within the block: %1.").arg(events.join(QStringLiteral("; ")));
+                r.findings << make(ret < 0.8 ? Finding::Warning : Finding::Note,
+                                   QStringLiteral("After the rate test the cell cycles %1 times at %2 mA (cycles %3–%4): the %5 capacity "
+                                                  "goes from %6 to %7 mAh, %8 % of cycle %3's. Fade and retention for this block are "
+                                                  "against cycle %3, not the reference cycle.%9")
+                                       .arg(L.cycles.size()).arg(L.i * 1e3, 0, 'g', 3).arg(k0).arg(k1).arg(outName)
+                                       .arg(q0 * 1e3, 0, 'f', 4).arg(q1 * 1e3, 0, 'f', 4).arg(ret * 100, 0, 'f', 1).arg(ev),
+                                   ret < 0.8 ? QStringLiteral("The cell fades in long cycling; look at the resistance and the voltage profiles "
+                                                              "over these cycles.")
+                                             : QString());
+            }
+        }
         if (!det.transitions.isEmpty()) {
             QStringList c;
             for (const auto &t : det.transitions) c << QString::number(t.cycle);

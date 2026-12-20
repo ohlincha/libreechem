@@ -411,6 +411,26 @@ private slots:
         for (double c : det.fitCycles) QVERIFY(c >= 62);
         QVERIFY(!hasValue(r, "fit, extrapolated"));
     }
+    void rateTestThenLongCycling() {
+        // 24-1-7: a rate test (8 cycles per current), then 150 cycles at a slow current fading to about half; the
+        // long block is not a rate (fit over the rate steps only) and gets its own retention against its first cycle
+        QVector<Cyc> cs;
+        const double cur[] = {0.06e-3, 0.1e-3, 0.15e-3, 0.2e-3, 0.25e-3, 0.3e-3};
+        const double q0[] = {0.596, 0.57, 0.55, 0.53, 0.50, 0.47};
+        for (int b = 0; b < 6; ++b)
+            for (int c = 0; c < 8; ++c) cs << Cyc{q0[b] * 1e-3, q0[b] * 1e-3, cur[b]};
+        for (int c = 0; c < 150; ++c) cs << Cyc{0.63e-3 * (1 - 0.0035 * c), 0.63e-3 * (1 - 0.0035 * c) * 0.99, 0.035e-3};
+        CyclingInput in;
+        in.data = cells(cs);
+        CyclingDetail det;
+        Result r = cycling(in, &det);
+        QVERIFY(!det.rateLevels.isEmpty() && det.rateLevels.last().longRun);
+        QCOMPARE(det.rateFit.levels, 6);
+        QCOMPARE(det.longFrom, 50);   // cycle 49 is the transition
+        QVERIFY2(std::abs(det.longRetention - 0.48) < 0.03, qPrintable(QString::number(det.longRetention)));
+        QVERIFY(r.values.first().name.startsWith("Long cycling"));
+        QVERIFY(has(r, "After the rate test the cell cycles", Finding::Warning));
+    }
     void erraticRetentionBlocksCyclesTo80() {
         QVector<Cyc> cs;
         for (int c = 0; c < 20; ++c) cs << Cyc{1.0e-3, 0.97e-3 * (1 - 0.03 * c), 1e-4};   // below 80 % from cycle 8

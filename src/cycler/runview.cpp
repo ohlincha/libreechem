@@ -27,6 +27,8 @@
 #include <QPushButton>
 #include <QScrollBar>
 #include <QSettings>
+#include <QComboBox>
+#include <QLineEdit>
 #include <QSpinBox>
 #include <QSplitter>
 #include <QTabBar>
@@ -227,8 +229,14 @@ RunView::RunView(const QString &name, bool live, QWidget *parent) : QWidget(pare
     auto *ref = new QHBoxLayout(refSettings_);
     ref->setContentsMargins(8, 0, 0, 0);
     ref->addWidget(new QLabel(QStringLiteral("Retention vs cycle"), this));
-    refCycle_ = cycleBox(this, QStringLiteral("Retention reference cycle"));
-    refCycle_->setSpecialValueText(QStringLiteral("After formation"));
+    // the reference: chosen, or a cycle number typed in (12-20)
+    refCycle_ = new QComboBox(this);
+    refCycle_->setEditable(true);
+    refCycle_->setInsertPolicy(QComboBox::NoInsert);
+    refCycle_->setAccessibleName(QStringLiteral("Retention reference cycle"));
+    refCycle_->addItem(QStringLiteral("After formation"), 0);
+    refCycle_->addItem(QStringLiteral("First cycle"), -1);
+    refCycle_->setMinimumContentsLength(22);
     ref->addWidget(refCycle_);
     // the tab's own settings share one slot as wide as the widest, so the row never moves (12-19)
     tabSettings_ = new QStackedWidget(this);
@@ -287,7 +295,8 @@ RunView::RunView(const QString &name, bool live, QWidget *parent) : QWidget(pare
     connect(copy_, &QPushButton::clicked, this, &RunView::copyResult);
     connect(tree_, &QTreeWidget::itemExpanded, this, &RunView::addRecords);
     connect(mass_, &QDoubleSpinBox::valueChanged, this, [this] { massEdited_ = true; analyse(); });
-    connect(refCycle_, &QSpinBox::valueChanged, this, &RunView::analyse);
+    connect(refCycle_, &QComboBox::activated, this, &RunView::analyse);
+    connect(refCycle_->lineEdit(), &QLineEdit::editingFinished, this, &RunView::analyse);
     connect(dqCycle_, &QSpinBox::valueChanged, this, [this] { dqCycleEdited_ = true; redraw(); });
     connect(dqBin_, &QDoubleSpinBox::valueChanged, this, &RunView::redraw);
     const auto rangeChanged = [this] {
@@ -438,8 +447,7 @@ void RunView::updateCycleRange(int first, int last) {
     hasCycles_ = true;
     firstCycle_ = first;
     lastCycle_ = last;
-    const QSignalBlocker refBlock(refCycle_), dqBlock(dqCycle_);
-    refCycle_->setMaximum(last);
+    const QSignalBlocker dqBlock(dqCycle_);
     dqCycle_->setRange(first, last);
     if (!dqCycleEdited_) {
         const auto complete = std::find_if(det_.rows.cbegin(), det_.rows.cend(), [](const CycleRow &row) { return row.complete; });
@@ -600,11 +608,24 @@ void RunView::updateRecords(QTreeWidgetItem *item, int previousFirst) {
     while (item->childCount() > index) delete item->takeChild(index);
 }
 
+// 0: after formation (found by the analysis); otherwise the cycle typed or the first cycle
+int RunView::refValue() const {
+    const QString t = refCycle_->currentText().trimmed();
+    if (t.startsWith(QLatin1String("After formation"))) return 0;
+    if (t.startsWith(QLatin1String("First cycle"))) {
+        for (const CycleRow &row : det_.rows) if (row.complete) return row.cycle;
+        return firstCycle_ > 0 ? firstCycle_ : 1;
+    }
+    bool ok = false;
+    const int c = t.section(QLatin1Char(' '), -1).toInt(&ok);
+    return ok && c > 0 ? c : 0;
+}
+
 void RunView::analyse() {
     CyclingInput in;
     in.data = data_;
     in.massG = mass_->value() / 1e3;
-    in.referenceCycle = refCycle_->value();
+    in.referenceCycle = refValue();
     in.running = unfinished_;
     det_ = {};
     tracks_.clear();
@@ -623,6 +644,16 @@ void RunView::analyse() {
         return;
     }
     result_ = cycling(in, &det_);
+    {   // show the cycle the choice came to
+        const QSignalBlocker b(refCycle_);
+        const bool typed = refCycle_->findText(refCycle_->currentText()) < 0 && !refCycle_->currentText().startsWith(QLatin1String("After"))
+                           && !refCycle_->currentText().startsWith(QLatin1String("First"));
+        const int pick = in.referenceCycle;
+        refCycle_->setItemText(0, QStringLiteral("After formation (cycle %1)").arg(det_.referenceCycle));
+        if (pick == 0) refCycle_->setCurrentIndex(0);
+        else if (!typed && refCycle_->currentIndex() == 1) refCycle_->setItemText(1, QStringLiteral("First cycle (%1)").arg(pick));
+        else refCycle_->setEditText(QStringLiteral("Cycle %1").arg(det_.referenceCycle > 0 ? det_.referenceCycle : pick));
+    }
     // dQ/dV peaks followed over the cycles (at most 60 cycles, evenly spread); after the run, as it takes a moment
     if (!in.running) {
         QVector<int> cyc;
