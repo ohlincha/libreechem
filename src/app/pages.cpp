@@ -1,6 +1,7 @@
 #include "circuitview.h"
 #include "app/sispinbox.h"
 #include "app/format.h"
+#include <QApplication>
 #include <QHash>
 #include <QRegularExpression>
 #include "app/pages.h"
@@ -1054,7 +1055,7 @@ public:
         tab.tableHeaders = {QStringLiteral("Layers"), QStringLiteral("File"), QStringLiteral("R (Ω)"), QStringLiteral("Line (Ω)"),
                             QStringLiteral("Off the line")};
         const MacMullinDetail &d = detail_;
-        Plot::Series read{{}, QColor(40, 40, 40), false, true, QStringLiteral("R read here"), {}, {}};
+        Plot::Series read{{}, QApplication::palette().color(QPalette::WindowText), false, true, QStringLiteral("R read here"), {}, {}};
         read.ring = true;
         read.size = 6;
         QVector<double> ys;
@@ -1585,7 +1586,7 @@ public:
                             QStringLiteral("Epa (V)"), QStringLiteral("ipa (mA)"), QStringLiteral("Epc (V)"), QStringLiteral("ipc (mA)"),
                             QStringLiteral("ΔEp (mV)")};
         const CvDetail &d = detail_;
-        Plot::Series peaks{{}, QColor(40, 40, 40), false, true, QStringLiteral("Peaks"), {}, {}};
+        Plot::Series peaks{{}, QApplication::palette().color(QPalette::WindowText), false, true, QStringLiteral("Peaks"), {}, {}};
         peaks.ring = true;
         peaks.size = 6;
         auto fmt = [](double x, char f, int p) { return std::isfinite(x) ? QString::number(x, f, p) : QStringLiteral("—"); };

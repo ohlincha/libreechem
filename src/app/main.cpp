@@ -13,6 +13,7 @@
 #include "app/remote.h"
 #include "app/theme.h"
 
+#include <QGuiApplication>
 #include <QApplication>
 #include <QCheckBox>
 #include <QIcon>
@@ -80,6 +81,9 @@ int main(int argc, char **argv) {
     MainWindow w;
     // on a small screen (a laptop at 1536 × 864) the window opens maximised
     const QSize avail = w.screen() ? w.screen()->availableSize() : QSize(1536, 864);
+    if (const QString scr = qEnvironmentVariable("LIBRE_SCREEN"); !scr.isEmpty())   // demonstrations: on this screen
+        for (QScreen* sc : QGuiApplication::screens())
+            if (sc->name() == scr) w.move(sc->availableGeometry().topLeft() + QPoint(40, 40));
     if (qEnvironmentVariableIsSet("LIBRE_MAXIMIZED"))   // demonstrations: the whole screen (again once mapped:
         QTimer::singleShot(400, &w, [&w] { w.setWindowState(w.windowState() | Qt::WindowMaximized); });   // some WMs drop the first)
     if (avail.width() <= 1600 || avail.height() <= 1000 || qEnvironmentVariableIsSet("LIBRE_MAXIMIZED")) w.showMaximized();   // (demonstrations: always)
