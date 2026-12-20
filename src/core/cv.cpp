@@ -540,8 +540,8 @@ Result cyclicVoltammetry(const CvInput &in, CvDetail *detail) {
             const int ma = mainPeak(pa), mc = mainPeak(pc);
             // settled or not: whether the voltammogram repeats, so the measured current at the peak (the baseline
             // under it is extrapolated from a few points and moves more from cycle to cycle than the data do)
-            cd.cycleIpa << (ma >= 0 ? std::abs(pa[ma].iRaw) : kNaN);
-            cd.cycleIpc << (mc >= 0 ? std::abs(pc[mc].iRaw) : kNaN);
+            cd.cycleIpa << (ma >= 0 ? pa[ma].iRaw : kNaN);   // signed: a reversal is a change, not agreement
+            cd.cycleIpc << (mc >= 0 ? pc[mc].iRaw : kNaN);
         }
         CvSweep useA{-1, -1, true}, useC{-1, -1, false};
         if (!cycles.isEmpty()) {
@@ -613,7 +613,7 @@ Result cyclicVoltammetry(const CvInput &in, CvDetail *detail) {
         if (cd.cycles >= 2) {
             auto change = [&](const QVector<double> &v) {
                 const double a = v[v.size() - 2], b = v.last();
-                return std::isfinite(a) && std::isfinite(b) && a > 0 ? std::abs(b - a) / a : 0.0;
+                return std::isfinite(a) && std::isfinite(b) && a != 0 ? std::abs(b - a) / std::abs(a) : 0.0;
             };
             const double ch = std::max(change(cd.cycleIpa), change(cd.cycleIpc));
             if (ch > 0.05)

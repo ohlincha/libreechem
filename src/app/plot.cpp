@@ -1,6 +1,8 @@
 #include <QSettings>
 #include <QApplication>
 #include "app/plot.h"
+
+#include <QSet>
 #include "app/theme.h"
 
 #include <QFontDatabase>
@@ -19,6 +21,9 @@ Plot::Plot(QWidget *parent) : QWidget(parent) {
 
 void Plot::setSeries(const QVector<Series> &s) {
     m_s = s;
+    QSet<QString> labels;   // a hidden label stays hidden only while a series still carries it
+    for (const Series &x : m_s) labels << x.label;
+    m_hidden.intersect(labels);
     update();
 }
 void Plot::setRightLabel(const QString &label) {
@@ -92,8 +97,12 @@ void Plot::bounds() {
     }
     double a = INFINITY, b = -INFINITY, c = INFINITY, d = -INFINITY;
     double rightLo = INFINITY, rightHi = -INFINITY;
+    bool anyShown = false;   // hidden series leave the scale to the others (all hidden: scaled as if shown)
+    for (const Series &s : m_s) anyShown |= s.label.isEmpty() || !m_hidden.contains(s.label);
+    auto skip = [&](const Series &s) { return anyShown && !s.label.isEmpty() && m_hidden.contains(s.label); };
     for (const Series &s : m_s)
         for (const QPointF &p : s.pts) {
+            if (skip(s)) break;
             if (!usable(p, s.rightAxis) || (m_xMax > 0 && p.x() > m_xMax)) continue;
             a = std::min(a, tx(p.x()));
             b = std::max(b, tx(p.x()));
@@ -103,7 +112,7 @@ void Plot::bounds() {
             hi = std::max(hi, tyAxis(p.y(), s.rightAxis));
         }
     for (const Series &s : m_s)
-        for (int i = 0; i < s.pts.size() && i < s.yErr.size(); ++i) {
+        for (int i = 0; i < s.pts.size() && i < s.yErr.size() && !skip(s); ++i) {
             const QPointF p = s.pts[i];
             if (!usable(p) || !(s.yErr[i] > 0) || m_logY) continue;
             double &lo = s.rightAxis ? rightLo : c;
@@ -453,7 +462,10 @@ void Plot::paintEvent(QPaintEvent *) {
         p.drawRect(QRectF(m_boxFrom, m_mouse).normalized());
         p.setBrush(Qt::NoBrush);
     }
-    if (m_latestOn && usable(m_latest)) {   // the latest point, on top of everything
+    bool latestHidden = false;   // the latest point of a hidden series is hidden with it
+    for (const Series &s : m_s)
+        latestHidden |= !s.pts.isEmpty() && s.pts.last() == m_latest && m_hidden.contains(s.label);
+    if (m_latestOn && usable(m_latest) && !latestHidden) {   // the latest point, on top of everything
         const QPointF z(px(m_latest.x()), py(m_latest.y(), m_latestRight));
         p.setPen(QPen(QColor(230, 40, 40), 2.2));
         p.setBrush(Qt::NoBrush);
