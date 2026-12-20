@@ -238,9 +238,8 @@ RunView::RunView(const QString &name, bool live, QWidget *parent) : QWidget(pare
     refCycle_->addItem(QStringLiteral("After formation"), 0);
     refCycle_->addItem(QStringLiteral("First cycle"), -1);
     // as narrow as the Cycles fields: it shows the cycle number; the list says what it came from (12-20)
-    refCycle_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
-    refCycle_->setMinimumContentsLength(3);
-    refCycle_->setMaximumWidth(first_->sizeHint().width() + 24);
+    refCycle_->setSizeAdjustPolicy(QComboBox::AdjustToContents);
+    // "After formation (cycle 15)" in the box itself (12-20), sized to its text
     refCycle_->view()->setMinimumWidth(190);
     refCycle_->setToolTip(QStringLiteral("The cycle retention, fade and cycles to 80 % are measured against, on every tab. "
                                          "Choose from the list or type a cycle number."));
@@ -309,7 +308,10 @@ RunView::RunView(const QString &name, bool live, QWidget *parent) : QWidget(pare
     });
     connect(refCycle_->lineEdit(), &QLineEdit::editingFinished, this, [this] {
         bool ok = false;
-        const int c = refCycle_->currentText().trimmed().toInt(&ok);
+        QString t = refCycle_->currentText().trimmed();
+        if (t.startsWith(QLatin1String("After")) || t.startsWith(QLatin1String("First"))) return;   // a list entry, unchanged
+        t.remove(QStringLiteral("Cycle"), Qt::CaseInsensitive);
+        const int c = t.trimmed().toInt(&ok);
         if (!ok || c <= 0 || c == det_.referenceCycle) return;   // unchanged (or not a number): keep the choice
         refMode_ = c;
         analyse();
@@ -626,11 +628,12 @@ void RunView::updateRecords(QTreeWidgetItem *item, int previousFirst) {
 }
 
 // 0: after formation (found by the analysis); otherwise the cycle typed or the first cycle
-int RunView::refValue() const {
-    if (refMode_ >= 0) return refMode_;
+int RunView::refValueFirst() const {
     for (const CycleRow &row : det_.rows) if (row.complete) return row.cycle;
     return firstCycle_ > 0 ? firstCycle_ : 1;
 }
+
+int RunView::refValue() const { return refMode_ >= 0 ? refMode_ : refValueFirst(); }
 
 void RunView::analyse() {
     CyclingInput in;
@@ -657,10 +660,10 @@ void RunView::analyse() {
     result_ = cycling(in, &det_);
     {   // the box shows the cycle the choice came to; the list says how
         const QSignalBlocker b(refCycle_);
-        refCycle_->setItemText(0, QStringLiteral("After formation (%1)").arg(det_.referenceCycle));
-        refCycle_->setItemText(1, QStringLiteral("First cycle"));
+        refCycle_->setItemText(0, QStringLiteral("After formation (cycle %1)").arg(det_.referenceCycle));
+        refCycle_->setItemText(1, QStringLiteral("First cycle (cycle %1)").arg(refMode_ < 0 ? det_.referenceCycle : refValueFirst()));
         refCycle_->setCurrentIndex(refMode_ == 0 ? 0 : refMode_ < 0 ? 1 : -1);
-        refCycle_->setEditText(det_.referenceCycle > 0 ? QString::number(det_.referenceCycle) : QString());
+        if (refMode_ > 0) refCycle_->setEditText(QStringLiteral("Cycle %1").arg(det_.referenceCycle));
     }
     // dQ/dV peaks followed over the cycles (at most 60 cycles, evenly spread); after the run, as it takes a moment
     if (!in.running) {
