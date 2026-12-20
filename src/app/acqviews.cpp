@@ -1279,6 +1279,17 @@ void MeasureView::redraw() {
                           : stoppedAt_ >= 0 ? QStringLiteral("Stopped: ") + stopReason_
                                             : QStringLiteral("Waiting for the first point"));
     plotTitle_->setText(stepTitle_);
+    if (!pts_.isEmpty() && kind_ == Technique::Sweep && step_ >= 0 && step_ < seq_.steps.size()) {
+        // a sweep: the scan rate and cycle now (several rates run in turn, the cycles numbered on across them)
+        const Step &st = seq_.steps[step_].step;
+        const QVector<double> rs = sweepRates(st);
+        const int per = std::max(1, st.cycles), c = std::max(1, pts_.last().cycle);
+        const int k = std::min(int(rs.size()) - 1, (c - 1) / per);
+        QString t = stepTitle_ + QStringLiteral(" · %1 mV/s").arg(rs.value(k) * 1e3, 0, 'g', 4);
+        if (rs.size() > 1) t += QStringLiteral(" (%1 of %2)").arg(k + 1).arg(rs.size());
+        if (per > 1) t += QStringLiteral(" · cycle %1 of %2").arg((c - 1) % per + 1).arg(per);
+        plotTitle_->setText(t);
+    }
     if (!pts_.isEmpty()) {
         const Point &p = pts_.last();
         plotInfo_->setText(kind_ == Technique::Eis ? QStringLiteral("%1 points · %2").arg(pts_.size()).arg(engineering(p.f, QStringLiteral("Hz")))

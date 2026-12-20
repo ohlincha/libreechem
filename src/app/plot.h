@@ -5,6 +5,7 @@
 #include <QPointF>
 #include <QVector>
 #include <QWidget>
+#include <QSet>
 #include <cmath>
 #include <optional>
 
@@ -67,6 +68,8 @@ private:
     int tickLabelWidth(double lo, double hi) const;   // px of the widest y tick label
     void updateMargins();
     int m_leftMargin = 78, m_rightMargin = 78;
+    QSet<QString> m_hidden;   // series hidden by a click on their legend entry (kept while the labels stay)
+    mutable QVector<QPair<QRectF, QString>> m_legendHits;
     double tx(double v) const { return m_logX ? std::log10(v) : v; }
     double ty(double v) const { return m_logY ? std::log10(v) : v; }
     bool usable(const QPointF &p, bool right = false) const;

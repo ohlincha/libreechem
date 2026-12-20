@@ -368,6 +368,7 @@ void Plot::paintEvent(QPaintEvent *) {
     p.setClipRect(r.adjusted(-5, -5, 5, 5));
     const QColor bad(200, 30, 30);
     for (const Series &s : m_s) {
+        if (!s.label.isEmpty() && m_hidden.contains(s.label)) continue;   // hidden from the legend
         if (s.line && s.pts.size() > 1) {
             QPainterPath path;
             bool started = false;
@@ -519,9 +520,13 @@ void Plot::paintEvent(QPaintEvent *) {
         p.setBrush(box);
         p.drawRoundedRect(QRectF(lo.x() + 4, lo.y() + 3, lw - 10, 22 * rows), 3, 3);
     }
+    m_legendHits.clear();
     for (const Entry &e : entries) {
         const Series &s = *e.s;
         const int lx = int(lo.x()) + 10 + e.at.x(), ly = int(lo.y()) + e.at.y();
+        const bool hidden = m_hidden.contains(s.label);
+        m_legendHits.push_back({QRectF(lx - 4, ly + 3, p.fontMetrics().horizontalAdvance(s.label) + 34, 22), s.label});
+        p.setOpacity(hidden ? 0.3 : 1.0);   // a hidden series: its entry faint (click it again to show it)
         p.setPen(QPen(s.color, 2));
         if (!s.legendColors.isEmpty()) {   // a colour scale: its colours as dots, first to last
             p.setPen(Qt::NoPen);
@@ -542,13 +547,14 @@ void Plot::paintEvent(QPaintEvent *) {
         // a single entry wider than the plot: shortened, not cut
         const int room = std::max(20, int(r.right()) - (lx + 24) - 4);
         p.drawText(lx + 24, ly + 19, p.fontMetrics().elidedText(s.label, Qt::ElideRight, room));
+        p.setOpacity(1.0);
     }
     // readout
     if (r.contains(m_mouse)) {
         double best = 30;
         QString read;
         for (const Series &s : m_s) {
-            if (!s.markers) continue;
+            if (!s.markers || m_hidden.contains(s.label)) continue;
             for (const QPointF &q : s.pts) {
                 if (!usable(q, s.rightAxis)) continue;
                 const double d = std::hypot(px(q.x()) - m_mouse.x(), py(q.y(), s.rightAxis) - m_mouse.y());
@@ -640,6 +646,13 @@ void Plot::zoomTo(double x0, double x1, double y0, double y1) {
 }
 
 void Plot::mousePressEvent(QMouseEvent *e) {
+    if (e->button() == Qt::LeftButton)   // a legend entry: hide or show that series
+        for (const auto &h : m_legendHits)
+            if (h.first.contains(e->position())) {
+                if (!m_hidden.remove(h.second)) m_hidden.insert(h.second);
+                update();
+                return;
+            }
     if (m_interactive && e->button() == Qt::LeftButton && m_view && m_resetRect.contains(e->position())) {
         resetView();
         return;
