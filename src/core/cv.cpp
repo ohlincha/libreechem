@@ -471,7 +471,15 @@ Result cyclicVoltammetry(const CvInput &in, CvDetail *detail) {
         return r;
     }
     const bool multi = nc > 1;
-    auto tag = [&](const Curve &c, const QString &t) { return multi ? fileTag(c) + QStringLiteral(": ") + t : t; };
+    // which curve a finding is about: its scan rate first (several rates in one file: the rate alone)
+    bool oneFile = true;
+    for (const Curve &c : in.curves) oneFile = oneFile && c.meta.path == in.curves.front().meta.path;
+    auto tag = [&](const Curve &c, const QString &t) {
+        if (!multi) return t;
+        const QString who = !c.part.isEmpty() ? (oneFile ? c.part : QStringLiteral("%1 (%2)").arg(c.part, QFileInfo(c.meta.path).fileName()))
+                                              : fileTag(c);
+        return who + QStringLiteral(": ") + t;
+    };
 
     // ---- each curve: sweeps, complete cycles, peaks (the sweeps index the readable rows)
     QVector<Curve> rows;
@@ -809,12 +817,12 @@ Result cyclicVoltammetry(const CvInput &in, CvDetail *detail) {
                 d.capShare[order[u]] = sumAll[u] > 0 && std::isfinite(sumCap[u]) ? std::min(1.0, sumCap[u] / sumAll[u]) : kNaN;
             if (bad > 0.2 * m)
                 r.findings << make(Finding::Warning,
-                                   QStringLiteral("At %1 % of the potentials the current does not split into a positive k1·v and "
-                                                  "k2·v^½: the capacitive shares are unreliable.").arg(std::round(100.0 * bad / m)),
+                                   QStringLiteral("At %1 % of the potentials the current does not split into a positive k₁·v and "
+                                                  "k₂·√v: the capacitive shares are unreliable.").arg(std::round(100.0 * bad / m)),
                                    QStringLiteral("Common causes: iR drop at the fast scans, a mechanism that changes with scan "
                                                   "rate, unsettled cycles."));
             r.findings << make(Finding::Note, QStringLiteral("Capacitive share from the anodic sweeps between %1 and %2 V, assuming "
-                                                             "the current is k1·v + k2·v^½ at every potential (Dunn).")
+                                                             "the current is k₁·v + k₂·√v at every potential (Dunn).")
                                                   .arg(lo, 0, 'f', 2).arg(hi, 0, 'f', 2));
         } else {
             r.findings << make(Finding::Note, QStringLiteral("The anodic sweeps share too small a potential range for the "

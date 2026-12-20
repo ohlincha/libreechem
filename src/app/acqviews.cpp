@@ -1260,10 +1260,37 @@ void MeasureView::redraw() {
         for (const Point &p : pts_) s.pts << QPointF(p.t / ts, p.v);
         plot_->setLabels(tl, QStringLiteral("E (V)"));
         break;
-    case Technique::Sweep:
-        for (const Point &p : pts_) s.pts << QPointF(p.v, p.i * 1e6);
+    case Technique::Sweep: {
+        // several scan rates in turn: one colour and legend entry per rate (as in the results), the current one last
+        QVector<double> rs;
+        int per = 1;
+        if (step_ >= 0 && step_ < seq_.steps.size()) {
+            rs = sweepRates(seq_.steps[step_].step);
+            per = std::max(1, seq_.steps[step_].step.cycles);
+        }
+        if (rs.size() <= 1) {
+            for (const Point &p : pts_) s.pts << QPointF(p.v, p.i * 1e6);
+        } else {
+            QVector<Plot::Series> byRate(rs.size());
+            int last = 0;
+            for (const Point &p : pts_) {
+                const int k = std::clamp((std::max(1, p.cycle) - 1) / per, 0, int(rs.size()) - 1);
+                byRate[k].pts << QPointF(p.v, p.i * 1e6);
+                last = std::max(last, k);
+            }
+            for (int k = 0; k <= last; ++k) {
+                Plot::Series &b = byRate[k];
+                b.color = t.series(k);
+                b.line = true;
+                b.markers = false;
+                b.label = QStringLiteral("%1 mV/s").arg(rs[k] * 1e3, 0, 'g', 4);
+            }
+            s = byRate[last];
+            for (int k = 0; k < last; ++k) extra << byRate[k];
+        }
         plot_->setLabels(QStringLiteral("E (V)"), QStringLiteral("I (µA)"));
         break;
+    }
     }
     nyquistBtn_->setVisible(kind_ == Technique::Eis);
     bodeBtn_->setVisible(kind_ == Technique::Eis);
