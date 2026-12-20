@@ -348,6 +348,11 @@ MainWindow::MainWindow() {
     file->addSeparator();
     file->addAction(QStringLiteral("Quit"), QKeySequence::Quit, this, &QWidget::close);   // through closeEvent: a run asks first
     auto *instrument = menuBar()->addMenu(QStringLiteral("&Instrument"));
+    // as in the vendor's software: the check on a dummy cell and the calibration under Instrument (12-20)
+    instrument->addAction(QStringLiteral("Check on a dummy cell…"), this, [this] {
+        for (int r = 0; r < rowToPage_.size(); ++r)
+            if (rowToPage_[r] >= 0 && pages_[rowToPage_[r]]->title() == QLatin1String("Calibration: instrument check")) list_->setCurrentRow(r);
+    });
     instrument->addAction(QStringLiteral("Calibrate current ranges…"), this, [this] {
         if (runner_ && runner_->running()) return;
         CalibrationDialog d(inst_, this);

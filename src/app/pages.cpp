@@ -1833,10 +1833,40 @@ public:
     QString helpTopic() const override { return QStringLiteral("instrument"); }
         bool analysis() const override { return false; }
     explicit InstrumentPage(QWidget *p) : Page(p) {
+        // the cells kept with the instrument, by name, with their values and tolerances (12-20)
+        cell_ = new QComboBox(this);
+        cell_->addItem(QStringLiteral("Resistor (value measured)"));
+        cell_->addItem(QStringLiteral("Calibration cell, 2 kΩ (red)"));
+        cell_->addItem(QStringLiteral("AC dummy cell: 200 Ω + 3 kΩ‖860 nF"));
+        cell_->setCurrentIndex(QSettings().value(QStringLiteral("chk/cell"), 0).toInt());
+        step(QStringLiteral("Cell"), cell_);
         r_ = number("chk/r", 0, 0, 1e9, 3, QStringLiteral(" Ω"), QStringLiteral("—"));
         step(QStringLiteral("Resistor (as measured with a multimeter)"), r_);
         tol_ = number("chk/tol", 0.5, 0.01, 20, 2, QStringLiteral(" %"));
         step(QStringLiteral("Tolerance"), tol_);
+        r0_ = number("chk/r0", 200, 0, 1e9, 1, QStringLiteral(" Ω"));
+        step(QStringLiteral("R0"), r0_);
+        r1_ = number("chk/r1", 3000, 0, 1e9, 1, QStringLiteral(" Ω"));
+        step(QStringLiteral("R1"), r1_);
+        c1_ = number("chk/c1", 860, 0, 1e9, 1, QStringLiteral(" nF"));
+        step(QStringLiteral("C1"), c1_);
+        auto apply = [this] {
+            const int k = cell_->currentIndex();
+            QSettings().setValue(QStringLiteral("chk/cell"), k);
+            if (k == 1) {
+                const QSignalBlocker b1(r_), b2(tol_);
+                r_->setValue(2000);
+                tol_->setValue(1);
+            }
+            form_->setRowVisible(r_, k != 2);
+            form_->setRowVisible(tol_, k != 2);
+            form_->setRowVisible(r0_, k == 2);
+            form_->setRowVisible(r1_, k == 2);
+            form_->setRowVisible(c1_, k == 2);
+            recompute();
+        };
+        connect(cell_, &QComboBox::currentIndexChanged, this, apply);
+        QTimer::singleShot(0, this, apply);
         slot_ = new FileSlot(FileSlot::Any, this);
         slot_->setFamilies({QStringLiteral("cv"), QStringLiteral("lsv"), QStringLiteral("eis")}, QStringLiteral("a sweep or an impedance spectrum"));
         step(QStringLiteral("Measurement on the resistor"), slot_);
@@ -1859,6 +1889,10 @@ public:
     }
     QVector<FileSlot *> slots_() const override { return {slot_}; }
     QStringList inputs() const override {
+        if (cell_->currentIndex() == 2)
+            return {QStringLiteral("AC dummy cell: R0 %1 Ω, R1 %2 Ω, C1 %3 nF (resistors ±1 %, capacitor ±5 %)")
+                        .arg(r0_->value()).arg(r1_->value()).arg(c1_->value()),
+                    QStringLiteral("Measurement: %1").arg(slot_->path())};
         return {QStringLiteral("Resistor: %1 Ω (tolerance %2 %)").arg(r_->value()).arg(tol_->value()),
                 QStringLiteral("Measurement: %1").arg(slot_->path())};
     }
@@ -1894,7 +1928,8 @@ protected:
         }
         if (kind_ == Kind::Impedance) {
             kk_ = linKK(e_.s);
-            result_ = resistorCheckAc(e_, r_->value(), tol_->value() / 100);
+            result_ = cell_->currentIndex() == 2 ? dummyCellCheckAc(e_, r0_->value(), r1_->value(), c1_->value() * 1e-9, 0.01, 0.05)
+                                                 : resistorCheckAc(e_, r_->value(), tol_->value() / 100);
         } else {
             QVector<RangeCheck> rc;
             result_ = resistorCheckDc(c_, r_->value(), tol_->value() / 100, &rc);
@@ -1916,6 +1951,8 @@ private:
     Curve c_;
     KkResult kk_;
     bool loaded_ = false;
+    QComboBox *cell_ = nullptr;
+    QDoubleSpinBox *r0_ = nullptr, *r1_ = nullptr, *c1_ = nullptr;
 };
 
 }  // namespace

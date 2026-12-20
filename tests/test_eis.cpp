@@ -448,6 +448,15 @@ private slots:
         QVERIFY(ac.values[0].value > 5e4 && ac.values[0].value < 2e5);   // 1 % at about 1/(2π·1k·20p)/7
     }
 
+    void dummyCellCheck() {
+        // the AC dummy cell: 200 Ω + 3 kΩ‖860 nF passes against its own values, fails when C1 is 10 % off
+        const EisData e = synth(QStringLiteral("R0-p(R1,C1)"), {201, 2990, 865e-9}, 1e5, 1);
+        const Result ok = dummyCellCheckAc(e, 200, 3000, 860e-9, 0.01, 0.05);
+        QVERIFY(has(ok.findings, Finding::Note, QStringLiteral("Pass")));
+        const Result bad = dummyCellCheckAc(e, 200, 3000, 960e-9, 0.01, 0.05);
+        QVERIFY(has(bad.findings, Finding::Warning, QStringLiteral("C1")));
+    }
+
     void bulkArc() {
         // leads 5 Ω, a bulk arc of 95 Ω (polymer: R ∥ geometric capacitance), then the blocking line
         const EisData e = synth(QStringLiteral("R0-p(R1,C1)-Q1"), {5, 95, 1e-8, 1e-6, 0.9}, 1e7, 0.1);

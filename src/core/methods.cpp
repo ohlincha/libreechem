@@ -1,4 +1,5 @@
 #include "core/methods.h"
+#include "core/eis.h"
 
 #include <QFileInfo>
 #include <QHash>
@@ -1440,6 +1441,52 @@ Result resistorCheckAc(const EisData &e, double R, double tol) {
                            QStringLiteral("A resistor should never overload at a sensible amplitude: if the settings are "
                                           "right, the instrument needs service."));
     r.values << Quantity{QStringLiteral("Accurate up to"), QStringLiteral("Hz"), fGood, 0};
+    return r;
+}
+
+Result dummyCellCheckAc(const EisData &e, double r0, double r1, double c1, double tolR, double tolC) {
+    Result r;
+    if (!(r0 > 0 && r1 > 0 && c1 > 0)) {
+        r.findings << make(Finding::Stop, QStringLiteral("Enter the dummy cell's R0, R1 and C1."));
+        return r;
+    }
+    if (e.s.freq.size() < 5) {
+        r.findings << make(Finding::Stop, QStringLiteral("The spectrum has too few points for the dummy cell check."));
+        return r;
+    }
+    const Circuit c(QStringLiteral("R0-p(R1,C1)"));
+    QVector<Parameter> start = c.parameters();
+    for (Parameter &p : start) p.value = p.name == QLatin1String("R0") ? r0 : p.name == QLatin1String("R1") ? r1 : c1;
+    const FitResult f = fit(c, e.s, start);
+    if (!f.ok) {
+        r.findings << make(Finding::Warning, QStringLiteral("R0 + R1‖C1 could not be fitted to the spectrum (%1).").arg(f.message),
+                           QStringLiteral("Check the connections and that the dummy cell position matches the values entered."));
+        return r;
+    }
+    bool pass = f.meanError <= 0.01;
+    QStringList bad;
+    for (const Parameter &p : f.params) {
+        const double nom = p.name == QLatin1String("R0") ? r0 : p.name == QLatin1String("R1") ? r1 : c1;
+        const double tol = p.name.startsWith(QLatin1Char('C')) ? tolC : tolR, dev = p.value / nom - 1;
+        r.values << Quantity{p.name, p.unit, p.value, p.error};
+        if (std::abs(dev) > tol) pass = false, bad << QStringLiteral("%1 %2 % off").arg(p.name).arg(dev * 100, 0, 'f', 1);
+    }
+    const double apex = 1 / (2 * M_PI * f.params[1].value * f.params[2].value);
+    r.values << Quantity{QStringLiteral("Arc top frequency"), QStringLiteral("Hz"), apex, 0}
+             << Quantity{QStringLiteral("Fit mean deviation"), QStringLiteral("%"), f.meanError * 100, 0};
+    if (pass)
+        r.findings << make(Finding::Note,
+                           QStringLiteral("Pass: R0, R1 within %1 %, C1 within %2 % of the dummy cell's values; the fit is within %3 % "
+                                          "of the spectrum.").arg(tolR * 100, 0, 'g', 2).arg(tolC * 100, 0, 'g', 2).arg(f.meanError * 100, 0, 'f', 2));
+    else
+        r.findings << make(Finding::Warning,
+                           QStringLiteral("Fail: %1.").arg(bad.isEmpty() ? QStringLiteral("the fit misses the spectrum by %1 %").arg(f.meanError * 100, 0, 'f', 1)
+                                                                     : bad.join(QStringLiteral(", "))),
+                           QStringLiteral("Check the leads (green and blue to one side, white and red to the other) and the dummy "
+                                          "cell position; if it persists, run Instrument ▸ Calibrate current ranges or have the "
+                                          "instrument serviced."));
+    if (e.fraOverloads > 0)
+        r.findings << make(Finding::Warning, QStringLiteral("The instrument overloaded on the dummy cell (%1 of %2 cycles).").arg(e.fraOverloads).arg(e.fraPoints));
     return r;
 }
 

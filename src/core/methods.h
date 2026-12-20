@@ -121,5 +121,8 @@ struct RangeCheck {
 Result resistorCheckDc(const Curve &c, double nominalOhm, double tolerance, QVector<RangeCheck> *ranges = nullptr);
 // spectrum: EIS on the resistor; |Z| should equal it and the phase be ~0 up to the instrument's bandwidth.
 Result resistorCheckAc(const EisData &e, double nominalOhm, double tolerance);
+// The AC dummy cell (R0 + R1 parallel C1, e.g. Gamry's: 200 Ω + 3 kΩ parallel ~860 nF): the circuit fitted to the spectrum,
+// each value against its nominal (resistors within tolR, the capacitor within tolC), the fit within 1 % of the points.
+Result dummyCellCheckAc(const EisData &e, double r0, double r1, double c1, double tolR, double tolC);
 
 }  // namespace echem
