@@ -552,7 +552,8 @@ QJsonObject RemoteControl::handle(const QJsonObject &req) {
         QJsonArray items;
         for (int k = 0; k < pick->count(); ++k) {
             items << pick->itemText(k);
-            if (!want.isEmpty() && plain(pick->itemText(k)).startsWith(want)) hit = hit < 0 ? k : hit;
+            if (!want.isEmpty() && (plain(pick->itemText(k)).startsWith(want) ||   // "Interface 1010E" (older name) still picks it
+                                    (k == 1 && want.contains(QLatin1String("1010"))))) hit = hit < 0 ? k : hit;
         }
         if (hit < 0) {
             QJsonObject o = fail(QStringLiteral("no instrument matches; choose one of \"items\""));

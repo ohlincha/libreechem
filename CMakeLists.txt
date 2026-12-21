@@ -52,7 +52,7 @@ if(LIBREECHEM_GUI)
   set_target_properties(dta-converter PROPERTIES OUTPUT_NAME DTAConverter)
   file(GLOB APP_SOURCES CONFIGURE_DEPENDS src/app/*.cpp src/app/*.h)
   qt_add_executable(libreechem WIN32 MACOSX_BUNDLE ${APP_SOURCES})
-  qt_add_resources(libreechem appicon PREFIX "/" BASE resources FILES resources/icon.png resources/theme.qss
+  qt_add_resources(libreechem appicon PREFIX "/" BASE resources FILES resources/icon.png resources/theme.qss resources/chevron.png
                    resources/fonts/Inter-Regular.ttf resources/fonts/Inter-Medium.ttf resources/fonts/Inter-SemiBold.ttf
                    resources/fonts/Inter-Bold.ttf resources/fonts/JetBrainsMono-Regular.ttf resources/fonts/JetBrainsMono-SemiBold.ttf)
   file(GLOB HELP_PAGES CONFIGURE_DEPENDS src/app/help/*.html)
@@ -67,7 +67,7 @@ if(LIBREECHEM_GUI)
   qt_add_executable(librecycler WIN32 MACOSX_BUNDLE ${CYCLER_SOURCES} src/app/plot.cpp src/app/plot.h src/app/sispinbox.cpp src/app/sispinbox.h src/app/theme.cpp
                     src/app/theme.h src/app/format.cpp src/app/format.h)
   qt_add_resources(librecycler cyclericon PREFIX "/" BASE resources/cycler FILES resources/cycler/icon.png)
-  qt_add_resources(librecycler cyclertheme PREFIX "/" BASE resources FILES resources/theme.qss
+  qt_add_resources(librecycler cyclertheme PREFIX "/" BASE resources FILES resources/theme.qss resources/chevron.png
                    resources/fonts/Inter-Regular.ttf resources/fonts/Inter-Medium.ttf resources/fonts/Inter-SemiBold.ttf
                    resources/fonts/Inter-Bold.ttf resources/fonts/JetBrainsMono-Regular.ttf resources/fonts/JetBrainsMono-SemiBold.ttf)
   file(GLOB CYCLER_HELP CONFIGURE_DEPENDS src/cycler/help/*.html)

@@ -19,6 +19,8 @@
 #include "app/samples.h"
 
 #include <QApplication>
+#include <QTimer>
+#include "core/usblink.h"
 #include <QClipboard>
 #include <QComboBox>
 #include <QDir>
@@ -242,20 +244,36 @@ MainWindow::MainWindow() {
     instrumentBox_ = new QComboBox(bar);
     instrumentBox_->setObjectName(QStringLiteral("instrumentPicker"));
     instrumentBox_->addItem(QStringLiteral("Simulator"));
-    instrumentBox_->addItem(QStringLiteral("Interface 1010E (USB)"));
+    instrumentBox_->addItem(QStringLiteral("Gamry 1010E"));
+    instrumentBox_->setCurrentIndex(1);   // the instrument first; Simulator is the other choice
     instrumentBox_->setMinimumWidth(170);
     connect_ = new QPushButton(QStringLiteral("Connect"), bar);
     connect_->setObjectName(QStringLiteral("connectBtn"));
     pill_ = new QLabel(bar);
     pill_->setObjectName(QStringLiteral("statePill"));
     pill_->setTextFormat(Qt::RichText);
-    pill_->setToolTip(QStringLiteral("Instrument ▸ Connect to the Interface 1010E (USB), or the simulator"));
+    pill_->setToolTip(QStringLiteral("Whether LibreEchem is connected, and whether the Gamry 1010E is found on USB"));
     sim_ = new QLabel(QStringLiteral("SIMULATOR"), bar);
     sim_->setObjectName(QStringLiteral("simBanner"));
     hl->addWidget(logo);
     hl->addWidget(brand);
     hl->addSpacing(10);
-    hl->addWidget(pill_);
+    // the instrument and Connect at the top left, in view on every page
+    hl->addWidget(instrumentBox_);
+    hl->addWidget(connect_);
+    {   // is the 1010E there? (looked up only while not connected; listing devices sends nothing to them)
+        auto *look = new QTimer(this);
+        auto check = [this] {
+            if (inst_) return;
+            const bool f = !echem::UsbLink::find(0x0bd8, 0x0030).isEmpty();
+            if (f != usbFound_) { usbFound_ = f; updateHeader(); }
+        };
+        connect(look, &QTimer::timeout, this, check);
+        connect(instrumentBox_, &QComboBox::currentIndexChanged, this, [this, check] { check(); updateHeader(); });
+        look->start(3000);
+        QTimer::singleShot(0, this, check);
+    }
+    pill_->hide();
     hl->addWidget(sim_);
     remote_ = new RemoteControl(this, QStringLiteral("LibreEchem"));
     hl->addWidget(remote_->badge(bar));
@@ -281,11 +299,6 @@ MainWindow::MainWindow() {
 
     views_ = new QStackedWidget(root);
     setup_ = new SetupView(views_);
-    // the instrument choice lives in Set up's right panel (Source), under Start, as in LibreCycler
-    setup_->sourceBox()->layout()->addWidget(instrumentBox_);
-    setup_->sourceBox()->layout()->addWidget(connect_);
-    instrumentBox_->setMinimumWidth(0);
-    instrumentBox_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     measure_ = new MeasureView(views_);
     auto *results = new QWidget(views_);
     auto *resL = new QVBoxLayout(results);
@@ -393,7 +406,7 @@ MainWindow::MainWindow() {
         instrumentBox_->setCurrentIndex(box);
         connect_->click();
     };
-    toUsb_ = instrument->addAction(QStringLiteral("Connect to the Interface 1010E (USB)"), this, [pick] { pick(1); });
+    toUsb_ = instrument->addAction(QStringLiteral("Connect to the Gamry 1010E (USB)"), this, [pick] { pick(1); });
     toSim_ = instrument->addAction(QStringLiteral("Connect to the simulator"), this, [pick] { pick(0); });
     off_ = instrument->addAction(QStringLiteral("Disconnect"), this, [this] {
         if (inst_ && !(runner_ && runner_->running())) connect_->click();
@@ -486,9 +499,31 @@ void MainWindow::updateHeader() {
         pill_->setText(QStringLiteral("<span style='color:%1'>●</span>&nbsp; <b>%2</b>&nbsp; <span style='color:%3'>%4</span>")
                            .arg(dot.name(), bold.toHtmlEscaped(), t.muted.name(), rest.toHtmlEscaped()));
     };
-    if (running) pill(t.accent, inst_->simulated() ? inst_->name().section(QStringLiteral(": "), 1) : inst_->name(), QStringLiteral("measuring"));
-    else if (inst_) pill(t.green, inst_->name().section(':', 0, 0), QStringLiteral("ready"));
-    else pill(t.faint, QStringLiteral("Files only"), QStringLiteral("no instrument"));
+    // one control: [Gamry 1010E ▾] [● Connect]; the dot is the state: green connected (the button then
+    // offers Disconnect), amber found, grey not found; the pill stays hidden, its text for remote control's status
+    QColor dot = t.faint;
+    QString state;
+    if (running) dot = t.accent, state = QStringLiteral("Measuring");
+    else if (inst_) dot = t.green, state = QStringLiteral("Connected");
+    else if (instrumentBox_->currentIndex() == 1)
+        dot = usbFound_ ? QColor(0xe0, 0xa0, 0x30) : t.faint,
+        state = usbFound_ ? QStringLiteral("Disconnected: instrument found") : QStringLiteral("Disconnected: instrument not found (off or unplugged?)");
+    else state = QStringLiteral("Disconnected");
+    pill(dot, state, QString());
+    {
+        const qreal dpr = devicePixelRatioF();
+        QPixmap px(QSize(12, 12) * dpr);
+        px.setDevicePixelRatio(dpr);
+        px.fill(Qt::transparent);
+        QPainter p(&px);
+        p.setRenderHint(QPainter::Antialiasing);
+        p.setPen(Qt::NoPen);
+        p.setBrush(dot);
+        p.drawEllipse(QRectF(1, 1, 10, 10));
+        connect_->setIcon(QIcon(px));
+        connect_->setIconSize(QSize(12, 12));
+        connect_->setToolTip(state);
+    }
     sim_->setVisible(inst_ && inst_->simulated());
     connect_->setText(inst_ ? QStringLiteral("Disconnect") : QStringLiteral("Connect"));
     if (toUsb_) {   // the Instrument menu's entries follow the state (also for remote control, which never opens it)
@@ -516,7 +551,7 @@ void MainWindow::updateHeader() {
         if (running && !measure_->readings().isEmpty()) left << measure_->readings();
         if (inst_->simulated()) left << QStringLiteral("%1× speed").arg(speed_);
     } else {
-        left << QStringLiteral("No instrument · files only");
+        left << QStringLiteral("Disconnected");
     }
     commLeft_->setText(left.join(QStringLiteral(" · ")));
     commRight_->setText(runner_ ? (QDir::toNativeSeparators(runner_->folder()))

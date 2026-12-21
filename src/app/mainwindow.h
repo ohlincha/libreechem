@@ -82,6 +82,7 @@ private:
     SetupView *setup_;
     MeasureView *measure_;
     QComboBox *instrumentBox_;
+    bool usbFound_ = false;   // the 1010E plugged in and on (checked every 3 s while not connected)
     QPushButton *connect_;
     QAction *toUsb_ = nullptr, *toSim_ = nullptr, *off_ = nullptr;   // Instrument menu: connect, disconnect
     QLabel *pill_, *sim_, *commLeft_, *commRight_;

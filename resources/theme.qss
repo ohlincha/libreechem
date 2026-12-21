@@ -21,6 +21,7 @@ QComboBox { min-height: 38px; background: {{panel2}}; border: 1px solid {{border
             padding: 0 10px; font-size: 14px; color: {{text}}; }
 QComboBox:hover, QComboBox:focus { border-color: {{accent}}; }
 QComboBox::drop-down { border: 0; width: 26px; }
+QComboBox::down-arrow { image: url(:/chevron.png); width: 12px; height: 8px; }
 QComboBox QAbstractItemView { background: {{panel2}}; color: {{text}}; border: 1px solid {{border2}};
                               selection-background-color: {{accentSoft}}; selection-color: {{accentHover}}; outline: 0; }
 
@@ -137,8 +138,8 @@ QFrame#sidePanel[side="left"] { border: 0; border-right: 1px solid {{border}}; }
 QFrame#sidePanel[side="right"] { border: 0; border-left: 1px solid {{border}}; }
 QWidget#sidePanel QPushButton#checkSignal, QWidget#sidePanel QPushButton#newBg { padding: 0 8px; }
 QLabel#simBanner { background: #c62828; color: #ffffff; font-weight: 700; padding: 4px 12px; border-radius: 4px; }
-QPushButton#connectBtn { min-height: 30px; max-height: 30px; padding: 0 14px; border-radius: 15px; font-weight: 600; }
-QPushButton#connectBtn[connected="true"] { background: transparent; color: {{muted}}; }
+QFrame#header QComboBox#instrumentPicker { min-height: 34px; max-height: 34px; }
+QPushButton#connectBtn { min-height: 34px; max-height: 34px; padding: 0 14px; border-radius: 10px; font-weight: 600; }
 /* the collapsible side panel's toggle and its collapsed strip */
 QPushButton[panelToggle="true"] { min-height: 24px; max-height: 24px; min-width: 24px; padding: 0 6px; border: 0;
                                   background: transparent; color: {{muted}}; font-size: 15px; }
