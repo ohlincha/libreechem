@@ -24,6 +24,7 @@
 #include <QHeaderView>
 #include <QLabel>
 #include <QLineEdit>
+#include <QSignalBlocker>
 #include <QMimeData>
 #include <QPushButton>
 #include <QDir>
@@ -1929,6 +1930,17 @@ protected:
         }
         if (kind_ == Kind::Impedance) {
             kk_ = linKK(e_.s);
+            // a spectrum with a clear arc is no plain resistor: with no resistor value typed, the AC dummy cell is meant
+            // (12-21: the black cell's run showed "enter the resistor's value")
+            if (cell_->currentIndex() == 0 && r_->value() <= 0) {
+                double phase = 0;
+                for (const cplx &z : e_.s.z) phase = std::max(phase, std::abs(std::arg(z)) * 180 / M_PI);
+                if (phase > 10) {
+                    QSignalBlocker b(cell_);
+                    cell_->setCurrentIndex(2);
+                    QSettings().setValue(QStringLiteral("chk/cell"), 2);
+                }
+            }
             result_ = cell_->currentIndex() == 2 ? dummyCellCheckAc(e_, r0_->value(), r1_->value(), c1_->value() * 1e-9, 0.01, 0.05)
                                                  : resistorCheckAc(e_, r_->value(), tol_->value() / 100);
         } else {

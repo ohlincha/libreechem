@@ -40,6 +40,7 @@
 #include <QPdfWriter>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QLineEdit>
 #include <QListWidget>
 #include <QMenuBar>
 #include <QMessageBox>
@@ -420,7 +421,8 @@ MainWindow::MainWindow() {
         const QVector<MethodEntry> entries = methodEntries();
         for (int k = 0; k < entries.size(); ++k)
             if (entries[k].title == QLatin1String("Instrument check")) {
-                selectSetup(k);
+                if (setup_->method() != k) selectSetup(k);   // already chosen: its edited steps stay
+                if (auto *search = setup_->findChild<QLineEdit *>(QStringLiteral("methodSearch"))) search->clear();   // in view
                 for (int r = 0; r < rowToPage_.size(); ++r)
                     if (rowToPage_[r] >= 0 && rowToPage_[r] == entries[k].page) list_->setCurrentRow(r);
                 break;
