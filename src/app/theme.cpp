@@ -1,5 +1,6 @@
 #include "app/theme.h"
 #include "app/plot.h"
+#include <QStyleFactory>
 #include <QAction>
 #include <QActionGroup>
 #include <QMenu>
@@ -113,6 +114,9 @@ QString Theme::resolve(const QString& name) {
 }
 
 void Theme::apply(QApplication* app, const QString& name0) {
+    // one look on every system: Windows 11's own style ignores parts of the stylesheet (selected rows, grid lines, scroll bars)
+    static bool styled = false;
+    if (!styled) app->setStyle(QStyleFactory::create(QStringLiteral("Fusion"))), styled = true;
     const QString name = resolve(name0);
     g_theme = name == "light" ? light() : dark();
     // bundled fonts (SIL OFL); if they can't be loaded the system fonts are used
