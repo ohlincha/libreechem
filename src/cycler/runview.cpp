@@ -667,8 +667,14 @@ void RunView::analyse() {
                                                        : QStringLiteral("After formation"));
         refCycle_->setItemText(1, any && refMode_ < 0 ? QStringLiteral("First cycle (cycle %1)").arg(det_.referenceCycle)
                                                       : QStringLiteral("First cycle"));
+        {   // wide enough for all of its text before the text goes in (a narrower box scrolled it to its end, 12-21)
+            const QString txt = refMode_ > 0 ? QStringLiteral("Cycle %1").arg(any ? det_.referenceCycle : refMode_)
+                                             : refCycle_->itemText(refMode_ == 0 ? 0 : 1);
+            refCycle_->setMinimumWidth(refCycle_->fontMetrics().horizontalAdvance(txt) + 48);
+        }
         refCycle_->setCurrentIndex(refMode_ == 0 ? 0 : refMode_ < 0 ? 1 : -1);
         if (refMode_ > 0) refCycle_->setEditText(QStringLiteral("Cycle %1").arg(any ? det_.referenceCycle : refMode_));
+        else refCycle_->setEditText(refCycle_->itemText(refCycle_->currentIndex()));   // the box says the cycle too (12-21)
         refCycle_->lineEdit()->setCursorPosition(0);   // the start of the text in view, not its end
         QTimer::singleShot(0, refCycle_, [this] { refCycle_->lineEdit()->setCursorPosition(0); });   // after the box has resized
     }
@@ -766,10 +772,13 @@ void RunView::redraw() {
         if (!pts.pts.isEmpty()) {
             const double a = pts.pts.first().x(), b = pts.pts.last().x();
             const double end = b + (b > a ? b - a : std::max(1.0, det_.fitCycles.last() - det_.fitCycles.first()));
+            // the best, and the models that fit about as well (ΔAIC < 2), each named in the legend; the others not
+            // drawn (unnamed lines read as data, 12-21)
             for (int m = int(det_.models.size()) - 1; m >= 0; --m) {   // the best drawn last, on top
                 const FadeModel &fm = det_.models[m];
+                if (m > 0 && !(fm.dAic < 2)) continue;
                 Plot::Series c{{}, m == 0 ? t.series(1) : t.faint, true, false,
-                               m == 0 ? QStringLiteral("%1 (best)").arg(fm.name) : (fm.dAic < 2 ? fm.name : QString())};
+                               m == 0 ? QStringLiteral("%1 (best)").arg(fm.name) : QStringLiteral("%1 (as good)").arg(fm.name)};
                 for (int j = 0; j <= 200; ++j) {
                     const double n = a + (end - a) * j / 200;
                     c.pts << QPointF(n, fm.eval(n) * 100);
