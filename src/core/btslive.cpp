@@ -959,10 +959,11 @@ bool BtsListener::mergeInto(const BtsTestKey &k, const CyclerData &file, bool by
         ++overlap;
         // a record heard without its test time reads 0 (12-21, upstairs: such rows among the others put the offsets
         // millions of seconds apart and refused every file); only times heard count
-        if (h.t > 0 || file.t[j] <= 1) timeOffsets << h.t - file.t[j];
+        if (h.t > 0) timeOffsets << h.t - file.t[j];
     }
     // the time check needs times: without any (or with one alone among several records in both) only a file named
     // after this test is taken
+    const bool timed = !timeOffsets.isEmpty();
     if (overlap && timeOffsets.size() < std::min(overlap, 3)) {
         if (!byName) return false;
         if (timeOffsets.isEmpty()) timeOffsets << 0.0;
@@ -972,7 +973,7 @@ bool BtsListener::mergeInto(const BtsTestKey &k, const CyclerData &file, bool by
         // and in test time, a few seconds' slack); the unit and the file count test time alike (12-18, test 255)
         if (!byName) return false;
         const auto heard = std::find_if(t.rows.cbegin(), t.rows.cend(), [](const auto &kv) { return !kv.second.fromFile; });
-        if (heard == t.rows.cend() || file.seq.last() >= qint64(heard->first) || file.t.last() > heard->second.t + 2)
+        if (heard == t.rows.cend() || file.seq.last() >= qint64(heard->first) || (heard->second.t > 0 && file.t.last() > heard->second.t + 2))
             return false;
         timeOffsets << 0.0;
     }
@@ -993,7 +994,10 @@ bool BtsListener::mergeInto(const BtsTestKey &k, const CyclerData &file, bool by
         const quint32 seq = quint32(file.seq[j]);
         if (const auto hr = t.rows.find(seq); hr != t.rows.end()) {
             // a record heard without its test time takes the file's
-            if (!hr->second.fromFile && hr->second.t <= 0 && file.t[j] > 1) hr->second.t = std::max(0.0, file.t[j] + tOff);
+            // (only with an offset from times heard, so it is the same offset later merges find)
+            if (timed && hr->second.t <= 0 && file.t[j] > 0 &&
+                (!hr->second.fromFile || hr->second.source.endsWith(QStringLiteral(".raw"))))
+                hr->second.t = std::max(0.0, file.t[j] + tOff);
             continue;
         }
         Row r;

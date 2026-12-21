@@ -79,9 +79,9 @@ QList<Found> scanOne(const GUID &kDriverInterface, uint16_t vid, uint16_t pid) {
             // a usable interface path begins \\?\ or \\.\ (12-21, Gamry driver 7.1.0.0: one came back as "\", which
             // Windows cannot open); then the path built from the instance ID and the interface's GUID, the form Windows
             // gives device interfaces (\\?\usb#vid_0bd8&pid_0030#<serial>#{guid})
-            if (path.startsWith(QLatin1String("\\\\"))) f.paths << path;
-            if (!f.instance.isEmpty())   // under each of the driver's interface GUIDs: which one it registered is not shown
-                for (const GUID &gi : kDriverInterfaces) {
+            if (path.startsWith(QLatin1String("\\\\?\\")) || path.startsWith(QLatin1String("\\\\.\\"))) f.paths << path;
+            if (!f.instance.isEmpty())   // under the interface GUID this device was found by
+                for (const GUID &gi : {kDriverInterface}) {
                     char g[64];
                     std::snprintf(g, sizeof g, "{%08lx-%04x-%04x-%02x%02x-%02x%02x%02x%02x%02x%02x}", static_cast<unsigned long>(gi.Data1),
                                   gi.Data2, gi.Data3, gi.Data4[0], gi.Data4[1], gi.Data4[2], gi.Data4[3], gi.Data4[4], gi.Data4[5],
@@ -121,8 +121,8 @@ QStringList installedButAbsent(uint16_t vid, uint16_t pid) {
     const QString want = QStringLiteral("vid_%1&pid_%2").arg(vid, 4, 16, QLatin1Char('0')).arg(pid, 4, 16, QLatin1Char('0'));
     QStringList now, all;
     for (const DWORD flags : {DWORD(DIGCF_ALLCLASSES | DIGCF_PRESENT), DWORD(DIGCF_ALLCLASSES)}) {
-        HDEVINFO set = SetupDiGetClassDevsA(nullptr, nullptr, nullptr, flags);
-        if (set == INVALID_HANDLE_VALUE) continue;
+        HDEVINFO set = SetupDiGetClassDevsA(nullptr, "USB", nullptr, flags);   // USB devices only
+        if (set == INVALID_HANDLE_VALUE) return {};   // without both lists nothing can be said
         SP_DEVINFO_DATA dev{};
         dev.cbSize = sizeof dev;
         for (DWORD k = 0; SetupDiEnumDeviceInfo(set, k, &dev); ++k) {
@@ -134,7 +134,7 @@ QStringList installedButAbsent(uint16_t vid, uint16_t pid) {
     }
     QStringList absent;
     for (const QString &id : all)
-        if (!now.contains(id)) absent << id.section(QLatin1Char('\\'), -1);   // the serial part: IFC1010-30173
+        if (!now.contains(id) && !absent.contains(id.section(QLatin1Char('\\'), -1))) absent << id.section(QLatin1Char('\\'), -1);   // the serial part: IFC1010-30173
     return absent;
 }
 // devices with this ID whose driver is Windows' WinUSB (set up with Zadig or our installer's option): found through the

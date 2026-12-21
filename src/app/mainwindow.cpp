@@ -263,15 +263,15 @@ MainWindow::MainWindow() {
     hl->addWidget(connect_);
     {   // is the 1010E there? (looked up only while not connected; listing devices sends nothing to them)
         auto *look = new QTimer(this);
-        auto check = [this] {
+        check_ = [this] {
             if (inst_) return;
             const bool f = !echem::UsbLink::find(0x0bd8, 0x0030).isEmpty();
             if (f != usbFound_) { usbFound_ = f; updateHeader(); }
         };
-        connect(look, &QTimer::timeout, this, check);
-        connect(instrumentBox_, &QComboBox::currentIndexChanged, this, [this, check] { check(); updateHeader(); });
+        connect(look, &QTimer::timeout, this, [this] { check_(); });
+        connect(instrumentBox_, &QComboBox::currentIndexChanged, this, [this] { check_(); updateHeader(); });
         look->start(3000);
-        QTimer::singleShot(0, this, check);
+        QTimer::singleShot(0, this, [this] { check_(); });
     }
     pill_->hide();
     hl->addWidget(sim_);
@@ -520,12 +520,15 @@ void MainWindow::updateHeader() {
         p.setPen(Qt::NoPen);
         p.setBrush(dot);
         p.drawEllipse(QRectF(1, 1, 10, 10));
-        connect_->setIcon(QIcon(px));
+        QIcon icon(px);
+        icon.addPixmap(px, QIcon::Disabled);   // the dot keeps its colour while Connect is disabled (measuring)
+        connect_->setIcon(icon);
         connect_->setIconSize(QSize(12, 12));
         connect_->setToolTip(state);
     }
     sim_->setVisible(inst_ && inst_->simulated());
     connect_->setText(inst_ ? QStringLiteral("Disconnect") : QStringLiteral("Connect"));
+    if (!inst_ && check_) QTimer::singleShot(0, this, [this] { check_(); });   // fresh after a disconnect or a failed connect
     if (toUsb_) {   // the Instrument menu's entries follow the state (also for remote control, which never opens it)
         const bool usb = inst_ && !inst_->simulated(), sim = inst_ && inst_->simulated();
         toUsb_->setEnabled(!running && !usb);
