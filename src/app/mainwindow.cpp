@@ -428,13 +428,16 @@ MainWindow::MainWindow() {
     instrument->addSeparator();
     // as in the vendor's software: the check on a dummy cell and the calibration under Instrument (12-20)
     instrument->addAction(QStringLiteral("Check on a dummy cell…"), this, [this] {
+        if (runner_ && runner_->running()) return;
         // (12-21: it looked for a page title that no page has, so it did nothing) Set up with the Instrument check
         // chosen; its results page (the cell and its values) is selected too, so the run lands there
         const QVector<MethodEntry> entries = methodEntries();
         for (int k = 0; k < entries.size(); ++k)
             if (entries[k].title == QLatin1String("Instrument check")) {
-                if (setup_->method() != k) selectSetup(k);   // already chosen: its edited steps stay
                 if (auto *search = setup_->findChild<QLineEdit *>(QStringLiteral("methodSearch"))) search->clear();   // in view
+                if (setup_->method() != k) selectSetup(k);   // already chosen: its edited steps stay
+                if (auto *list = setup_->findChild<QListWidget *>(QStringLiteral("methodList")))
+                    if (list->currentItem()) list->scrollToItem(list->currentItem());
                 for (int r = 0; r < rowToPage_.size(); ++r)
                     if (rowToPage_[r] >= 0 && rowToPage_[r] == entries[k].page) list_->setCurrentRow(r);
                 break;

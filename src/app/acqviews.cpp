@@ -336,6 +336,7 @@ SetupView::SetupView(QWidget *parent) : QWidget(parent) {
     checks_->setObjectName(QStringLiteral("checks"));
     sv->addWidget(checks_);
     cv->addWidget(seqCard, 1);
+    centre->setMinimumWidth(360);   // dragged side panels never crush the centre
     sp->addWidget(centre);
 
     // right: the cell, the selected step's settings, Start
@@ -954,6 +955,7 @@ MeasureView::MeasureView(QWidget *parent) : QWidget(parent) {
     log_->setReadOnly(true);
     log_->setObjectName(QStringLiteral("runLog"));
     cv->addWidget(log_, 1);
+    centre->setMinimumWidth(360);   // dragged side panels never crush the centre
     sp->addWidget(centre);
 
     QFrame *right = sidePanel("right", 330, this);
