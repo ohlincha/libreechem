@@ -181,7 +181,7 @@ void CyclerWindow::buildMenus() {
     const auto chooseFiles = [this](bool join) {
         const QStringList f = QFileDialog::getOpenFileNames(
             this, QStringLiteral("Open cycling data"), QSettings().value(QStringLiteral("lastDir")).toString(),
-            QStringLiteral("Cycling data (*.ndax *.nda *.csv);;All files (*)"));
+            QStringLiteral("Cycling data (*.ndax *.nda *.ndc *.csv);;All files (*)"));
         if (f.isEmpty()) return;
         QSettings().setValue(QStringLiteral("lastDir"), QFileInfo(f.first()).absolutePath());
         openFiles(f, join);

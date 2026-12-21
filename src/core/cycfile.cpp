@@ -2,9 +2,11 @@
 
 #include "core/dta.h"
 #include "core/export.h"
+#include "core/btsfiles.h"
 #include "core/neware.h"
 
 #include <QFile>
+#include <QDir>
 #include <QFileInfo>
 #include <QSaveFile>
 #include <QTextStream>
@@ -138,14 +140,62 @@ bool readCyclerCsv(const QString &path, CyclerData *out, QString *error) {
 
 bool isCyclerFile(const QString &path) {
     const QString s = QFileInfo(path).suffix().toLower();
-    return s == QLatin1String("nda") || s == QLatin1String("ndax") || s == QLatin1String("csv");
+    return s == QLatin1String("nda") || s == QLatin1String("ndax") || s == QLatin1String("csv") || s == QLatin1String("ndc");
+}
+
+// A data .ndc from BTS's own folder (file type 1), read with the same shared snapshot reader as Listen; versions 11-17
+// take their runInfo (type 18) and step (type 7) parts from beside it (<name>_runInfo.ndc, <name>_step.ndc). Errors name the
+// file's type and version, so a format not read yet shows what it is.
+static bool readNdcFile(const QString &path, CyclerData *out, QString *error) {
+    const QFileInfo fi(path);
+    const bool bts = insideBtsFolder(path);
+    QByteArray data;
+    if (!readFileShared(path, &data, error, -1, bts)) return false;
+    int type = 0, version = 0;
+    if (!ndcFileInfo(data, &type, &version)) {
+        if (error) *error = QStringLiteral("%1 is empty or not an .ndc file.").arg(fi.fileName());
+        return false;
+    }
+    if (type != 1) {
+        if (error) *error = QStringLiteral("%1 is an .ndc part without records (file type %2, version %3); open the "
+                                           "data file beside it.").arg(fi.fileName()).arg(type).arg(version);
+        return false;
+    }
+    QByteArray runInfo, step;
+    if (newareNdcNeedsParts(version)) {
+        QString runPath, stepPath, why;
+        for (const QFileInfo &o : fi.dir().entryInfoList({QStringLiteral("*.ndc")}, QDir::Files, QDir::Name)) {
+            const QString b = o.completeBaseName(), stem = fi.completeBaseName();   // exactly <stem>_runInfo / <stem>_step
+            if (b.compare(stem + QLatin1String("_runInfo"), Qt::CaseInsensitive) &&
+                b.compare(stem + QLatin1String("_step"), Qt::CaseInsensitive)) continue;
+            QByteArray h;
+            int t = 0;
+            if (!readFileShared(o.absoluteFilePath(), &h, &why, 4, bts) || !ndcFileInfo(h, &t, nullptr)) continue;
+            if (t == 18 && runPath.isEmpty()) runPath = o.absoluteFilePath();
+            if (t == 7 && stepPath.isEmpty()) stepPath = o.absoluteFilePath();
+        }
+        if (runPath.isEmpty() || stepPath.isEmpty()) {
+            if (error) *error = QStringLiteral("%1 (ndc version %2) needs its runInfo and step parts beside it; they are "
+                                               "not there.").arg(fi.fileName()).arg(version);
+            return false;
+        }
+        if (!readFileShared(runPath, &runInfo, error, -1, bts) || !readFileShared(stepPath, &step, error, -1, bts)) return false;
+    }
+    QString why;
+    if (!readNdcData(data, runInfo.isEmpty() ? nullptr : &runInfo, step.isEmpty() ? nullptr : &step, out, &why)) {
+        if (error) *error = QStringLiteral("%1 (ndc version %2) could not be read: %3.").arg(fi.fileName()).arg(version).arg(why);
+        return false;
+    }
+    out->path = path;
+    return true;
 }
 
 bool readCyclerFile(const QString &path, CyclerData *out, QString *error) {
     const QString s = QFileInfo(path).suffix().toLower();
     if (s == QLatin1String("nda") || s == QLatin1String("ndax")) return readNeware(path, out, error);
     if (s == QLatin1String("csv")) return readCyclerCsv(path, out, error);
-    if (error) *error = QStringLiteral("%1: not a cycler file this program reads (.nda, .ndax, .csv).").arg(QFileInfo(path).fileName());
+    if (s == QLatin1String("ndc")) return readNdcFile(path, out, error);
+    if (error) *error = QStringLiteral("%1: not a cycler file this program reads (.nda, .ndax, .ndc, .csv).").arg(QFileInfo(path).fileName());
     return false;
 }
 

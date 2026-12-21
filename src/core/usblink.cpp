@@ -15,6 +15,7 @@
 #ifdef Q_OS_WIN
 #include <windows.h>
 #include <setupapi.h>
+#include <cstdio>
 #include <cstring>
 #include <string>
 #endif
@@ -75,7 +76,22 @@ QList<Found> scanOne(const GUID &kDriverInterface, uint16_t vid, uint16_t pid) {
             Found f{path, QStringLiteral("USB device %1").arg(out.size() + 1)};
             char inst[512] = {0};
             if (SetupDiGetDeviceInstanceIdA(set, &dev, inst, sizeof inst - 1, nullptr)) f.instance = QString::fromLatin1(inst);
-            f.paths << path;
+            // a usable interface path begins \\?\ or \\.\ (12-21, Gamry driver 7.1.0.0: one came back as "\", which
+            // Windows cannot open); then the path built from the instance ID and the interface's GUID, the form Windows
+            // gives device interfaces (\\?\usb#vid_0bd8&pid_0030#<serial>#{guid})
+            if (path.startsWith(QLatin1String("\\\\"))) f.paths << path;
+            if (!f.instance.isEmpty())   // under each of the driver's interface GUIDs: which one it registered is not shown
+                for (const GUID &gi : kDriverInterfaces) {
+                    char g[64];
+                    std::snprintf(g, sizeof g, "{%08lx-%04x-%04x-%02x%02x-%02x%02x%02x%02x%02x%02x}", static_cast<unsigned long>(gi.Data1),
+                                  gi.Data2, gi.Data3, gi.Data4[0], gi.Data4[1], gi.Data4[2], gi.Data4[3], gi.Data4[4], gi.Data4[5],
+                                  gi.Data4[6], gi.Data4[7]);
+                    const QString built = QStringLiteral("\\\\?\\") + QString(f.instance).replace(QLatin1Char('\\'), QLatin1Char('#')).toLower() +
+                                          QLatin1Char('#') + QLatin1String(g);
+                    if (!f.paths.contains(built, Qt::CaseInsensitive)) f.paths << built;
+                }
+            if (f.paths.isEmpty()) continue;   // nothing Windows could open
+            f.node = f.paths.first();
             out << f;
         }
     }
@@ -98,6 +114,28 @@ QString present(uint16_t vid, uint16_t pid) {
     }
     SetupDiDestroyDeviceInfoList(set);
     return ids.join(QStringLiteral(", "));
+}
+// devices with this ID that Windows has set up before but that are not there now (switched off or unplugged): the
+// list Gamry's own software shows its instruments from, on or off
+QStringList installedButAbsent(uint16_t vid, uint16_t pid) {
+    const QString want = QStringLiteral("vid_%1&pid_%2").arg(vid, 4, 16, QLatin1Char('0')).arg(pid, 4, 16, QLatin1Char('0'));
+    QStringList now, all;
+    for (const DWORD flags : {DWORD(DIGCF_ALLCLASSES | DIGCF_PRESENT), DWORD(DIGCF_ALLCLASSES)}) {
+        HDEVINFO set = SetupDiGetClassDevsA(nullptr, nullptr, nullptr, flags);
+        if (set == INVALID_HANDLE_VALUE) continue;
+        SP_DEVINFO_DATA dev{};
+        dev.cbSize = sizeof dev;
+        for (DWORD k = 0; SetupDiEnumDeviceInfo(set, k, &dev); ++k) {
+            char id[512] = {0};
+            if (SetupDiGetDeviceInstanceIdA(set, &dev, id, sizeof id - 1, nullptr) && QString::fromLatin1(id).toLower().contains(want))
+                (flags & DIGCF_PRESENT ? now : all) << QString::fromLatin1(id).toUpper();
+        }
+        SetupDiDestroyDeviceInfoList(set);
+    }
+    QStringList absent;
+    for (const QString &id : all)
+        if (!now.contains(id)) absent << id.section(QLatin1Char('\\'), -1);   // the serial part: IFC1010-30173
+    return absent;
 }
 // devices with this ID whose driver is Windows' WinUSB (set up with Zadig or our installer's option): found through the
 // interface every USB device has (GUID_DEVINTERFACE_USB_DEVICE)
@@ -140,12 +178,15 @@ QList<Found> scan(uint16_t vid, uint16_t pid) {
     for (const GUID &g : kDriverInterfaces)
         for (const Found &f : scanOne(g, vid, pid)) {
             auto same = std::find_if(out.begin(), out.end(), [&](const Found &o) {
-                return (!f.instance.isEmpty() && o.instance.compare(f.instance, Qt::CaseInsensitive) == 0) || o.paths.contains(f.node);
+                return (!f.instance.isEmpty() && o.instance.compare(f.instance, Qt::CaseInsensitive) == 0) || o.paths.contains(f.node, Qt::CaseInsensitive);
             });
             if (same == out.end()) {
                 out << f;
                 out.last().where = QStringLiteral("USB device %1").arg(out.size());
-            } else if (!same->paths.contains(f.node)) same->paths << f.node;
+            } else {
+                for (const QString &p : f.paths)
+                    if (!same->paths.contains(p, Qt::CaseInsensitive)) same->paths << p;
+            }
         }
     if (!out.isEmpty()) return out;
     return scanWinUsb(vid, pid);
@@ -491,7 +532,11 @@ bool UsbLink::open(uint16_t vid, uint16_t pid, QString *error, int index) {
         *error = QStringLiteral("No instrument found on USB (its driver, or WinUSB, must be installed).");
 #ifdef Q_OS_WIN
         const QString seen = present(vid, pid);
+        const QStringList off = installedButAbsent(vid, pid);
         if (!seen.isEmpty()) *error += QStringLiteral(" Windows lists %1, but its driver offers no connection to it.").arg(seen);
+        else if (!off.isEmpty())
+            *error = QStringLiteral("The instrument %1 is set up on this PC but is off or not connected. Switch it on, check the "
+                                    "USB cable, wait a few seconds and connect again.").arg(off.join(QStringLiteral(", ")));
 #endif
         return false;
     }
@@ -531,6 +576,7 @@ bool UsbLink::open(uint16_t vid, uint16_t pid, QString *error, int index) {
     HANDLE dev = INVALID_HANDLE_VALUE;
     QStringList tried;
     DWORD code = 0;
+    bool busy = false;   // any path refused as in use: that is the message, whatever the others said
     const QStringList paths = found[index].paths.isEmpty() ? QStringList{path_} : found[index].paths;
     for (const QString &p : paths) {
         dev = openPath(p);
@@ -539,12 +585,12 @@ bool UsbLink::open(uint16_t vid, uint16_t pid, QString *error, int index) {
             break;
         }
         code = GetLastError();
+        busy |= code == ERROR_ACCESS_DENIED || code == ERROR_SHARING_VIOLATION;
         tried << QStringLiteral("%1: Windows error %2 (%3)").arg(p).arg(code).arg(lastError());
     }
     if (dev == INVALID_HANDLE_VALUE) {
-        *error = (code == ERROR_ACCESS_DENIED || code == ERROR_SHARING_VIOLATION
-                      ? QStringLiteral("The instrument is in use by another program. ")
-                      : QStringLiteral("Windows lists the instrument but it could not be opened. ")) +
+        *error = (busy ? QStringLiteral("The instrument is in use by another program. ")
+                       : QStringLiteral("Windows lists the instrument but it could not be opened. ")) +
                  tried.join(QStringLiteral("; "));
         return false;
     }

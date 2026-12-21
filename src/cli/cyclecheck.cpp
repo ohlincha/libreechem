@@ -4,6 +4,7 @@
 //     SI units: Ah, Wh, V, A, s; ce and retention as fractions); --records adds every record (TSV, lines start
 //     with R); --mass sets the active mass in g (else the file's)
 //   Exit status: 0 done; 1 a file could not be read; 2 usage
+#include "core/cycfile.h"
 #include "core/checks.h"
 #include "core/cycling.h"
 #include "core/neware.h"
@@ -37,7 +38,7 @@ int main(int argc, char **argv) {
         out << "== " << path << "\n";
         CyclingInput in;
         QString err;
-        if (!readNeware(path, &in.data, &err)) {
+        if (!(isCyclerFile(path) ? readCyclerFile(path, &in.data, &err) : readNeware(path, &in.data, &err))) {
             out << "  ERROR: " << err << "\n";
             status = 1;
             continue;

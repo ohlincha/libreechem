@@ -940,6 +940,7 @@ bool BtsListener::mergeInto(const BtsTestKey &k, const CyclerData &file, bool by
     Test &t = found->second;
     std::optional<qint64> cycleOffset;
     QVector<double> timeOffsets;
+    int overlap = 0;
     qint64 last = 0;
     for (qsizetype j = 0; j < n; ++j) {
         const qint64 seq = file.seq[j];
@@ -955,7 +956,16 @@ bool BtsListener::mergeInto(const BtsTestKey &k, const CyclerData &file, bool by
         // the cycle numbers may differ: the unit counts its schedule's loops, the file counts charge after discharge
         // (the whole test is renumbered the file's way below); the records themselves must agree
         if (!cycleOffset) cycleOffset = qint64(h.cycle) - file.cycle[j];
-        timeOffsets << h.t - file.t[j];
+        ++overlap;
+        // a record heard without its test time reads 0 (12-21, upstairs: such rows among the others put the offsets
+        // millions of seconds apart and refused every file); only times heard count
+        if (h.t > 0 || file.t[j] <= 1) timeOffsets << h.t - file.t[j];
+    }
+    // the time check needs times: without any (or with one alone among several records in both) only a file named
+    // after this test is taken
+    if (overlap && timeOffsets.size() < std::min(overlap, 3)) {
+        if (!byName) return false;
+        if (timeOffsets.isEmpty()) timeOffsets << 0.0;
     }
     if (timeOffsets.isEmpty()) {
         // no record in both: only for a file named after this test, ending before the first record heard (in number
@@ -981,7 +991,11 @@ bool BtsListener::mergeInto(const BtsTestKey &k, const CyclerData &file, bool by
     forgetFile(k, file.path);
     for (qsizetype j = start; j < n; ++j) {
         const quint32 seq = quint32(file.seq[j]);
-        if (t.rows.count(seq)) continue;
+        if (const auto hr = t.rows.find(seq); hr != t.rows.end()) {
+            // a record heard without its test time takes the file's
+            if (!hr->second.fromFile && hr->second.t <= 0 && file.t[j] > 1) hr->second.t = std::max(0.0, file.t[j] + tOff);
+            continue;
+        }
         Row r;
         r.cycle = file.cycle[j];
         r.step = file.step[j];

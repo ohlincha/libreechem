@@ -390,6 +390,41 @@ private slots:
         QCOMPARE(m.cycle[12], 3);   // record 13: the next charge
     }
 
+    // records heard without their test time (read 0) among others: the time offset is taken from the timed ones only
+    // (12-21, upstairs BTS: such rows refused the history of three tests out of six)
+    void heardWithoutTime() {
+        QVector<BtsRecord> file, heard;
+        for (quint32 q = 1; q <= 20; ++q) file << rec(2, 101, q);
+        for (quint32 q = 15; q <= 25; ++q) {
+            BtsRecord r = rec(2, 101, q);
+            if (q % 3 == 0) r.testTime = r.stepTime = 0;
+            heard << r;
+        }
+        BtsListener l;
+        hear(l, heard);
+        const BtsTestKey k{{0xC0A80125, 1, 2}, 101};
+        CyclerData d = btsRecordsToData(file);
+        d.path = QStringLiteral("a.ndc");
+        QVERIFY(l.mergeInto(k, d));
+        const CyclerData m = l.data(k);
+        QCOMPARE(m.size(), 25);
+        for (int j = 1; j < 20; ++j) QVERIFY(m.t[j] > m.t[j - 1]);   // untimed rows in the file took its times
+        QCOMPARE(m.t[14], 900.0);                                          // record 15: heard untimed
+        // timed rows that disagree are still refused
+        BtsListener l2;
+        QVector<BtsRecord> off = heard;
+        for (BtsRecord &r : off) if (r.testTime > 0 && r.seq == 16) r.testTime += 500, r.stepTime += 500;
+        hear(l2, off);
+        QVERIFY(!l2.mergeInto(k, d));
+        // none timed: only a file named after the test
+        BtsListener l3;
+        QVector<BtsRecord> untimed = heard;
+        for (BtsRecord &r : untimed) r.testTime = r.stepTime = 0;
+        hear(l3, untimed);
+        QVERIFY(!l3.mergeInto(k, d));
+        QVERIFY(l3.mergeInto(k, d, true));
+    }
+
     // a file named after the test may end before the first record heard (BTS adds records every 5 minutes): merged
     // when named, not by content alone, and not if it reaches past the records heard (12-19, BTS PC)
     void namedFileBeforeHeard() {
