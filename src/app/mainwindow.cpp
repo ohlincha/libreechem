@@ -415,8 +415,17 @@ MainWindow::MainWindow() {
     instrument->addSeparator();
     // as in the vendor's software: the check on a dummy cell and the calibration under Instrument (12-20)
     instrument->addAction(QStringLiteral("Check on a dummy cell…"), this, [this] {
-        for (int r = 0; r < rowToPage_.size(); ++r)
-            if (rowToPage_[r] >= 0 && pages_[rowToPage_[r]]->title() == QLatin1String("Calibration: instrument check")) list_->setCurrentRow(r);
+        // (12-21: it looked for a page title that no page has, so it did nothing) Set up with the Instrument check
+        // chosen; its results page (the cell and its values) is selected too, so the run lands there
+        const QVector<MethodEntry> entries = methodEntries();
+        for (int k = 0; k < entries.size(); ++k)
+            if (entries[k].title == QLatin1String("Instrument check")) {
+                selectSetup(k);
+                for (int r = 0; r < rowToPage_.size(); ++r)
+                    if (rowToPage_[r] >= 0 && rowToPage_[r] == entries[k].page) list_->setCurrentRow(r);
+                break;
+            }
+        showView(0);
     });
     instrument->addAction(QStringLiteral("Calibrate current ranges…"), this, [this] {
         if (runner_ && runner_->running()) return;

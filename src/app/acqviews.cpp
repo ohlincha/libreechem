@@ -23,6 +23,7 @@
 #include <QPushButton>
 #include <QRegularExpression>
 #include <QSettings>
+#include <QSplitter>
 #include <QScrollArea>
 #include <QSpinBox>
 #include <QVBoxLayout>
@@ -93,8 +94,25 @@ QFrame *sidePanel(const char *side, int width, QWidget *parent) {
     auto *f = new QFrame(parent);
     f->setObjectName(QStringLiteral("sidePanel"));
     f->setProperty("side", side);
-    f->setFixedWidth(width);
+    f->setMinimumWidth(width * 3 / 4);   // the side panels are resized by dragging their edge (12-21)
+    f->setMaximumWidth(width * 2);
+    f->setProperty("initialWidth", width);
     return f;
+}
+// the splitter's sizes: the panels' own widths at first (the centre takes the rest), then as last dragged
+void keepSizes(QSplitter *sp, const QString &key) {
+    sp->setStretchFactor(1, 1);
+    QList<int> sizes;
+    for (int i = 0; i < sp->count(); ++i) sizes << sp->widget(i)->property("initialWidth").toInt();
+    if (sizes.size() == 3) sizes[1] = 2000;
+    const QVariantList saved = QSettings().value(key).toList();
+    if (saved.size() == sp->count()) { sizes.clear(); for (const QVariant &v : saved) sizes << v.toInt(); }
+    sp->setSizes(sizes);
+    QObject::connect(sp, &QSplitter::splitterMoved, sp, [sp, key] {
+        QVariantList v;
+        for (int x : sp->sizes()) v << x;
+        QSettings().setValue(key, v);
+    });
 }
 QFrame *card(QWidget *parent) {
     auto *f = new QFrame(parent);
@@ -118,6 +136,9 @@ SetupView::SetupView(QWidget *parent) : QWidget(parent) {
     auto *h = new QHBoxLayout(this);
     h->setContentsMargins(0, 0, 0, 0);
     h->setSpacing(0);
+    auto *sp = new QSplitter(this);   // the method list and the right panel can be widened (12-21)
+    sp->setChildrenCollapsible(false);
+    h->addWidget(sp);
 
     // left: the methods
     QFrame *left = sidePanel("left", 250, this);
@@ -222,7 +243,7 @@ SetupView::SetupView(QWidget *parent) : QWidget(parent) {
     methods_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     methods_->setTextElideMode(Qt::ElideRight);
     lv->addWidget(methods_, 1);
-    h->addWidget(left);
+    sp->addWidget(left);
 
     // centre: the sequence
     auto *centre = new QWidget(this);
@@ -315,7 +336,7 @@ SetupView::SetupView(QWidget *parent) : QWidget(parent) {
     checks_->setObjectName(QStringLiteral("checks"));
     sv->addWidget(checks_);
     cv->addWidget(seqCard, 1);
-    h->addWidget(centre, 1);
+    sp->addWidget(centre);
 
     // right: the cell, the selected step's settings, Start
     QFrame *right = sidePanel("right", 330, this);
@@ -401,7 +422,8 @@ SetupView::SetupView(QWidget *parent) : QWidget(parent) {
         connect(setupFinish_, &QPushButton::clicked, this, &SetupView::finishStepRequested);
     }
     rv->insertWidget(rv->indexOf(start_) + 2, startWhy_);
-    h->addWidget(right);
+    sp->addWidget(right);
+    keepSizes(sp, QStringLiteral("setup/split"));
 
     connect(methods_, &QListWidget::currentRowChanged, this, [this](int row) {
         QListWidgetItem *it = methods_->item(row);
@@ -535,7 +557,9 @@ void SetupView::rebuildSteps() {
         hl->addWidget(tag);
         hl->addWidget(text, 1);
         if (q.analysed) {
-            auto *a = new QLabel(QStringLiteral("analysed"), w);
+            // the step the result is calculated from (12-21: "analysed" read as if it had run)
+            auto *a = new QLabel(QStringLiteral("→ result"), w);
+            a->setToolTip(QStringLiteral("The result is calculated from this step's data"));
             a->setProperty("role", "muted");
             hl->addWidget(a);
         }
@@ -770,7 +794,7 @@ void SetupView::rebuildSettings() {
 
 void SetupView::updateChecks() {
     // checks before Start: the settings a method's analysis depends on
-    QStringList ok, warn;
+    QStringList ok, warn, note;   // note: advice that is not a fault of the sequence
     const Theme &t = Theme::current();
     const SequenceStep *hold = nullptr, *eis = nullptr, *ocp = nullptr;
     for (const SequenceStep &q : seq_.steps) {
@@ -796,7 +820,7 @@ void SetupView::updateChecks() {
         for (const SequenceStep &q : seq_.steps)
             if (q.step.kind == Technique::Current && q.step.reverseS > 0) conditioned = true;
         if (conditioned) ok << QStringLiteral("The cell is conditioned (plating/stripping) before the spectrum.");
-        else warn << QStringLiteral("Metal electrodes: condition first (Add step → plating/stripping) until the spectrum is steady.");
+        // (12-21: conditioning isn't part of the method; no advice when it is left out)
     }
     if (seq_.page == PageConductivity || seq_.page == PageMacMullin || seq_.page == PageCellConstant) {
         if (eis && eis->step.fStart < 1e5) warn << QStringLiteral("Start at 100 kHz or higher to see the electrolyte's resistance.");
@@ -821,6 +845,8 @@ void SetupView::updateChecks() {
         html += QStringLiteral("<div style='margin-bottom:3px'><b style='color:%1'>Check</b> %2</div>").arg(t.green.name(), s.toHtmlEscaped());
     for (const QString &s : warn)
         html += QStringLiteral("<div style='margin-bottom:3px'><b style='color:%1'>Warning</b> %2</div>").arg(t.warn.name(), s.toHtmlEscaped());
+    for (const QString &s : note)
+        html += QStringLiteral("<div style='margin-bottom:3px'><b style='color:%1'>Note</b> %2</div>").arg(t.muted.name(), s.toHtmlEscaped());
     checks_->setText(html);
     checks_->setVisible(!html.isEmpty());
 }
@@ -838,6 +864,9 @@ MeasureView::MeasureView(QWidget *parent) : QWidget(parent) {
     auto *h = new QHBoxLayout(this);
     h->setContentsMargins(0, 0, 0, 0);
     h->setSpacing(0);
+    auto *sp = new QSplitter(this);
+    sp->setChildrenCollapsible(false);
+    h->addWidget(sp);
 
     QFrame *left = sidePanel("left", 250, this);
     auto *lv = new QVBoxLayout(left);
@@ -885,7 +914,7 @@ MeasureView::MeasureView(QWidget *parent) : QWidget(parent) {
     settleBox_->hide();
     lv->addWidget(settleBox_);
     lv->addStretch(1);
-    h->addWidget(left);
+    sp->addWidget(left);
 
     auto *centre = new QWidget(this);
     auto *cv = new QVBoxLayout(centre);
@@ -925,7 +954,7 @@ MeasureView::MeasureView(QWidget *parent) : QWidget(parent) {
     log_->setReadOnly(true);
     log_->setObjectName(QStringLiteral("runLog"));
     cv->addWidget(log_, 1);
-    h->addWidget(centre, 1);
+    sp->addWidget(centre);
 
     QFrame *right = sidePanel("right", 330, this);
     auto *rv = new QVBoxLayout(right);
@@ -959,7 +988,8 @@ MeasureView::MeasureView(QWidget *parent) : QWidget(parent) {
     bl->addWidget(stop_);
     rv->insertLayout(rv->indexOf(measureStart_) + 1, bl);
     rv->insertWidget(rv->indexOf(measureStart_) + 2, results_);
-    h->addWidget(right);
+    sp->addWidget(right);
+    keepSizes(sp, QStringLiteral("measure/split"));
 
     connect(stop_, &QPushButton::clicked, this, &MeasureView::stopRequested);
     connect(finish_, &QPushButton::clicked, this, &MeasureView::finishStepRequested);
