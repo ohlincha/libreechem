@@ -454,7 +454,7 @@ MainWindow::MainWindow() {
         : legacyPage(settings.value("method", 0).toInt());
     for (int r = 0; r < rowToPage_.size(); ++r)
         if (rowToPage_[r] == std::clamp(start, 0, int(pages_.size()) - 1)) list_->setCurrentRow(r);
-    showView(2);
+    showView(0);   // opens in Set up; opening a file goes to Results
     updateHeader();
     // the window opens as large as the screen allows, up to 1600 × 1000: the steps of every method fit without scrolling
     const QRect avail = screen() ? screen()->availableGeometry() : QRect(0, 0, 1536, 864);
