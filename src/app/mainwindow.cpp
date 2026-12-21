@@ -97,8 +97,10 @@ QStringList referencesFor(const QString &topic) {
     const int at = int(html.indexOf(QLatin1String("<h3>References</h3>")));
     if (at < 0) return {};
     html = html.mid(at + 19);
-    const int next = int(html.indexOf(QLatin1String("<h3>")));
-    if (next >= 0) html.truncate(next);
+    for (const char *end : {"<h3>", "<p class=\"see\">"}) {   // the next section, or the link to the References page
+        const int next = int(html.indexOf(QLatin1String(end)));
+        if (next >= 0) html.truncate(next);
+    }
     static const QRegularExpression tag(QStringLiteral("<[^>]*>")), space(QStringLiteral("\\s+")),
         item(QStringLiteral("\\[\\d+\\]\\s"));
     html.remove(tag);
@@ -470,7 +472,7 @@ MainWindow::MainWindow() {
     QAction *h = help->addAction(QStringLiteral("Help for this method"), this, [this] { HelpWindow::show(page()->helpTopic(), this); });
     h->setShortcut(QKeySequence::HelpContents);
     help->addAction(QStringLiteral("Getting started"), this, [this] { HelpWindow::show(QStringLiteral("index"), this); });
-    help->addAction(QStringLiteral("All references"), this, [this] { HelpWindow::show(QStringLiteral("references"), this); });
+    help->addAction(QStringLiteral("References"), this, [this] { HelpWindow::show(QStringLiteral("references"), this); });
     help->addSeparator();
     help->addAction(QStringLiteral("About LibreEchem"), this, &MainWindow::about);
 

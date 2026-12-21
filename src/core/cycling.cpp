@@ -1089,7 +1089,7 @@ Result cycling(const CyclingInput &in, CyclingDetail *detail) {
         det.rateFit = fitRateCapability(det.rateLevels);
         if (det.rateFit.failed)
             r.findings << make(Finding::Warning,
-                               QStringLiteral("Rate fit failed (Tian et al. 2019 model): %1, so no rate-capability numbers are given.")
+                               QStringLiteral("Rate fit failed (Tian et al., Nat. Commun. 10 (2019) 1933): %1, so no rate-capability numbers are given.")
                                    .arg(det.rateFit.n <= 0.051 || det.rateFit.n >= 4.99
                                             ? QStringLiteral("the exponent n runs to its limit (%1)").arg(det.rateFit.n, 0, 'f', 2)
                                         : det.rateFit.rms > 0.08
@@ -1182,7 +1182,7 @@ Result cycling(const CyclingInput &in, CyclingDetail *detail) {
                 if (!l.again) qTop = std::max(qTop, l.mean);
             const bool noPlateau = rf.qm > 1.15 * qTop;
             r.findings << make(loose ? Finding::Warning : Finding::Note,
-                               QStringLiteral("Rate capability fitted over %1 currents (Tian et al. 2019): the capacity falls "
+                               QStringLiteral("Rate capability fitted over %1 currents (Tian et al., Nat. Commun. 10 (2019) 1933): the capacity falls "
                                               "to 1/e of %2 at %3 C-equivalent (1/τ); n = %4%5. Mean deviation %6 %.")
                                    .arg(rf.levels).arg(rf.qm * sc, 0, 'g', 3).arg(1 / rf.tau, 0, 'g', 2).arg(rf.n, 0, 'f', 2)
                                    .arg(std::abs(rf.n - 0.5) < 0.1 ? QStringLiteral(" (close to ½: diffusion-limited)") : QString())

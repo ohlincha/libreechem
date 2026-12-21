@@ -214,7 +214,8 @@ void CyclerWindow::buildMenus() {
     Theme::addAppearanceMenu(menuBar(), this);
     QMenu *help = menuBar()->addMenu(QStringLiteral("&Help"));
     help->addAction(QStringLiteral("Instructions"), this, [this] { showHelp(QStringLiteral("index")); });
-    help->addAction(QStringLiteral("Methods and references"), this, [this] { showHelp(QStringLiteral("methods")); });
+    help->addAction(QStringLiteral("Methods"), this, [this] { showHelp(QStringLiteral("methods")); });
+    help->addAction(QStringLiteral("References"), this, [this] { showHelp(QStringLiteral("references")); });
     help->addAction(QStringLiteral("Listening to the cycler"), this, [this] { showHelp(QStringLiteral("listen")); });
     help->addSeparator();
     help->addAction(QStringLiteral("About LibreCycler"), this, [this] {

@@ -1,5 +1,5 @@
 <html><body>
-<h2>Methods and references</h2>
+<h2>Methods</h2>
 <h3>Capacity and efficiency per cycle</h3>
 <p>The charge passed in each step is the cycler's own capacity count for that step; a cycle's charge and discharge
 capacities are the sums over its charge and discharge steps (a CC and a CV step of the same half add up).
@@ -32,10 +32,16 @@ capacity often jumps after a pause.</p>
 bins. Constant-voltage parts carry no dV and are left out. Peaks mark phase transitions of the electrodes; their
 shift and shrinkage over cycling tell loss of lithium from loss of active material [2]. Read it from slow
 constant-current cycles (C/10 or slower): at high rates the resistance smears the peaks.</p>
+<h3>Rate capability</h3>
+<p>In a rate test the capacity at each current is the mean over its cycles, leaving out the first cycle after each
+change of current. The capacities of the first visit of each current are fitted with Tian et al.'s equation [3]:
+Q(R) = Qm[1 − (Rτ)ⁿ(1 − e^(−(Rτ)^−n))], with R = I/Q the measured rate. Qm is the low-rate capacity, τ the
+characteristic time (at R = 1/τ the capacity has fallen to Qm/e) and n near ½ means
+diffusion-limited. A current repeated after the faster ones gives the recovery.</p>
 <h3>Fade fit</h3>
 <p>Retention over the last stretch at the reference current (formation left out; never across a change of current) is
 fitted with four shapes: linear, square root
-(R = a − b·√n), power law (R = a − b·nᶻ) and exponential. They are ranked by the small-sample Akaike criterion; shapes
+(R = a − b·√n), power law (R = a − b·nᶻ) and exponential. They are ranked by the small-sample Akaike criterion (AICc) [4, 5]; shapes
 within 2 of the best fit about as well. The best shape gives the cycles to 80 % with an uncertainty from the parameter
 errors; it is not extrapolated further than twice the cycles measured. A √n shape is typical of a growing surface
 layer; a power law with z above 1 means the fade accelerates. Cycles far off the best curve (more than four robust
@@ -46,7 +52,7 @@ flagged) are named. A fitted crossing whose uncertainty is more than a quarter o
 current. It includes the polarisation built up until that first record; record at 0.1 s or faster at step starts for
 an ohmic value.</p>
 <h3>dQ/dV peaks</h3>
-<p>Each branch is smoothed (Savitzky–Golay, 7 points) and its peaks fitted as Gaussians (pseudo-Voigt when the Akaike
+<p>Each branch is smoothed (Savitzky–Golay, 7 points [6]) and its peaks fitted as Gaussians (pseudo-Voigt when the Akaike
 criterion prefers it) on a linear background. Peaks are matched cycle to cycle within 20 mV, at one current only.
 Position and area trends are read after Bloom et al. [2]: a shift with little area loss points to growing resistance
 or loss of lithium inventory; area loss at a fixed position to loss of active material.</p>
@@ -63,6 +69,15 @@ A196–A202.</li>
 <li>I. Bloom, A. N. Jansen, D. P. Abraham, J. Knuth, S. A. Jones, V. S. Battaglia, G. L. Henriksen, Differential
 voltage analyses of high-power, lithium-ion cells: 1. Technique and application, <i>J. Power Sources</i> 139 (2005)
 295–303. doi:10.1016/j.jpowsour.2004.07.021</li>
+<li>R. Tian, S.-H. Park, P. J. King, G. Cunningham, J. Coelho, V. Nicolosi, J. N. Coleman, Quantifying the factors
+limiting rate performance in battery electrodes, <i>Nat. Commun.</i> 10 (2019) 1933. doi:10.1038/s41467-019-09792-9</li>
+<li>H. Akaike, A new look at the statistical model identification, <i>IEEE Trans. Autom. Control</i> 19 (1974)
+716–723. doi:10.1109/TAC.1974.1100705</li>
+<li>C. M. Hurvich, C.-L. Tsai, Regression and time series model selection in small samples, <i>Biometrika</i> 76
+(1989) 297–307. doi:10.1093/biomet/76.2.297</li>
+<li>A. Savitzky, M. J. E. Golay, Smoothing and differentiation of data by simplified least squares procedures,
+<i>Anal. Chem.</i> 36 (1964) 1627–1639. doi:10.1021/ac60214a047</li>
 </ol>
+<p>Every source with what LibreCycler takes from it: <a href="references.html">References</a>.</p>
 <p>Neware file layout as worked out by the NewareNDA project (BSD-3-Clause, © SES AI, Daniel Cogswell).</p>
 </body></html>

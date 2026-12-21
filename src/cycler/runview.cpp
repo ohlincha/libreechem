@@ -1065,7 +1065,7 @@ QString RunView::aiSummary() const {
                       f(r.vDischarge, 1, 3), f(r.iCharge, 1e3, 3), f(r.iDischarge, 1e3, 3))
                  .arg(f(res, 1, 1), f(r.retention, 100, 1), r.flagged ? QStringLiteral("yes") : QString());
     }
-    o << QString() << QStringLiteral("Methods: Help ▸ Methods and references in LibreCycler. Raw points are not included; "
+    o << QString() << QStringLiteral("Methods: Help ▸ Methods and Help ▸ References in LibreCycler. Raw points are not included; "
                                      "the LibreCycler record (File ▸ Save as) holds them.");
     return o.join(QLatin1Char('\n')) + QLatin1Char('\n');
 }

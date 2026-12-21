@@ -1,5 +1,6 @@
 #include "app/helpwindow.h"
 
+#include <QDesktopServices>
 #include <QFile>
 #include <QHBoxLayout>
 #include <QListWidget>
@@ -33,7 +34,7 @@ const Topic topics[] = {{"index", "Getting started"},
                         {"kinetics", "Charge transfer"},
                         {"cellconstant", "Cell constant"},
                         {"instrument", "Instrument check"},
-                        {"references", "All references"}};
+                        {"references", "References"}};
 }  // namespace
 
 HelpWindow::HelpWindow(QWidget *parent) : QWidget(parent, Qt::Window) {
@@ -46,7 +47,16 @@ HelpWindow::HelpWindow(QWidget *parent) : QWidget(parent, Qt::Window) {
     }
     list_->setFixedWidth(list_->sizeHintForColumn(0) + 2 * list_->frameWidth() + 24);
     text_ = new QTextBrowser(this);
-    text_->setOpenExternalLinks(true);
+    text_->setOpenLinks(false);   // web links go to the browser; "page.html#anchor" opens that help page there
+    connect(text_, &QTextBrowser::anchorClicked, this, [this](const QUrl &u) {
+        if (!u.scheme().isEmpty()) {
+            QDesktopServices::openUrl(u);
+            return;
+        }
+        const QString page = u.path().section(QLatin1Char('/'), -1).remove(QStringLiteral(".html"));
+        if (!page.isEmpty()) open(page);
+        if (u.hasFragment()) text_->scrollToAnchor(u.fragment());
+    });
     l->addWidget(list_);
     l->addWidget(text_, 1);
     connect(list_, &QListWidget::currentRowChanged, this, [this](int r) {
@@ -59,8 +69,10 @@ HelpWindow::HelpWindow(QWidget *parent) : QWidget(parent, Qt::Window) {
 }
 
 void HelpWindow::open(const QString &topic) {
-    const int i = int(ids_.indexOf(topic.isEmpty() ? QStringLiteral("index") : topic));
+    const QString id = topic.section(QLatin1Char('#'), 0, 0);
+    const int i = int(ids_.indexOf(id.isEmpty() ? QStringLiteral("index") : id));
     list_->setCurrentRow(i < 0 ? 0 : i);
+    if (topic.contains(QLatin1Char('#'))) text_->scrollToAnchor(topic.section(QLatin1Char('#'), 1));
 }
 
 void HelpWindow::show(const QString &topic, QWidget *parent) {
