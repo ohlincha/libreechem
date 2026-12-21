@@ -266,7 +266,8 @@ MainWindow::MainWindow() {
         auto *look = new QTimer(this);
         check_ = [this] {
             if (inst_ && inst_->simulated()) return;
-            if (inst_) {   // connected: still there? (12-21: switched off, it stayed "connected")
+            if (inst_) {   // connected: still there? (12-21: switched off, it stayed "connected"; the lab has one 1010E, and a
+                           // replug within one poll is caught by the next command failing)
                 if (runner_ && runner_->running()) return;   // a run reports a lost instrument itself
                 if (!echem::UsbLink::find(0x0bd8, 0x0030).isEmpty()) { usbMissing_ = 0; return; }
                 if (++usbMissing_ < 2) return;   // gone twice in a row (6 s), not a moment's re-enumeration

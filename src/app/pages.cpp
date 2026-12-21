@@ -1933,12 +1933,14 @@ protected:
             // a spectrum with a clear capacitive arc is no plain resistor: with no resistor value typed, the AC dummy
             // cell is meant (12-21: the black cell's run showed "enter the resistor's value"); once per file, so a
             // choice made afterwards stands
-            if (autoPath_ != slot_->path()) {
-                autoPath_ = slot_->path();
+            if (!autoDone_.contains(slot_->path())) {
+                autoDone_.insert(slot_->path());
                 int arc = 0;
                 for (const cplx &z : e_.s.z) arc += z.real() > 0 && -std::arg(z) * 180 / M_PI > 10;
                 if (cell_->currentIndex() == 0 && r_->value() <= 0 && arc >= 3)
-                    QTimer::singleShot(0, cell_, [c = cell_] { c->setCurrentIndex(2); });   // its own signal updates the page
+                    QTimer::singleShot(0, cell_, [this, path = slot_->path()] {   // its own signal updates the page
+                        if (slot_->path() == path && cell_->currentIndex() == 0 && r_->value() <= 0) cell_->setCurrentIndex(2);
+                    });
             }
             result_ = cell_->currentIndex() == 2 ? dummyCellCheckAc(e_, r0_->value(), r1_->value(), c1_->value() * 1e-9, 0.01, 0.05)
                                                  : resistorCheckAc(e_, r_->value(), tol_->value() / 100);
@@ -1963,7 +1965,7 @@ private:
     Curve c_;
     KkResult kk_;
     bool loaded_ = false;
-    QString autoPath_;   // the file the cell was last chosen for automatically
+    QSet<QString> autoDone_;   // files the cell was chosen for automatically (once each; a later choice stands)
     QComboBox *cell_ = nullptr;
     QDoubleSpinBox *r0_ = nullptr, *r1_ = nullptr, *c1_ = nullptr;
 };
