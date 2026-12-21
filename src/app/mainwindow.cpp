@@ -265,7 +265,19 @@ MainWindow::MainWindow() {
     {   // is the 1010E there? (looked up only while not connected; listing devices sends nothing to them)
         auto *look = new QTimer(this);
         check_ = [this] {
-            if (inst_) return;
+            if (inst_ && inst_->simulated()) return;
+            if (inst_) {   // connected: still there? (12-21: switched off, it stayed "connected")
+                if (runner_ && runner_->running()) return;   // a run reports a lost instrument itself
+                if (!echem::UsbLink::find(0x0bd8, 0x0030).isEmpty()) { usbMissing_ = 0; return; }
+                if (++usbMissing_ < 2) return;   // gone twice in a row (6 s), not a moment's re-enumeration
+                usbMissing_ = 0;
+                echem::traffic('.', QStringLiteral("%1 switched off or unplugged: disconnected").arg(inst_->name()));
+                inst_.reset();
+                usbFound_ = false;
+                updateHeader();
+                statusBar()->showMessage(QStringLiteral("The Gamry 1010E was switched off or unplugged. Switch it on, then Connect."), 15000);
+                return;
+            }
             const bool f = !echem::UsbLink::find(0x0bd8, 0x0030).isEmpty();
             if (f != usbFound_) { usbFound_ = f; updateHeader(); }
         };

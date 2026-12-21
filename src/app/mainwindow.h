@@ -84,6 +84,7 @@ private:
     MeasureView *measure_;
     QComboBox *instrumentBox_;
     bool usbFound_ = false;
+    int usbMissing_ = 0;      // connected, but not on USB at this many checks in a row
     std::function<void()> check_;   // looks for the 1010E (sets usbFound_)   // the 1010E plugged in and on (checked every 3 s while not connected)
     QPushButton *connect_;
     QAction *toUsb_ = nullptr, *toSim_ = nullptr, *off_ = nullptr;   // Instrument menu: connect, disconnect
