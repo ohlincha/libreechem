@@ -304,12 +304,12 @@ RunView::RunView(const QString &name, bool live, QWidget *parent) : QWidget(pare
     connect(tree_, &QTreeWidget::itemExpanded, this, &RunView::addRecords);
     connect(mass_, &QDoubleSpinBox::valueChanged, this, [this] { massEdited_ = true; analyse(); });
     connect(refCycle_, &QComboBox::activated, this, [this](int i) {
-        refCycle_->lineEdit()->setModified(false);
+        refSync_ = true;   // a choice made: the box follows it at once
         refMode_ = i == 0 ? 0 : -1;
         analyse();
     });
     connect(refCycle_->lineEdit(), &QLineEdit::editingFinished, this, [this] {
-        refCycle_->lineEdit()->setModified(false);   // typed text taken (or dropped): the box may follow the data again
+        refSync_ = true;   // typed text taken (or dropped): the box shows the choice again
         bool ok = false;
         QString t = refCycle_->currentText().trimmed();
         if (t.startsWith(QLatin1String("After")) || t.startsWith(QLatin1String("First"))) return;   // a list entry, unchanged
@@ -663,7 +663,8 @@ void RunView::analyse() {
     result_ = cycling(in, &det_);
     // the box shows the cycle the choice came to; the list says how (not while a cycle number is being typed: a live
     // run analyses every second, 12-21)
-    if (!(refCycle_->lineEdit()->hasFocus() && refCycle_->lineEdit()->isModified())) {
+    if (refSync_ || !refCycle_->lineEdit()->hasFocus()) {   // (never under the cursor of someone in the box)
+        refSync_ = false;
         const QSignalBlocker b(refCycle_);
         // no complete cycle yet: no cycle to name
         const bool any = det_.referenceCycle > 0;
@@ -681,7 +682,7 @@ void RunView::analyse() {
         else refCycle_->setEditText(refCycle_->itemText(refCycle_->currentIndex()));   // the box says the cycle too (12-21)
         refCycle_->lineEdit()->setCursorPosition(0);   // the start of the text in view, not its end
         QTimer::singleShot(0, refCycle_, [this] {   // after the box has resized (unless typing began meanwhile)
-            if (!refCycle_->lineEdit()->isModified()) refCycle_->lineEdit()->setCursorPosition(0);
+            if (!refCycle_->lineEdit()->hasFocus()) refCycle_->lineEdit()->setCursorPosition(0);
         });
     }
     // dQ/dV peaks followed over the cycles (at most 60 cycles, evenly spread); after the run, as it takes a moment

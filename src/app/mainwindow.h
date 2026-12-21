@@ -83,6 +83,7 @@ private:
     MeasureView *measure_;
     QComboBox *instrumentBox_;
     QPushButton *connect_;
+    QAction *toUsb_ = nullptr, *toSim_ = nullptr, *off_ = nullptr;   // Instrument menu: connect, disconnect
     QLabel *pill_, *sim_, *commLeft_, *commRight_;
     std::shared_ptr<echem::Instrument> inst_;
     Runner *runner_ = nullptr;

@@ -71,6 +71,7 @@ private:
     QDoubleSpinBox *mass_ = nullptr, *dqBin_ = nullptr;
     QSpinBox *first_ = nullptr, *last_ = nullptr, *dqCycle_ = nullptr;
     QComboBox *refCycle_ = nullptr;   // After formation (resolved cycle shown) / First cycle / a typed cycle number
+    bool refSync_ = false;   // the next analysis sets the box even while it has the focus
     int refValue() const, refValueFirst() const;
     int refMode_ = 0;   // 0 after formation, -1 first cycle, >0 the cycle typed
     QWidget *dqSettings_ = nullptr, *refSettings_ = nullptr;

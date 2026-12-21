@@ -393,18 +393,12 @@ MainWindow::MainWindow() {
         instrumentBox_->setCurrentIndex(box);
         connect_->click();
     };
-    auto *toUsb = instrument->addAction(QStringLiteral("Connect to the Interface 1010E (USB)"), this, [pick] { pick(1); });
-    auto *toSim = instrument->addAction(QStringLiteral("Connect to the simulator"), this, [pick] { pick(0); });
-    auto *off = instrument->addAction(QStringLiteral("Disconnect"), this, [this] {
+    toUsb_ = instrument->addAction(QStringLiteral("Connect to the Interface 1010E (USB)"), this, [pick] { pick(1); });
+    toSim_ = instrument->addAction(QStringLiteral("Connect to the simulator"), this, [pick] { pick(0); });
+    off_ = instrument->addAction(QStringLiteral("Disconnect"), this, [this] {
         if (inst_ && !(runner_ && runner_->running())) connect_->click();
     });
-    connect(instrument, &QMenu::aboutToShow, this, [this, toUsb, toSim, off] {
-        const bool busy = runner_ && runner_->running();
-        const bool usb = inst_ && !inst_->simulated(), sim = inst_ && inst_->simulated();
-        toUsb->setEnabled(!busy && !usb);
-        toSim->setEnabled(!busy && !sim);
-        off->setEnabled(!busy && inst_);
-    });
+    updateHeader();   // (sets the entries' states)
     instrument->addSeparator();
     // as in the vendor's software: the check on a dummy cell and the calibration under Instrument (12-20)
     instrument->addAction(QStringLiteral("Check on a dummy cell…"), this, [this] {
@@ -497,6 +491,12 @@ void MainWindow::updateHeader() {
     else pill(t.faint, QStringLiteral("Files only"), QStringLiteral("no instrument"));
     sim_->setVisible(inst_ && inst_->simulated());
     connect_->setText(inst_ ? QStringLiteral("Disconnect") : QStringLiteral("Connect"));
+    if (toUsb_) {   // the Instrument menu's entries follow the state (also for remote control, which never opens it)
+        const bool usb = inst_ && !inst_->simulated(), sim = inst_ && inst_->simulated();
+        toUsb_->setEnabled(!running && !usb);
+        toSim_->setEnabled(!running && !sim);
+        off_->setEnabled(!running && inst_);
+    }
     connect_->setProperty("connected", bool(inst_));
     connect_->style()->unpolish(connect_);
     connect_->style()->polish(connect_);
