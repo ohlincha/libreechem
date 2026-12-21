@@ -12,9 +12,8 @@ peak. It separates processes whose arcs overlap in the Nyquist plot, without cho
 <p>Z(ω) = R<sub>∞</sub> + jωL + ∫ γ(ln τ)/(1 + jωτ) d ln τ, with γ ≥ 0 written as piecewise-linear functions on a
 grid of ln τ that reaches half a decade beyond the measured range [1]. Real and imaginary parts are fitted together,
 each residual divided by |Z|, with Tikhonov regularisation on the first derivative of γ [1, 2]. The regularisation
-parameter λ is taken at the corner of the L-curve [3]; generalised cross-validation [4] is the fallback. On the lab's
-spectra cross-validation mostly chose the weakest regularisation and split arcs into many small peaks, so the L-curve is
-the default. λ can be set by hand. The grey curves are γ at λ/3 and 3λ: a peak that changes much between them is not
+parameter λ is taken at the corner of the L-curve [3]; generalised cross-validation [4] is the fallback. Cross-validation
+often chooses too weak a regularisation and splits arcs into many small peaks, so the L-curve is the default. λ can be set by hand. The grey curves are γ at λ/3 and 3λ: a peak that changes much between them is not
 well defined, and its resistance's uncertainty comes from that spread.</p>
 <h3>What is checked</h3>
 <ul>
