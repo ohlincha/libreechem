@@ -249,6 +249,7 @@ MainWindow::MainWindow() {
     pill_ = new QLabel(bar);
     pill_->setObjectName(QStringLiteral("statePill"));
     pill_->setTextFormat(Qt::RichText);
+    pill_->setToolTip(QStringLiteral("Instrument ▸ Connect to the Interface 1010E (USB), or the simulator"));
     sim_ = new QLabel(QStringLiteral("SIMULATOR"), bar);
     sim_->setObjectName(QStringLiteral("simBanner"));
     hl->addWidget(logo);
@@ -385,6 +386,26 @@ MainWindow::MainWindow() {
     file->addSeparator();
     file->addAction(QStringLiteral("Quit"), QKeySequence::Quit, this, &QWidget::close);   // through closeEvent: a run asks first
     auto *instrument = menuBar()->addMenu(QStringLiteral("&Instrument"));
+    // connecting from the menu too, on every page (the Connect button sits only in Set up's Source panel, 12-21)
+    auto pick = [this](int box) {   // 0 simulator, 1 the 1010E: the box set, then connected (another one let go first)
+        if (runner_ && runner_->running()) return;
+        if (inst_) connect_->click();   // disconnect
+        instrumentBox_->setCurrentIndex(box);
+        connect_->click();
+    };
+    auto *toUsb = instrument->addAction(QStringLiteral("Connect to the Interface 1010E (USB)"), this, [pick] { pick(1); });
+    auto *toSim = instrument->addAction(QStringLiteral("Connect to the simulator"), this, [pick] { pick(0); });
+    auto *off = instrument->addAction(QStringLiteral("Disconnect"), this, [this] {
+        if (inst_ && !(runner_ && runner_->running())) connect_->click();
+    });
+    connect(instrument, &QMenu::aboutToShow, this, [this, toUsb, toSim, off] {
+        const bool busy = runner_ && runner_->running();
+        const bool usb = inst_ && !inst_->simulated(), sim = inst_ && inst_->simulated();
+        toUsb->setEnabled(!busy && !usb);
+        toSim->setEnabled(!busy && !sim);
+        off->setEnabled(!busy && inst_);
+    });
+    instrument->addSeparator();
     // as in the vendor's software: the check on a dummy cell and the calibration under Instrument (12-20)
     instrument->addAction(QStringLiteral("Check on a dummy cell…"), this, [this] {
         for (int r = 0; r < rowToPage_.size(); ++r)
