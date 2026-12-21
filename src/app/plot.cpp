@@ -65,6 +65,8 @@ void Plot::setXCategories(const QStringList &c) {
 }
 void Plot::clear() {
     m_s.clear();
+    m_hidden.clear();
+    m_legendHits.clear();
     update();
 }
 
@@ -370,6 +372,7 @@ void Plot::paintEvent(QPaintEvent *) {
     bool any = false;
     for (const Series &s : m_s) any |= !s.pts.isEmpty();
     if (!any) {
+        m_legendHits.clear();   // no legend drawn: no clicks on the old one
         p.setPen(muted);
         p.drawText(r, Qt::AlignCenter | Qt::TextWordWrap, m_placeholder);
         return;

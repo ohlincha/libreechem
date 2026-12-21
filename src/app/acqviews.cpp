@@ -1200,6 +1200,7 @@ void MeasureView::redraw() {
     double minSpan = 0;
     bool band = false, bodeNow = false;
     QVector<Plot::Series> extra;
+    bool currentLast = false;   // several scan rates: the current one drawn last (on top), the legend in rate order
     switch (kind_) {
     case Technique::Ocp:
         for (const Point &p : pts_) s.pts << QPointF(p.t / ts, p.v * 1e3);
@@ -1287,6 +1288,7 @@ void MeasureView::redraw() {
             }
             s = byRate[last];
             for (int k = 0; k < last; ++k) extra << byRate[k];
+            currentLast = true;
         }
         plot_->setLabels(QStringLiteral("E (V)"), QStringLiteral("I (µA)"));
         break;
@@ -1300,7 +1302,7 @@ void MeasureView::redraw() {
     plot_->setRightLabel(bodeNow ? QStringLiteral("−phase (°)") : QString());
     plot_->setMinYSpan(minSpan);
     if (!band) plot_->setYBand(false);
-    plot_->setSeries(QVector<Plot::Series>{s} + extra);
+    plot_->setSeries(currentLast ? extra + QVector<Plot::Series>{s} : QVector<Plot::Series>{s} + extra);
     plot_->setLatest(running_ && !s.pts.isEmpty(), s.pts.isEmpty() ? QPointF() : s.pts.last());
     plot_->setPlaceholder(!pts_.isEmpty() ? QString()
                           : stoppedAt_ >= 0 ? QStringLiteral("Stopped: ") + stopReason_
