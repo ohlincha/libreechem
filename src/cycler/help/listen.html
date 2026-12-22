@@ -35,11 +35,12 @@ new test on the channel has no name. A barcode entered in BTS is used until a na
 cycles, and the estimate follows that trend. When less than about half of the test has run, or steps at a current not used yet are
 left, a range is given instead of one time. It shows</p>
 <ul>
-<li><b>nothing on the tile, "unknown" in the list and the run</b> when the schedule is not known. It is known when
+<li><b>"Time left: open the .ndax file" on the tile and the run, "unknown" in the list</b> when the schedule is not known. It is known when
 LibreCycler was listening while the test was started, or once the test's .ndax file (any export of it) has been opened with
-File ▸ Open; it is then kept for that test. BTS's own .ndc files do not hold it.</li>
+File ▸ Open; it is then kept for that channel's test. BTS's own .ndc files do not hold it. Channels with the same test number can run
+different schedules, so each needs its own file.</li>
 <li><b>cycles only</b> until a charge and a discharge have finished, and when the channel is paused, stopped or no longer heard.</li>
-<li><b>unknown</b> when the channel is not where the schedule says it can be (the schedule was changed during the test).</li>
+<li><b>"Time left: open a new .ndax file"</b> when the channel is not where the schedule says it can be (the schedule was changed during the test).</li>
 </ul>
 <p>After a change of the schedule during a test (for example more cycles), open a new .ndax export of it: until then the
 numbers follow the old schedule.</p>

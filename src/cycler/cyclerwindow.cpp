@@ -468,13 +468,17 @@ void CyclerWindow::openFiles(const QStringList &paths, bool join) {
             continue;
         }
         BtsTestKey key;
-        if (!join && d.testId > 0) TestStore::setPlan(TestStore::id(d), d.plan);   // the time left of this test, also in a later session
+        if (!join && d.testId > 0) {   // the time left of this test, also in a later session
+            TestStore::setPlan(TestStore::id(d), d.plan);
+            if (!usablePlan(d.plan)) TestStore::setNoPlan(TestStore::id(d));
+        }
         // any export of a test heard tells its schedule, also one made before listening began
         if (!join && session_ && session_->options().source != LiveSession::Simulated && !d.plan.isEmpty())
             for (const auto &c : session_->overviewSnapshot().channels)
                 if (const BtsTestKey k{c.key, c.testId}; c.testId && TestStore::id(k) == TestStore::id(d)) session_->setPlan(k, d.plan, true);
         if (!join && session_ && session_->merge(d, &key)) {
             TestStore::setPlan(TestStore::id(key), d.plan);   // (a file without the sub-unit's number)
+            if (!usablePlan(d.plan)) TestStore::setNoPlan(TestStore::id(key));
             if (!liveTimer_->isActive()) pollLive();
             openLiveRun(key);
         } else if (join) {
@@ -823,7 +827,7 @@ void CyclerWindow::labelRuns() {
         title(view, name.isEmpty() ? number : QStringLiteral("%1 · %2").arg(number, shortened(name, 24)),
               plainTip({name, btsChannelLabel(key.ch), QStringLiteral("Test %1").arg(key.testId)}));
         const LeftText left = c == s.channels.cend() ? LeftText() : LeftText(*c, s.captureTime);
-        view->setTimeLeft(!left.line().isEmpty() ? left.line() : left.tip.isEmpty() ? QString() : QStringLiteral("Time left: unknown"),
+        view->setTimeLeft(!left.line().isEmpty() ? left.line() : !left.missing.isEmpty() ? left.missing : left.tip.isEmpty() ? QString() : QStringLiteral("Time left: unknown"),
                           left.tip.isEmpty() ? QString() : plainTip({left.tip}));
     }
 }

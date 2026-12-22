@@ -171,6 +171,10 @@ public:
         energy_ = label(layout, 3, 1, false);
         cycles_ = label(layout, 4, 0, false);
         left_ = label(layout, 4, 1, false);
+        missing_ = label(layout, 4, 0, false, 2);   // in the place of both
+        missing_->setObjectName(QStringLiteral("timeLeftMissing"));
+        missing_->setStyleSheet(QStringLiteral("color: %1").arg(staleTextColor.name()));
+        missing_->hide();
         staleLabel_ = label(layout, 5, 0, true, 2);
         staleLabel_->hide();
     }
@@ -205,7 +209,10 @@ public:
         setLabel(energy_, c.energy);
         setLabel(cycles_, c.left.cycles);
         setLabel(left_, stale ? c.stale : c.left.time);   // (no time is given for a channel not heard)
-        for (QLabel *l : {cycles_, left_}) l->setVisible(leftRow);   // in every tile or in none: they stay equally high
+        setLabel(missing_, c.left.missing);
+        // in every tile or in none: they stay equally high
+        for (QLabel *l : {cycles_, left_}) l->setVisible(leftRow && c.left.missing.isEmpty());
+        missing_->setVisible(leftRow && !c.left.missing.isEmpty());
         setLabel(staleLabel_, c.stale);
         staleLabel_->setVisible(stale && !leftRow);
         const QString state = stale ? QStringLiteral("%1 · %2").arg(c.state, c.stale) : c.state;
@@ -264,17 +271,17 @@ private:
     std::optional<double> level_;
     bool stale_ = false;
     ElidedLabel *cell_;
-    QLabel *name_, *test_, *state_, *step_, *time_, *voltage_, *current_, *capacity_, *energy_, *cycles_, *left_, *staleLabel_;
+    QLabel *name_, *test_, *state_, *step_, *time_, *voltage_, *current_, *capacity_, *energy_, *cycles_, *left_, *missing_, *staleLabel_;
 };
 
 ChannelOverview::ChannelOverview(QWidget *parent) : QWidget(parent) {
     auto *layout = new QVBoxLayout(this);
-    layout->setContentsMargins(12, 8, 12, 8);
+    layout->setContentsMargins(12, 4, 12, 4);
     auto *bar = new QHBoxLayout;
-    auto *title = new QLabel(QStringLiteral("Channels"), this);
-    title->setProperty("role", "title");
-    bar->addWidget(title);
-    bar->addStretch();
+    // the legend beside the buttons, not under them: 24 channels then fit a 1536x864 screen without scrolling
+    legend_ = new QLabel(this);
+    bar->addWidget(legend_, 100);
+    bar->addStretch(1);
     listToggle_ = new QPushButton(QStringLiteral("List"), this);
     listToggle_->setObjectName(QStringLiteral("listToggle"));
     listToggle_->setProperty("chip", true);
@@ -289,7 +296,6 @@ ChannelOverview::ChannelOverview(QWidget *parent) : QWidget(parent) {
     bar->addWidget(open_);
     layout->addLayout(bar);
 
-    legend_ = new QLabel(this);
     QStringList entries;
     const auto entry = [&](const QColor &color, const QString &symbol, const QString &name) {
         entries << QStringLiteral("<span style='color:%1'>%2</span> %3").arg(color.name(), symbol, name);
@@ -304,7 +310,6 @@ ChannelOverview::ChannelOverview(QWidget *parent) : QWidget(parent) {
     legend_->setText(entries.join(QStringLiteral("&nbsp;&nbsp;&nbsp; ")));
     legend_->setWordWrap(true);
     legend_->hide();
-    layout->addWidget(legend_);
 
     pages_ = new QStackedWidget(this);
     empty_ = new QLabel(QStringLiteral("Open cycling data, or choose the cycler or the simulator at the top left."), pages_);
@@ -313,12 +318,13 @@ ChannelOverview::ChannelOverview(QWidget *parent) : QWidget(parent) {
     pages_->addWidget(empty_);
 
     auto *scroll = new QScrollArea(pages_);
+    scroll->setObjectName(QStringLiteral("tileScroll"));
     scroll->setFrameShape(QFrame::NoFrame);
     scroll->setWidgetResizable(true);
     tiles_ = new QWidget(scroll);
     groups_ = new QVBoxLayout(tiles_);
     groups_->setContentsMargins(0, 3, 0, 0);
-    groups_->setSpacing(6);
+    groups_->setSpacing(4);
     scroll->setWidget(tiles_);
     pages_->addWidget(scroll);
 
@@ -422,7 +428,7 @@ void ChannelOverview::setChannels(const QVector<BtsChannelInfo> &channels, doubl
     withUnit_ = btsSeveralUnits(channels_);
     QVector<ChannelText> texts;
     for (const auto &info : channels_) texts << ChannelText(info, now, withUnit_);
-    const bool leftRow = std::any_of(texts.cbegin(), texts.cend(), [](const auto &t) { return !t.left.cycles.isEmpty(); });
+    const bool leftRow = std::any_of(texts.cbegin(), texts.cend(), [](const auto &t) { return !t.left.cycles.isEmpty() || !t.left.missing.isEmpty(); });
     int selected = -1;
     for (int r = 0; r < channels_.size(); ++r) {
         const auto &info = channels_[r];

@@ -57,8 +57,17 @@ QString cellName(const QString &id, const QString &barcode) { return name(id).va
 CyclePlan plan(const QString &id) { return id.isEmpty() ? CyclePlan{} : planFromText(QSettings().value(key(id, "schedule")).toString()); }
 
 void setPlan(const QString &id, const CyclePlan &p) {
-    if (!id.isEmpty() && usablePlan(p)) QSettings().setValue(key(id, "schedule"), planToText(p));
+    if (id.isEmpty() || !usablePlan(p)) return;
+    QSettings s;
+    s.setValue(key(id, "schedule"), planToText(p));
+    s.remove(key(id, "no_schedule"));
 }
+
+void setNoPlan(const QString &id) {
+    if (!id.isEmpty() && plan(id).isEmpty()) QSettings().setValue(key(id, "no_schedule"), true);
+}
+
+bool noPlan(const QString &id) { return !id.isEmpty() && QSettings().value(key(id, "no_schedule")).toBool(); }
 
 bool ask(QWidget *parent, const QString &id, const QString &where, const QString &barcode) {
     if (id.isEmpty()) return false;
@@ -76,12 +85,21 @@ LeftText::LeftText(const BtsChannelInfo &c, double now) {
     halted = t.state == TimeLeft::NotRunning || t.state == TimeLeft::Paused;
     cycles = cyclesLeftText(t);
     if (!cycles.isEmpty()) count = QString::number(t.cycles);
+    const bool runs = tile != BtsTile::Stopped && tile != BtsTile::Protected && !btsStale(c, now);
     switch (t.state) {
     case TimeLeft::NoPlan:
-        if (c.testId) tip = QStringLiteral("Time left unknown: no schedule. Open the test's .ndax file (File ▸ Open).");
+        if (!c.testId) return;
+        if (TestStore::noPlan(TestStore::id(BtsTestKey{c.key, c.testId}))) {
+            tip = QStringLiteral("Time left unknown: the file opened has no schedule. Export the test from BTS as .ndax and open that (File ▸ Open).");
+            if (runs) missing = QStringLiteral("Time left: no schedule in the file");
+        } else {
+            tip = QStringLiteral("Time left unknown: no schedule. Open this channel's .ndax file (File ▸ Open).");
+            if (runs) missing = QStringLiteral("Time left: open the .ndax file");
+        }
         return;
     case TimeLeft::NoMatch:
-        tip = QStringLiteral("Time left unknown: the schedule was changed during the test.");
+        if (runs) missing = QStringLiteral("Time left: open a new .ndax file");
+        tip = QStringLiteral("Time left unknown: the schedule was changed during the test. Open a new .ndax export of it (File ▸ Open).");
         return;
     case TimeLeft::Finished: return;
     case TimeLeft::NotRunning:

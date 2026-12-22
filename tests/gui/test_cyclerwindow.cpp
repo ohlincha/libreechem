@@ -2,7 +2,9 @@
 // choice locked while they run.
 #include "app/instrumentmenu.h"
 #include "app/theme.h"
+#include "core/btslive.h"
 #include "core/cycfile.h"
+#include "core/cycleplan.h"
 #include "cycler/cyclerwindow.h"
 #include "cycler/livedialog.h"
 #include "cycler/runview.h"
@@ -23,6 +25,8 @@
 #include <QTableWidget>
 #include <QTemporaryDir>
 #include <QHeaderView>
+#include <QScrollArea>
+#include <QScrollBar>
 #include <QTreeWidget>
 #include <QtTest>
 #include <cmath>
@@ -395,6 +399,67 @@ private slots:
         QCoreApplication::processEvents();
         QVERIFY(live.width() <= kWidth && live.height() <= kHeight);
         if (!shots.isEmpty()) live.grab().save(QStringLiteral("%1/%2-dialog.png").arg(shots, theme));
+    }
+
+    // a running test whose schedule is not known: its tile says what to do; a stopped or protected one, one no longer
+    // heard and one with a known schedule do not
+    void scheduleNotKnown_data() {
+        QTest::addColumn<QString>("theme");
+        QTest::newRow("dark") << "dark";
+        QTest::newRow("light") << "light";
+    }
+    void scheduleNotKnown() {
+        QFETCH(QString, theme);
+        QSettings().clear();
+        Theme::apply(qApp, theme);
+        BtsSimOptions o;
+        o.channels = 24, o.cycles = 30, o.protectionChannel = 5, o.silentChannel = 12;
+        CyclePlan plan;
+        const QByteArray capture = simulatedBtsCapture(o, nullptr, &plan);
+        QFile f(home_.filePath("unknown.pcapng"));
+        QVERIFY(f.open(QIODevice::WriteOnly) && f.write(capture) == capture.size());
+        f.close();
+        TestStore::setSimulated(false);
+        TestStore::setPlan(TestStore::id(o.testKey(3)), plan);
+        TestStore::setNoPlan(TestStore::id(o.testKey(4)));
+        CyclerWindow w;
+        w.show();
+        w.resize(kWidth, kHeight);
+        w.startReplay(f.fileName(), 72000);
+        QTRY_VERIFY_WITH_TIMEOUT(tile(w, "1-3") && shows(tile(w, "1-3"), "cycles left") && shows(tile(w, "1-5"), "Protection") &&
+                                     shows(tile(w, "2-4"), "no data"), 60000);
+        const auto missing = [&](const QString &number) {
+            auto *l = tile(w, number)->findChild<QLabel *>("timeLeftMissing");
+            return l->isVisible() ? l->text() : QString();
+        };
+        const QString ask = QStringLiteral("Time left: open the .ndax file");
+        for (const char *n : {"1-2", "1-6", "2-1", "3-8"}) {
+            QCOMPARE(missing(n), ask);
+            auto *l = tile(w, n)->findChild<QLabel *>("timeLeftMissing");
+            QVERIFY(l->width() >= l->sizeHint().width());
+            QVERIFY(tile(w, n)->rect().contains(QRect(l->mapTo(tile(w, n), QPoint()), l->size())));
+            QCOMPARE(tile(w, n)->height(), tile(w, "1-3")->height());
+        }
+        // all 24 channels in view
+        auto *scroll = qobject_cast<QScrollArea *>(tile(w, "1-2")->window()->findChild<QScrollArea *>("tileScroll"));
+        QVERIFY(scroll);
+        QVERIFY2(scroll->verticalScrollBar()->maximum() == 0, qPrintable(QStringLiteral("%1 px too high").arg(scroll->verticalScrollBar()->maximum())));
+        QCOMPARE(missing("1-4"), QStringLiteral("Time left: no schedule in the file"));
+        for (const char *n : {"1-1", "1-3", "1-5", "2-4"}) QCOMPARE(missing(n), QString());   // stopped, known, protected, not heard
+        const QString shots = qEnvironmentVariable("LIBRECYCLER_SHOTS");
+        if (!shots.isEmpty()) QVERIFY(w.grab().save(QStringLiteral("%1/%2-schedule-unknown.png").arg(shots, theme)));
+        QTest::mouseDClick(tile(w, "1-2"), Qt::LeftButton);
+        QTRY_COMPARE_WITH_TIMEOUT(w.findChild<QLabel *>("timeLeft")->text(), ask, 5000);
+        // one channel's schedule does not serve another
+        QVERIFY(TestStore::plan(TestStore::id(o.testKey(2))).isEmpty());
+        // the narrowest tiles there are
+        w.findChild<QTabWidget *>("runTabs")->setCurrentIndex(0);
+        w.resize(w.minimumSizeHint().width(), kHeight);
+        QTest::qWait(100);
+        auto *l = tile(w, "1-2")->findChild<QLabel *>("timeLeftMissing");
+        QVERIFY2(l->width() >= l->sizeHint().width(), qPrintable(QStringLiteral("%1 < %2").arg(l->width()).arg(l->sizeHint().width())));
+        button(w, "stop")->click();
+        QTRY_VERIFY_WITH_TIMEOUT(menu(w)->isEnabled(), 10000);
     }
 
     // LIBRECYCLER_SHOTS=folder: pictures of the overview, the list and the tabs, named, in both themes

@@ -22,6 +22,9 @@ QString cellName(const QString &id, const QString &barcode);   // the name typed
 
 echem::CyclePlan plan(const QString &id);
 void setPlan(const QString &id, const echem::CyclePlan &plan);
+// a file of the test was opened and had no schedule to read: said instead of asking for the file again
+void setNoPlan(const QString &id);
+bool noPlan(const QString &id);
 
 // asks for the name; false if cancelled. where: "1-6, test 123"
 bool ask(QWidget *parent, const QString &id, const QString &where, const QString &barcode);
@@ -33,6 +36,7 @@ struct LeftText {
     QString count;    // "34"
     QString time;     // "≈ 12 days · 3 Jan"
     QString tip;      // what it rests on, or why it is not known
+    QString missing;  // running, nothing known: what to do about it, in a few words ("Time left: open the .ndax file")
     bool halted = false;   // stopped or paused: there is no time left to know
     LeftText() = default;
     LeftText(const echem::BtsChannelInfo &c, double now);
