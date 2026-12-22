@@ -56,8 +56,8 @@ public:
     std::function<void(const QString &key)> remember;
     // at the start: the choice kept last time. It connects nothing, and a detected instrument still goes before it.
     void restore(const QString &key) {
-        if (byHand_ || key == simulatorKey() || findData(key) < 0) return;
-        base_ = key;
+        if (byHand_ || key.isEmpty() || key == simulatorKey()) return;
+        base_ = key;   // (also one not listed now: it may come back)
         put(key);
     }
 
@@ -98,7 +98,7 @@ public:
     // selected again). True when the selection followed it.
     bool setDetected(const QString &key) {
         if (byHand_) return false;
-        const QString to = key.isEmpty() ? base_ : key;
+        const QString to = !key.isEmpty() ? key : findData(base_) >= 0 ? base_ : filesKey();
         if (to == key_ || findData(to) < 0) return false;
         put(to);
         return true;
