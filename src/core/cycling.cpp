@@ -305,12 +305,16 @@ static QVector<int> offTrend(const QVector<double> &x, const QVector<double> &y)
         return off;
     };
     // a good cycle between two pairs of low ones looks high beside them, but not against the trend through seven
-    // neighbours a side of which the third that fits worst is left out: then the search is made with seven, which finds
+    // and through twelve neighbours a side of which the two fifths that fit worst are left out: then the search is made with seven, which finds
     // the pairs
-    const auto wide = [&](int k) {
+    const auto wide = [&](int k, const Flags &off, int most) {
+        int first = k, last = k;   // the cycles named together with this one do not vouch for it
+        while (first > 0 && off[first - 1]) --first;
+        while (last + 1 < n && off[last + 1]) ++last;
         QVector<int> all;
-        for (int q = std::max(0, k - 7); q <= std::min(n - 1, k + 7); ++q) if (q != k) all << q;
-        const int kept = int(all.size()) - int(all.size()) / 3;
+        for (int q = std::max(0, k - most); q <= std::min(n - 1, k + most); ++q) if (q < first || q > last) all << q;
+        if (all.size() < 5) return from[k];
+        const int kept = int(all.size()) - int(all.size()) * 2 / 5;
         // first a straight line of medians (four low ones beside the cycle do not bend it), then parabolas
         QVector<double> v;
         for (int p = 0; p < all.size(); ++p)
@@ -342,12 +346,14 @@ static QVector<int> offTrend(const QVector<double> &x, const QVector<double> &y)
         }
         return y[k] - a;
     };
-    const auto wrong = [&](const Flags &off) {   // (only a cycle by itself can be such a good one)
+    const auto wrong = [&](const Flags &off) {
         Flags bad(n, false);
         for (int k = 0; k < n; ++k) {
-            if (!off[k] || (k > 0 && off[k - 1]) || (k + 1 < n && off[k + 1])) continue;
-            const double far = wide(k);
-            bad[k] = far * from[k] <= 0 || std::abs(far) < std::abs(from[k]) / 4;
+            if (!off[k]) continue;
+            for (int most : {7, 12}) {   // other low cycles may fill one of them
+                const double far = wide(k, off, most);
+                bad[k] = bad[k] || far * from[k] <= 0 || std::abs(far) < std::max(std::abs(from[k]) / 4, 0.005);
+            }
         }
         return bad;
     };

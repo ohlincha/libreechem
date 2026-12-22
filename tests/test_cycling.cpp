@@ -238,6 +238,12 @@ private slots:
         for (const Cycles &at : {Cycles{4}, Cycles{38}, Cycles{37, 38}})
             for (double by : {0.02, 0.1, -0.02}) ok &= low(fade(40, 0.0004, linear), at, by, "ends");
         for (int c = 32; c <= 38; ++c) ok &= low(fade(40, 0.0004, knee), {c}, 0.025, "steep part of the knee");
+        {   // two good cycles between two stretches of four low ones
+            QVector<double> y(40, 1.0);
+            for (int c : {13, 14, 15, 16, 19, 20, 21, 22}) y[c - 1] = 0.9;
+            const Cycles between = outliers(y);
+            QVERIFY2(between.isEmpty(), qPrintable(QDebug::toString(between)));
+        }
         {   // a step of six cycles beside two pairs: the pairs at most
             auto y = fade(40, 0.0004, linear);
             for (int c : {10, 11, 13, 14}) y[c - 1] -= 0.05;
