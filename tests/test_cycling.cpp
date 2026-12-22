@@ -218,6 +218,14 @@ private slots:
                     QCOMPARE(outliers(y), Cycles{});
                 }
             }
+        for (double noise : {0.0, 0.0004, 0.002})   // a short test: the low cycles are a large part of it
+            for (const Cycles &at : {Cycles{6}, Cycles{6, 7}, Cycles{6, 7, 8}, Cycles{5, 6}}) {
+                auto y = fade(12, noise, linear);
+                for (int c : at) y[c - 1] -= 0.1;
+                const Cycles found = outliers(y);
+                if (found != at) qWarning() << "short, noise" << noise << "at" << at << "found" << found;
+                QCOMPARE(found, at);
+            }
         // random scatter of 0.5 %: a false alarm is rare
         std::mt19937 rng(20261222);
         const auto normal = [&] {   // the same on every platform (std::normal_distribution is not)

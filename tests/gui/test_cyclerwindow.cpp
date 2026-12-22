@@ -79,7 +79,7 @@ class CyclerWindowTest : public QObject {
             d.qCharge << qc, d.qDischarge << qd, d.eCharge << qc * 3.7, d.eDischarge << qd * 3.5;
         };
         for (int c = first; c < first + n; ++c) {
-            const double q = 1.234e-3 * (1 - 0.001 * (c - first) + 0.0004 * std::sin(3.0 * c)), hours = q / 6e-4;
+            const double q = 1.234e-3 * (1 - 0.001 * (c - first) + 0.0004 * std::sin(3.0 * c)), hours = q / 6e-5;
             for (int step = 1; step <= 4; ++step) {
                 ++count;
                 const bool ch = step == 2, dis = step == 4;
@@ -88,7 +88,7 @@ class CyclerWindowTest : public QObject {
                     const double f = k / 12.0;
                     rec(c, step, ch ? CycStep::CcCharge : dis ? CycStep::CcDischarge : CycStep::Rest, length * f,
                         ch ? 3.4 + 0.8 * std::pow(f, 1.4) : dis ? 4.1 - 1.1 * std::pow(f, 1.4) : step == 1 ? 3.0 : 4.15,
-                        ch ? 6e-4 : dis ? -6e-4 : 0, ch ? q * f / 0.995 : 0, dis ? q * f : 0);
+                        ch ? 6e-5 : dis ? -6e-5 : 0, ch ? q * f / 0.995 : 0, dis ? q * f : 0);
                 }
                 t += length;
             }
@@ -106,6 +106,7 @@ class CyclerWindowTest : public QObject {
         w.resize(kWidth, kHeight);
         QCoreApplication::processEvents();
         QCOMPARE(w.size(), QSize(kWidth, kHeight));
+        for (int k = 0; k < 3; ++k) QCoreApplication::sendPostedEvents(nullptr, QEvent::LayoutRequest);   // a live run's new texts
         // the right panel's fields one under the other, not over each other
         for (auto *f : w.findChild<QWidget *>("sidePanel")->findChildren<QWidget *>()) {
             if (!f->isVisible() || !(qobject_cast<QAbstractSpinBox *>(f) || qobject_cast<QComboBox *>(f))) continue;
@@ -349,13 +350,18 @@ private slots:
                 // no column of the table of cycles under its scroll bar, no quantity's name cut
                 auto *tree = run->findChild<QTreeWidget *>("cycleTree");
                 QCOMPARE(tree->header()->length(), tree->viewport()->width());
+                for (auto at = tree->indexAt({2, 2}); at.isValid(); at = tree->indexBelow(at))
+                    for (int col = 1; col < tree->columnCount(); ++col)
+                        if (tree->visualRect(at).top() < tree->viewport()->height() && !tree->isColumnHidden(col) &&
+                            tree->sizeHintForIndex(at.siblingAtColumn(col)).width() > tree->columnWidth(col))
+                            QFAIL(qPrintable(QStringLiteral("%1: \"%2\" is cut").arg(name, at.siblingAtColumn(col).data().toString())));
                 auto *values = run->findChild<QTableWidget *>();
                 for (int r = 0; r < values->rowCount(); ++r)
                     QVERIFY2(values->sizeHintForIndex(values->model()->index(r, 0)).width() <= values->columnWidth(0),
                              qPrintable(name + ": " + values->item(r, 0)->text()));
                 // the row under the plot stays where it is
                 QVector<QRect> row;
-                for (auto *c : run->findChild<QWidget *>("runSettings")->findChildren<QWidget *>(Qt::FindDirectChildrenOnly)) row << c->geometry();
+                for (auto *c : run->findChild<QWidget *>("runSettings")->findChildren<QWidget *>(Qt::FindDirectChildrenOnly)) row << QRect(c->mapTo(&w, QPoint()), c->size());
                 if (first.isEmpty()) first = row;
                 QCOMPARE(row, first);
                 QTest::qWait(shots.isEmpty() ? 0 : 200);

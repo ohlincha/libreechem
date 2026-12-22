@@ -28,7 +28,12 @@ int main(int argc, char **argv) {
     if (!shot.isEmpty()) {
         w.resize(1536, 864);
     } else if (const auto *screen = w.screen()) {
-        w.resize(w.size().boundedTo(screen->availableGeometry().size()));
+        // the title bar and frame are not known before the window shows: room for them, and maximized on a small screen
+        const QSize room = screen->availableGeometry().size() - QSize(16, 40);
+        if (w.width() > room.width() || w.height() > room.height()) {
+            w.resize(w.size().boundedTo(room));
+            w.setWindowState(Qt::WindowMaximized);
+        }
     }
     w.show();
     const QStringList files = app.arguments().mid(1);

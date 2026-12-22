@@ -240,11 +240,13 @@ static QVector<int> offTrend(const QVector<double> &x, const QVector<double> &y)
             for (int q = 1; q < rx.size(); ++q) slopes << (ry[q] - ry[q - 1]) / (rx[q] - rx[q - 1]);
             const double slope = median(slopes);
             const auto agrees = [&](double side) { return joint * side > 0 && std::abs(side) > std::abs(joint) / 2; };
-            judged << Judged{k, joint, agrees(y[k] - yl - slope * (x[k] - xl)) && agrees(y[k] - yr - slope * (x[k] - xr))};
-            scatter << std::abs(joint);
+            const double left = y[k] - yl - slope * (x[k] - xl), right = y[k] - yr - slope * (x[k] - xr);
+            // the scatter from the side a cycle agrees with best: beside low cycles, and at a step, that is the good side
+            scatter << std::min({std::abs(joint), std::abs(left), std::abs(right)});
+            judged << Judged{k, joint, agrees(left) && agrees(right)};
         }
         if (scatter.isEmpty()) break;
-        const double limit = std::max(4 * 1.4826 * median(scatter), 0.005);
+        const double limit = std::max(11 * median(scatter), 0.005);   // a first choice; the parabola below decides
         for (const Judged &j : judged)
             if (j.bothSides && std::abs(j.joint) > limit) off[j.k] = more = true;
     }

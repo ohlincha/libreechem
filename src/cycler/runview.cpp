@@ -192,7 +192,7 @@ RunView::RunView(const QString &name, bool live, QWidget *parent) : QWidget(pare
     tree_->header()->setStretchLastSection(false);   // else the last column ran under the scroll bar, cutting the voltages
     tree_->header()->setSectionResizeMode(QHeaderView::Stretch);
     tree_->header()->setSectionResizeMode(0, QHeaderView::Interactive);
-    tree_->header()->setSectionResizeMode(7, QHeaderView::ResizeToContents);
+    for (int col : {6, 7}) tree_->header()->setSectionResizeMode(col, QHeaderView::ResizeToContents);   // the longest texts
     tree_->setColumnWidth(0, 150);
     for (int k = 1; k < tree_->columnCount(); ++k)
         tree_->headerItem()->setTextAlignment(k, Qt::AlignRight | Qt::AlignVCenter);
