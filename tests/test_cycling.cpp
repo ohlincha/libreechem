@@ -244,6 +244,15 @@ private slots:
             const Cycles between = outliers(y);
             QVERIFY2(between.isEmpty(), qPrintable(QDebug::toString(between)));
         }
+        {   // good cycles between stretches of low ones, near the start and further on
+            const auto levels = [&](const Cycles &at) {
+                QVector<double> y(40, 1.0);
+                for (int c : at) y[c - 1] = 0.9;
+                return outliers(y);
+            };
+            for (const Cycles &at : {Cycles{5, 6, 7, 8, 11, 12, 13, 14}, Cycles{10, 11, 12, 13, 14, 16, 17, 18, 19, 20}, Cycles{10, 11, 12, 13, 14, 17, 18, 19, 20, 21}})
+                for (int c : levels(at)) QVERIFY2(at.contains(c), qPrintable(QString::number(c)));
+        }
         {   // a step of six cycles beside two pairs: the pairs at most
             auto y = fade(40, 0.0004, linear);
             for (int c : {10, 11, 13, 14}) y[c - 1] -= 0.05;

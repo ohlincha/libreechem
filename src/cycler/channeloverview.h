@@ -41,6 +41,7 @@ private:
     QPushButton *listToggle_ = nullptr;
     std::map<echem::BtsChannelKey, ChannelTile *> cards_;
     int selected_ = -1;
+    static int fitColumns(int width, int channels);
     int columns_ = 4;
     double captureTime_ = 0;
     bool withUnit_ = false;

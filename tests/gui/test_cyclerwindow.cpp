@@ -408,6 +408,33 @@ private slots:
         QTest::newRow("dark") << "dark";
         QTest::newRow("light") << "light";
     }
+    // eight channels have larger text: whole at every width too
+    void scheduleNotKnownEightChannels() {
+        QSettings().clear();
+        Theme::apply(qApp, "dark");
+        BtsSimOptions o;
+        o.channels = 8, o.cycles = 30;
+        const QByteArray capture = simulatedBtsCapture(o);
+        QFile f(home_.filePath("eight.pcapng"));
+        QVERIFY(f.open(QIODevice::WriteOnly) && f.write(capture) == capture.size());
+        f.close();
+        TestStore::setSimulated(false);
+        TestStore::setNoPlan(TestStore::id(o.testKey(4)));
+        CyclerWindow w;
+        w.show();
+        w.startReplay(f.fileName(), 72000);
+        QTRY_VERIFY_WITH_TIMEOUT(tile(w, "1-4") && shows(tile(w, "1-4"), "no schedule in the file"), 60000);
+        for (int width = 800; width < 2700; width += 15) {
+            w.resize(width, kHeight);
+            QCoreApplication::processEvents();
+            const int hidden = w.findChild<QScrollArea *>("tileScroll")->horizontalScrollBar()->maximum();
+            QVERIFY2(hidden == 0, qPrintable(QStringLiteral("%1 px at %2, tile %3").arg(hidden).arg(width).arg(tile(w, "1-4")->width())));
+            auto *l = tile(w, "1-4")->findChild<QLabel *>("timeLeftMissing");
+            QVERIFY2(l->fontMetrics().horizontalAdvance(l->text()) <= l->width(), qPrintable(QString::number(width)));
+        }
+        button(w, "stop")->click();
+        QTRY_VERIFY_WITH_TIMEOUT(menu(w)->isEnabled(), 10000);
+    }
     void scheduleNotKnown() {
         QFETCH(QString, theme);
         QSettings().clear();

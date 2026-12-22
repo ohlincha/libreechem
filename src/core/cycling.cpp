@@ -305,7 +305,7 @@ static QVector<int> offTrend(const QVector<double> &x, const QVector<double> &y)
         return off;
     };
     // a good cycle between two pairs of low ones looks high beside them, but not against the trend through seven
-    // and through twelve neighbours a side of which the two fifths that fit worst are left out: then the search is made with seven, which finds
+    // and through twelve neighbours a side of which the half that fits worst is left out: then the search is made with seven, which finds
     // the pairs
     const auto wide = [&](int k, const Flags &off, int most) {
         int first = k, last = k;   // the cycles named together with this one do not vouch for it
@@ -314,7 +314,7 @@ static QVector<int> offTrend(const QVector<double> &x, const QVector<double> &y)
         QVector<int> all;
         for (int q = std::max(0, k - most); q <= std::min(n - 1, k + most); ++q) if (q < first || q > last) all << q;
         if (all.size() < 5) return from[k];
-        const int kept = int(all.size()) - int(all.size()) * 2 / 5;
+        const int kept = std::max(4, (int(all.size()) + 1) / 2);
         // first a straight line of medians (four low ones beside the cycle do not bend it), then parabolas
         QVector<double> v;
         for (int p = 0; p < all.size(); ++p)
@@ -368,9 +368,13 @@ static QVector<int> offTrend(const QVector<double> &x, const QVector<double> &y)
     };
     Flags off = withoutSteps(search(3));
     if (const Flags bad = wrong(off); bad.contains(true)) {
-        const Flags other = withoutSteps(search(7));
-        if (other.contains(true) && !wrong(other).contains(true)) off = other;
-        else for (int k = 0; k < n; ++k) off[k] = off[k] && !bad[k];
+        Flags other = withoutSteps(search(7));
+        const Flags badOther = wrong(other);
+        for (int k = 0; k < n; ++k) {
+            other[k] = other[k] && !badOther[k];
+            off[k] = off[k] && !bad[k];
+        }
+        if (other.contains(true)) off = other;
     }
     QVector<int> cycles;
     for (int k = 0; k < n; ++k) if (off[k]) cycles << int(x[k]);

@@ -362,6 +362,7 @@ ChannelOverview::ChannelOverview(QWidget *parent) : QWidget(parent) {
 }
 
 void ChannelOverview::rebuildTiles() {
+    columns_ = fitColumns(width(), int(channels_.size()));
     cards_.clear();
     while (auto *item = groups_->takeAt(0)) {
         delete item->widget();
@@ -403,12 +404,15 @@ void ChannelOverview::rebuildTiles() {
 
 void ChannelOverview::resizeEvent(QResizeEvent *event) {
     QWidget::resizeEvent(event);
-    const int fit = (event->size().width() - 40) / 225;
-    const int columns = fit >= 8 ? 8 : std::clamp(fit, 1, 4);
-    if (columns == columns_) return;
-    columns_ = columns;
+    if (fitColumns(event->size().width(), int(channels_.size())) == columns_) return;
     rebuildTiles();
     setChannels(channels_, captureTime_, empty_->text());
+}
+
+// the tiles of up to 16 channels have larger text
+int ChannelOverview::fitColumns(int width, int channels) {
+    const int fit = (width - 40) / (channels > 16 ? 225 : 260);
+    return fit >= 8 ? 8 : std::clamp(fit, 1, 4);
 }
 
 void ChannelOverview::setChannels(const QVector<BtsChannelInfo> &channels, double now, const QString &empty) {
