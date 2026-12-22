@@ -229,18 +229,18 @@ static QVector<int> offTrend(const QVector<double> &x, const QVector<double> &y)
     };
     // up to three neighbours on each side of k that are not left out: the left ones in l, the right ones in r
     struct Side { QVector<double> x, y; };
-    const auto sides = [&](int k, const Flags &out, Side &l, Side &r) {
-        for (int q = k - 1; q >= 0 && l.x.size() < 3; --q) if (!out[q]) l.x << x[q], l.y << y[q];
-        for (int q = k + 1; q < n && r.x.size() < 3; ++q) if (!out[q]) r.x << x[q], r.y << y[q];
+    const auto sides = [&](int k, const Flags &out, Side &l, Side &r, int most = 3) {
+        for (int q = k - 1; q >= 0 && l.x.size() < most; --q) if (!out[q]) l.x << x[q], l.y << y[q];
+        for (int q = k + 1; q < n && r.x.size() < most; ++q) if (!out[q]) r.x << x[q], r.y << y[q];
         return l.x.size() >= 2 && r.x.size() >= 2;   // the ends of the stretch: no trend on both sides to judge by
     };
-    const auto candidates = [&](const Flags &out) {
+    const auto candidates = [&](const Flags &out, int most) {
         struct Judged { int k; double joint; bool bothSides; };
         QVector<Judged> judged;
         QVector<double> scatter;
         for (int k = 0; k < n; ++k) {
             Side l, r;
-            if (out[k] || !sides(k, out, l, r)) continue;
+            if (out[k] || !sides(k, out, l, r, most)) continue;
             // how far y[k] lies from the side's median carried on to it, along the flattest slope between two of its
             // cycles (one low cycle among them bends the other slopes)
             const auto from = [&](const Side &s) {
@@ -281,24 +281,48 @@ static QVector<int> offTrend(const QVector<double> &x, const QVector<double> &y)
         const double at0 = t0 * (s2 * s4 - s3 * s3) - s1 * (t1 * s4 - t2 * s3) + s2 * (t1 * s3 - t2 * s2);
         return y[k] - at0 / det;   // its value at the cycle itself (Cramer's rule)
     };
-    Flags off(n, false);
-    for (int pass = 0; pass < 6; ++pass) {
-        Flags trial = off;
-        for (int more = 0; more < 4; ++more) {   // the middle one of three low cycles shows first, then the others
-            const Flags found = candidates(trial);
-            if (!found.contains(true)) break;
-            for (int k = 0; k < n; ++k) if (found[k]) trial[k] = true;
+    QVector<double> from(n);   // of the last search: how far each cycle lies from its parabola
+    const auto search = [&](int most) {
+        Flags off(n, false);
+        for (int pass = 0; pass < 6; ++pass) {
+            Flags trial = off;
+            for (int more = 0; more < 4; ++more) {   // the middle one of three low cycles shows first, then the others
+                const Flags found = candidates(trial, most);
+                if (!found.contains(true)) break;
+                for (int k = 0; k < n; ++k) if (found[k]) trial[k] = true;
+            }
+            QVector<double> scatter;
+            for (int k = 0; k < n; ++k) {
+                from[k] = fromParabola(k, trial);
+                if (!trial[k] && std::isfinite(from[k])) scatter << std::abs(from[k]);
+            }
+            const double limit = std::max(scatter.isEmpty() ? 0.0 : 4 * 1.4826 * middle(scatter), 0.005);
+            Flags now(n, false);
+            for (int k = 0; k < n; ++k) now[k] = trial[k] && std::abs(from[k]) > limit;
+            if (now == off) break;
+            off = now;
         }
-        QVector<double> scatter, from(n);
+        return off;
+    };
+    // a good cycle between two pairs of low ones looks high beside them, but not beside seven neighbours a side: then the
+    // search is made with those, which finds the pairs
+    const auto wrong = [&](const Flags &off) {
+        Flags bad(n, false);
+        const Flags none(n, false);
         for (int k = 0; k < n; ++k) {
-            from[k] = fromParabola(k, trial);
-            if (!trial[k] && std::isfinite(from[k])) scatter << std::abs(from[k]);
+            Side l, r;
+            if (!off[k] || !sides(k, none, l, r, 7)) continue;
+            const double xl = middle(l.x), yl = middle(l.y);
+            const double wide = y[k] - (yl + (middle(r.y) - yl) * (x[k] - xl) / (middle(r.x) - xl));
+            bad[k] = wide * from[k] <= 0 || std::abs(wide) < std::abs(from[k]) / 4;
         }
-        const double limit = std::max(scatter.isEmpty() ? 0.0 : 4 * 1.4826 * middle(scatter), 0.005);
-        Flags now(n, false);
-        for (int k = 0; k < n; ++k) now[k] = trial[k] && std::abs(from[k]) > limit;
-        if (now == off) break;
-        off = now;
+        return bad;
+    };
+    Flags off = search(3);
+    if (const Flags bad = wrong(off); bad.contains(true)) {
+        const Flags other = search(7);
+        if (other.contains(true) && !wrong(other).contains(true)) off = other;
+        else for (int k = 0; k < n; ++k) off[k] = off[k] && !bad[k];
     }
     QVector<int> cycles;
     for (int k = 0; k < n; ++k) if (off[k]) cycles << int(x[k]);

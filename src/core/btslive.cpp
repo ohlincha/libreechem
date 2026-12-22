@@ -1275,7 +1275,7 @@ BtsStats BtsListener::stats() const {
 // the simulated cycler
 
 BtsTestKey BtsSimOptions::testKey(int channel) const {
-    return {{unitIp, (channel - 1) / 8 + 1, (channel - 1) % 8 + 1}, quint32(200 + channel)};
+    return {{unitIp, (channel - 1) / 8 + 1, (channel - 1) % 8 + 1}, quint32(200 + channel - (channel == sameTestChannel ? 1 : 0))};
 }
 
 QByteArray simulatedBtsCapture(const BtsSimOptions &o, StepVoltageLimits *limits, CyclePlan *plan) {

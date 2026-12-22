@@ -237,6 +237,10 @@ private slots:
             }
         for (const Cycles &at : {Cycles{4}, Cycles{38}, Cycles{37, 38}})
             for (double by : {0.02, 0.1, -0.02}) ok &= low(fade(40, 0.0004, linear), at, by, "ends");
+        // pairs with one good cycle between
+        for (const auto &shape : {std::function<double(int)>(linear), std::function<double(int)>([](int) { return 1.0; })})
+            for (const Cycles &at : {Cycles{20, 21, 23, 24}, Cycles{20, 21, 23}, Cycles{20, 22, 24}})
+                for (double by : {0.02, 0.1}) ok &= low(fade(40, 0.0004, shape), at, by, "pairs");
         // four in a row are a level of their own; the good cycles beside them are never named
         for (const auto &shape : {std::function<double(int)>(linear), std::function<double(int)>(knee)}) {
             auto y = fade(40, 0.0004, shape);

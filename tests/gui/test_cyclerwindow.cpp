@@ -413,14 +413,17 @@ private slots:
         QSettings().clear();
         Theme::apply(qApp, theme);
         BtsSimOptions o;
-        o.channels = 24, o.cycles = 30, o.protectionChannel = 5, o.silentChannel = 12;
+        o.channels = 24, o.cycles = 30, o.protectionChannel = 5, o.silentChannel = 12, o.sameTestChannel = 3;
         CyclePlan plan;
         const QByteArray capture = simulatedBtsCapture(o, nullptr, &plan);
         QFile f(home_.filePath("unknown.pcapng"));
         QVERIFY(f.open(QIODevice::WriteOnly) && f.write(capture) == capture.size());
         f.close();
         TestStore::setSimulated(false);
-        TestStore::setPlan(TestStore::id(o.testKey(3)), plan);
+        CyclerData known = cycled(1, 3);   // channel 1-3; 1-2 has the same test number
+        known.channel = btsChannelLabel(o.testKey(3).ch);
+        known.testId = int(o.testKey(3).testId);
+        TestStore::setPlan(TestStore::id(known), plan);   // as opening its .ndax does
         TestStore::setNoPlan(TestStore::id(o.testKey(4)));
         CyclerWindow w;
         w.show();
@@ -450,7 +453,8 @@ private slots:
         if (!shots.isEmpty()) QVERIFY(w.grab().save(QStringLiteral("%1/%2-schedule-unknown.png").arg(shots, theme)));
         QTest::mouseDClick(tile(w, "1-2"), Qt::LeftButton);
         QTRY_COMPARE_WITH_TIMEOUT(w.findChild<QLabel *>("timeLeft")->text(), ask, 5000);
-        // one channel's schedule does not serve another
+        // one channel's schedule does not serve another with the same test number
+        QVERIFY(shows(tile(w, "1-2"), "test 202") && shows(tile(w, "1-3"), "test 202"));
         QVERIFY(TestStore::plan(TestStore::id(o.testKey(2))).isEmpty());
         // the narrowest tiles there are
         w.findChild<QTabWidget *>("runTabs")->setCurrentIndex(0);

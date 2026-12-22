@@ -342,6 +342,7 @@ struct BtsSimOptions {
     double activeMassG = 0.008;   // mass assigned to each simulated cell for specific-capacity views
     int stopChannel = 1;          // this channel is stopped (0: none)
     int protectionChannel = 0;    // stops on protection after its first hour
+    int sameTestChannel = 0;      // has the test number of the channel before it, as BTS gives them
     int silentChannel = 0;        // stops sending after its first hour
     BtsTestKey testKey(int channel) const;
 };
