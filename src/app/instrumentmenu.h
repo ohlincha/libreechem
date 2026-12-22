@@ -48,6 +48,22 @@ public:
     // the user chose: (new, old); false refuses, and the menu goes back to the old one
     std::function<bool(const QString &to, const QString &from)> chosen;
 
+    // called before the list opens (a program whose instruments come and go lists them again: setInstruments)
+    std::function<void()> opening;
+
+    // the instruments between Files only and Simulator; the one selected stays, also when it is not among them
+    void setInstruments(const QList<QPair<QString, QString>> &instruments) {
+        const QString keep = key_, keepText = currentText();
+        while (count() > 2) removeItem(1);
+        bool there = keep == filesKey() || keep == simulatorKey();
+        for (const auto &i : instruments) {
+            insertItem(count() - 1, i.second, i.first);
+            there = there || i.first == keep;
+        }
+        if (!there) insertItem(count() - 1, keepText, keep);
+        put(keep);
+    }
+
     // set by the program (connected from elsewhere, a demonstration): no call to chosen
     void select(const QString &key) {
         byHand_ = true;
@@ -69,6 +85,11 @@ public:
         if (to == key_ || findData(to) < 0) return false;
         put(to);
         return true;
+    }
+
+    void showPopup() override {
+        if (opening) opening();
+        QComboBox::showPopup();
     }
 
 protected:
