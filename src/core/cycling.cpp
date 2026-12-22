@@ -304,23 +304,65 @@ static QVector<int> offTrend(const QVector<double> &x, const QVector<double> &y)
         }
         return off;
     };
-    // a good cycle between two pairs of low ones looks high beside them, but not beside seven neighbours a side: then the
-    // search is made with those, which finds the pairs
-    const auto wrong = [&](const Flags &off) {
+    // a good cycle between two pairs of low ones looks high beside them, but not against the trend through seven
+    // neighbours a side of which the third that fits worst is left out: then the search is made with seven, which finds
+    // the pairs
+    const auto wide = [&](int k) {
+        QVector<int> all;
+        for (int q = std::max(0, k - 7); q <= std::min(n - 1, k + 7); ++q) if (q != k) all << q;
+        const int kept = int(all.size()) - int(all.size()) / 3;
+        // first a straight line of medians (four low ones beside the cycle do not bend it), then parabolas
+        QVector<double> v;
+        for (int p = 0; p < all.size(); ++p)
+            for (int q = p + 1; q < all.size(); ++q) v << (y[all[q]] - y[all[p]]) / (x[all[q]] - x[all[p]]);
+        double b = middle(v), c = 0;
+        v.clear();
+        for (int q : all) v << y[q] - b * (x[q] - x[k]);
+        double a = middle(v);
+        for (int round = 0; round < 4; ++round) {
+            const auto miss = [&](int q) {
+                const double d = x[q] - x[k];
+                return std::abs(y[q] - (a + b * d + c * d * d));
+            };
+            std::stable_sort(all.begin(), all.end(), [&](int p, int q) { return miss(p) < miss(q); });
+            double s[5] = {}, t[3] = {};
+            for (int j = 0; j < kept; ++j) {
+                const double d = x[all[j]] - x[k];
+                double pw = 1;
+                for (int e = 0; e < 5; ++e, pw *= d) {
+                    s[e] += pw;
+                    if (e < 3) t[e] += pw * y[all[j]];
+                }
+            }
+            const double det = s[0] * (s[2] * s[4] - s[3] * s[3]) - s[1] * (s[1] * s[4] - s[2] * s[3]) + s[2] * (s[1] * s[3] - s[2] * s[2]);
+            if (!(std::abs(det) > 1e-9)) break;
+            a = (t[0] * (s[2] * s[4] - s[3] * s[3]) - s[1] * (t[1] * s[4] - t[2] * s[3]) + s[2] * (t[1] * s[3] - t[2] * s[2])) / det;
+            b = (s[0] * (t[1] * s[4] - t[2] * s[3]) - t[0] * (s[1] * s[4] - s[2] * s[3]) + s[2] * (s[1] * t[2] - s[2] * t[1])) / det;
+            c = (s[0] * (s[2] * t[2] - s[3] * t[1]) - s[1] * (s[1] * t[2] - s[2] * t[1]) + t[0] * (s[1] * s[3] - s[2] * s[2])) / det;
+        }
+        return y[k] - a;
+    };
+    const auto wrong = [&](const Flags &off) {   // (only a cycle by itself can be such a good one)
         Flags bad(n, false);
-        const Flags none(n, false);
         for (int k = 0; k < n; ++k) {
-            Side l, r;
-            if (!off[k] || !sides(k, none, l, r, 7)) continue;
-            const double xl = middle(l.x), yl = middle(l.y);
-            const double wide = y[k] - (yl + (middle(r.y) - yl) * (x[k] - xl) / (middle(r.x) - xl));
-            bad[k] = wide * from[k] <= 0 || std::abs(wide) < std::abs(from[k]) / 4;
+            if (!off[k] || (k > 0 && off[k - 1]) || (k + 1 < n && off[k + 1])) continue;
+            const double far = wide(k);
+            bad[k] = far * from[k] <= 0 || std::abs(far) < std::abs(from[k]) / 4;
         }
         return bad;
     };
-    Flags off = search(3);
+    const auto withoutSteps = [&](Flags off) {   // four or more in a row are a level of their own
+        for (int k = 0; k < n;) {
+            int end = k;
+            while (end < n && off[end]) ++end;
+            if (end - k > 3) for (int q = k; q < end; ++q) off[q] = false;
+            k = end + 1;
+        }
+        return off;
+    };
+    Flags off = withoutSteps(search(3));
     if (const Flags bad = wrong(off); bad.contains(true)) {
-        const Flags other = search(7);
+        const Flags other = withoutSteps(search(7));
         if (other.contains(true) && !wrong(other).contains(true)) off = other;
         else for (int k = 0; k < n; ++k) off[k] = off[k] && !bad[k];
     }

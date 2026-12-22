@@ -458,10 +458,15 @@ private slots:
         QVERIFY(TestStore::plan(TestStore::id(o.testKey(2))).isEmpty());
         // the narrowest tiles there are
         w.findChild<QTabWidget *>("runTabs")->setCurrentIndex(0);
-        w.resize(w.minimumSizeHint().width(), kHeight);
-        QTest::qWait(100);
-        auto *l = tile(w, "1-2")->findChild<QLabel *>("timeLeftMissing");
-        QVERIFY2(l->width() >= l->sizeHint().width(), qPrintable(QStringLiteral("%1 < %2").arg(l->width()).arg(l->sizeHint().width())));
+        for (int width = w.minimumSizeHint().width(); width < 2500; width += 15) {   // one, four and eight columns, at their narrowest
+            w.resize(width, kHeight);
+            QCoreApplication::processEvents();
+            QCOMPARE(scroll->horizontalScrollBar()->maximum(), 0);
+            for (const char *n : {"1-2", "1-4"}) {
+                auto *l = tile(w, n)->findChild<QLabel *>("timeLeftMissing");
+                QVERIFY2(l->fontMetrics().horizontalAdvance(l->text()) <= l->width(), qPrintable(QStringLiteral("%1 at %2").arg(l->text()).arg(width)));
+            }
+        }
         button(w, "stop")->click();
         QTRY_VERIFY_WITH_TIMEOUT(menu(w)->isEnabled(), 10000);
     }

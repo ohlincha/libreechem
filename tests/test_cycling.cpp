@@ -237,6 +237,13 @@ private slots:
             }
         for (const Cycles &at : {Cycles{4}, Cycles{38}, Cycles{37, 38}})
             for (double by : {0.02, 0.1, -0.02}) ok &= low(fade(40, 0.0004, linear), at, by, "ends");
+        for (int c = 32; c <= 38; ++c) ok &= low(fade(40, 0.0004, knee), {c}, 0.025, "steep part of the knee");
+        {   // a step of six cycles beside two pairs: the pairs at most
+            auto y = fade(40, 0.0004, linear);
+            for (int c : {10, 11, 13, 14}) y[c - 1] -= 0.05;
+            for (int c = 20; c <= 25; ++c) y[c - 1] -= 0.1;
+            for (int c : outliers(y)) QVERIFY2(QVector<int>({10, 11, 13, 14}).contains(c), qPrintable(QString::number(c)));
+        }
         // pairs with one good cycle between
         for (const auto &shape : {std::function<double(int)>(linear), std::function<double(int)>([](int) { return 1.0; })})
             for (const Cycles &at : {Cycles{20, 21, 23, 24}, Cycles{20, 21, 23}, Cycles{20, 22, 24}})
@@ -245,9 +252,11 @@ private slots:
         for (const auto &shape : {std::function<double(int)>(linear), std::function<double(int)>(knee)}) {
             auto y = fade(40, 0.0004, shape);
             for (int c = 20; c <= 23; ++c) y[c - 1] -= c == 21 ? 0.12 : 0.1;
-            for (int c : outliers(y)) QVERIFY2(c >= 20 && c <= 23, qPrintable(QString::number(c)));
+            const Cycles lower = outliers(y);
+            QVERIFY(lower.isEmpty() || lower == Cycles{21});
             for (int c = 24; c <= 40; ++c) y[c - 1] += 0.1;
-            for (int c : outliers(y)) QVERIFY2(c >= 20 && c <= 23, qPrintable(QString::number(c)));
+            const Cycles stepped = outliers(y);
+            QVERIFY(stepped.isEmpty() || stepped == Cycles{21});
         }
         {
             auto y = fade(40, 0.0, knee);

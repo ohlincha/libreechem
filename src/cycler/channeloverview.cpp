@@ -171,7 +171,8 @@ public:
         energy_ = label(layout, 3, 1, false);
         cycles_ = label(layout, 4, 0, false);
         left_ = label(layout, 4, 1, false);
-        missing_ = label(layout, 4, 0, false, 2);   // in the place of both
+        missing_ = make<ElidedLabel>(fontSize_, false);   // in the place of both
+        layout->addWidget(missing_, 4, 0, 1, 2);
         missing_->setObjectName(QStringLiteral("timeLeftMissing"));
         missing_->setStyleSheet(QStringLiteral("color: %1").arg(staleTextColor.name()));
         missing_->hide();
@@ -402,7 +403,7 @@ void ChannelOverview::rebuildTiles() {
 
 void ChannelOverview::resizeEvent(QResizeEvent *event) {
     QWidget::resizeEvent(event);
-    const int fit = (event->size().width() - 40) / 215;
+    const int fit = (event->size().width() - 40) / 225;
     const int columns = fit >= 8 ? 8 : std::clamp(fit, 1, 4);
     if (columns == columns_) return;
     columns_ = columns;

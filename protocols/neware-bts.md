@@ -176,7 +176,8 @@ channels ran different schedules (other step numbers and types: e.g. one at a co
 at a CCCV charge as step 4 of its schedule; or a CC against a CCCV charge at the same step), some also on sub-units of the
 same unit. The .ndax files with a shared number say the same: one group of three had schedules of 6, 41 and 46 steps, and
 two pairs started two minutes apart had the same steps at different currents (each set for its cell's mass).
-A schedule is therefore kept per channel and test, and one channel's .ndax is never used for another's.
+Another pair (started within a minute, from one schedule file) had the same steps throughout, so equal numbers may mean one
+schedule, but do not have to. A schedule is therefore kept per channel and test, and one channel's .ndax is never used for another's.
 
 ## Naming
 

@@ -493,6 +493,7 @@ void CyclerWindow::openFiles(const QStringList &paths, bool join) {
             labelRuns();
         }
     }
+    if (!join && session_ && !liveTimer_->isActive()) pollLive();   // a schedule read, or none: said on the overview at once
     if (!parts.isEmpty()) {
         const CyclerData joined = joinRuns(parts);
         auto *view = addRun(QFileInfo(used.first()).completeBaseName());
