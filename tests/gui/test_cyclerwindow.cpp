@@ -8,6 +8,7 @@
 #include <QSettings>
 #include <QStandardPaths>
 #include <QTabWidget>
+#include <QTemporaryDir>
 #include <QtTest>
 
 class CyclerWindowTest : public QObject {
@@ -15,9 +16,14 @@ class CyclerWindowTest : public QObject {
     static InstrumentMenu *menu(CyclerWindow &w) { return static_cast<InstrumentMenu *>(w.findChild<QComboBox *>("instrumentMenu")); }
     static QPushButton *button(QWidget &w, const QString &name) { return w.findChild<QPushButton *>(name); }
 
+    QTemporaryDir home_;
+
 private slots:
     void initTestCase() {
         QStandardPaths::setTestModeEnabled(true);
+        QVERIFY(home_.isValid());   // the runs are saved under Documents: not in the user's
+        qputenv("HOME", home_.path().toUtf8());
+        qputenv("XDG_CONFIG_HOME", home_.path().toUtf8());
         QCoreApplication::setOrganizationName("LibreCyclerTest");
         QSettings().clear();
         qputenv("LIBRECYCLER_SIM_SPEED", "0");

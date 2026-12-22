@@ -183,7 +183,7 @@ void CalibrationDialog::refresh() {
     }
     ranges_->setFixedHeight(ranges_->horizontalHeader()->height() + 9 * ranges_->rowHeight(0) + 4);
     QString why;
-    if (!inst_) why = QStringLiteral("Connect the instrument or the simulator.");
+    if (!inst_) why = QStringLiteral("Connect the instrument, or choose the simulator, at the top left of the window.");
     else if (!inst_->simulated() && !device(inst_)) why = QStringLiteral("This instrument has no current-range calibration.");
     else if (!inst_->simulated() && !echem::G1010Instrument::experimentsEnabled())
         why = QStringLiteral("Measurements on the Interface 1010E are not available in this version.");

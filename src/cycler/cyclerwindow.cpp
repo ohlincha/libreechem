@@ -424,7 +424,8 @@ void CyclerWindow::updateBanner() {
     case RunSource::Replay: simBanner_->setText(QStringLiteral("REPLAY")); break;
     case RunSource::File: break;
     }
-    simBanner_->setVisible(source != RunSource::File);
+    // LISTENING only while it does; simulated and replayed data keep their label as long as they are shown
+    simBanner_->setVisible(source != RunSource::File && (source != RunSource::Live || liveRunning()));
 }
 
 void CyclerWindow::openFiles(const QStringList &paths, bool join) {
@@ -593,8 +594,8 @@ void CyclerWindow::updateButtons() {
     for (QWidget *w : {static_cast<QWidget *>(instrument_), static_cast<QWidget *>(simKind_), static_cast<QWidget *>(simSpeed_)})
         w->setEnabled(!run && !listening);
     if (replayAct_) replayAct_->setEnabled(!run && !listening);
-    cell_->setReadOnly(run || session_ || !simulatedCell());
-    cell_->setPlaceholderText(session_ ? QStringLiteral("Multiple channels")
+    cell_->setReadOnly(run || listening || !simulatedCell());
+    cell_->setPlaceholderText(session_ && !simulatedCell() ? QStringLiteral("Multiple channels")
                               : files || simulatedCell() ? QStringLiteral("Cell name") : QStringLiteral("From the cycler"));
 }
 
@@ -607,7 +608,7 @@ void CyclerWindow::sourceChanged() {
     simBox_->setVisible(sim);
     if (auto *f = qobject_cast<QFormLayout *>(simBox_->layout())) showFormRow(f, simSpeed_, !cell);
     scheduleBox_->setVisible(cell);
-    liveBox_->setVisible(!sim && (session_ || !instrument_->filesOnly()));   // (the simulator's settings say what it plays)
+    liveBox_->setVisible(instrument_->key() == kBts || (!sim && session_ && session_->options().source != LiveSession::Simulated));   // (the simulator's settings say what it plays)
     showFormRow(liveDetails_, liveSource_, session_ != nullptr);
     showFormRow(liveDetails_, liveRec_, session_ && session_->options().source == LiveSession::Network);
     showFormRow(liveDetails_, liveUnknown_, session_ && !session_->stats().unknown.isEmpty());
@@ -678,7 +679,10 @@ void CyclerWindow::startSession(const LiveSession::Options &options) {
     // the menu shows what runs, also when started from File or the command line (a replay is a file)
     instrument_->select(o.source == LiveSession::Network     ? kBts
                         : o.source == LiveSession::Simulated ? InstrumentMenu::simulatorKey() : InstrumentMenu::filesKey());
-    if (o.source == LiveSession::Simulated) simKind_->setCurrentIndex(simKind_->findData(o.sim.channels));
+    if (o.source == LiveSession::Simulated) {
+        if (simKind_->findData(o.sim.channels) < 0) simKind_->addItem(QStringLiteral("%1 channels").arg(o.sim.channels), o.sim.channels);
+        simKind_->setCurrentIndex(simKind_->findData(o.sim.channels));
+    }
     sourceChanged();
     pendingChannel_ = qEnvironmentVariable("LIBRECYCLER_CHANNEL");
     sessionEmpty_ = o.source == LiveSession::Network ? QStringLiteral("Waiting for channels on port %1.").arg(o.port)
@@ -819,6 +823,7 @@ void CyclerWindow::pollLive() {
                             : o.source == LiveSession::Simulated
                                 ? (finished ? QStringLiteral("Simulation finished") : QStringLiteral("Simulation stopped"))
                                 : (finished ? QStringLiteral("Replay finished") : QStringLiteral("Replay stopped"));
+        updateBanner();
         statusLeft_->setText(e.isEmpty() ? end : QStringLiteral("Stopped: %1").arg(e));
         if (ch.isEmpty()) {
             sessionEmpty_ = e.isEmpty() ? QStringLiteral("No channels heard.") : e;

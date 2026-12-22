@@ -504,6 +504,7 @@ void MainWindow::showCalibration(const QString &mode) {
 }
 
 void MainWindow::disconnectInstrument() {
+    usbMissing_ = 0;
     if (!inst_) return;
     echem::traffic('.', QStringLiteral("disconnected from %1").arg(inst_->name()));
     inst_.reset();

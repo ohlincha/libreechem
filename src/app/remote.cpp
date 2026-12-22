@@ -562,12 +562,14 @@ QJsonObject RemoteControl::handle(const QJsonObject &req) {
             o[QStringLiteral("items")] = items;
             return o;
         }
+        if (QApplication::activeModalWidget()) return fail(QStringLiteral("a dialog is open: close it first"));
         if (!pick->isEnabled()) return fail(QStringLiteral("the instrument cannot be changed now (a measurement runs?)"));
         flash(pick);
         const QString key = pick->itemData(hit).toString();
         QPointer<QWidget> window = window_;
-        QTimer::singleShot(0, this, [window, pick, key] {
-            if (!window) return;
+        QPointer<QWidget> there = pick;
+        QTimer::singleShot(0, this, [window, there, pick, key] {
+            if (!window || !there || !pick->isEnabled() || QApplication::activeModalWidget()) return;
             pick->choose(key);
             if (pick->key() != key) return;
             for (QAbstractButton *b : window->findChildren<QAbstractButton *>())   // files and the simulator show none

@@ -4,6 +4,7 @@
 // Choosing never connects to an instrument by itself: the program shows its Connect button for that. An instrument
 // found without sending it anything (setDetected) is selected as long as the user has not chosen.
 // One file, identical in all programs (Qt 5.6 to 6).
+#include <QAbstractItemView>
 #include <QComboBox>
 #include <QKeyEvent>
 #include <QList>
@@ -66,6 +67,7 @@ public:
 
     // set by the program (connected from elsewhere, a demonstration): no call to chosen
     void select(const QString &key) {
+        if (findData(key) < 0) return;
         byHand_ = true;
         put(key);
     }
@@ -87,6 +89,12 @@ public:
         return true;
     }
 
+    // the open list again at its new size, when the instruments changed under it
+    void reopen() {
+        if (!view()->isVisible()) return;
+        hidePopup();
+        QComboBox::showPopup();
+    }
     void showPopup() override {
         if (opening) opening();
         QComboBox::showPopup();
