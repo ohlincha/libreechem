@@ -34,7 +34,7 @@ public:
             const QString to = currentData().toString(), from = key_;
             const bool byHand = byHand_;
             byHand_ = true;
-            if (to == from) return;
+            if (to == from) return keep(to);   // a detected one, now chosen
             key_ = to;
             if (chosen && !chosen(to, from)) {   // refused: back to what it was
                 byHand_ = byHand;
@@ -78,11 +78,12 @@ public:
     }
 
     // set by the program (connected from elsewhere, a demonstration): no call to chosen
-    void select(const QString &key) {
+    // (remembered false: shown now, but the choice kept for the next start stays)
+    void select(const QString &key, bool remembered = true) {
         if (findData(key) < 0) return;
         byHand_ = true;
         put(key);
-        if (key != filesKey()) keep(key);   // (files only here: a simulator that has gone, not a choice)
+        if (remembered && key != filesKey()) keep(key);   // (files only here: a simulator that has gone, not a choice)
     }
     // as if the user chose it
     void choose(const QString &key) {
