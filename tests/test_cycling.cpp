@@ -218,21 +218,46 @@ private slots:
                     QCOMPARE(outliers(y), Cycles{});
                 }
             }
+        const auto low = [&](const QVector<double> &good, const Cycles &at, double by, const char *what) {
+            auto y = good;
+            for (int c : at) y[c - 1] -= by;
+            const Cycles found = outliers(y);
+            if (found != at) qWarning() << what << good.size() << "cycles, by" << by << "at" << at << "found" << found;
+            return found == at;
+        };
+        bool ok = true;
         for (double noise : {0.0, 0.0004, 0.002})   // a short test: the low cycles are a large part of it
-            for (const Cycles &at : {Cycles{6}, Cycles{6, 7}, Cycles{6, 7, 8}, Cycles{5, 6}}) {
-                auto y = fade(12, noise, linear);
-                for (int c : at) y[c - 1] -= 0.1;
-                const Cycles found = outliers(y);
-                if (found != at) qWarning() << "short, noise" << noise << "at" << at << "found" << found;
-                QCOMPARE(found, at);
+            for (int n : {9, 10, 12})
+                for (const Cycles &at : {Cycles{5}, Cycles{5, 6}, Cycles{5, 6, 7}}) ok &= low(fade(n, noise, linear), at, 0.1, "short");
+        // in the bend of a knee, and near the ends
+        for (const Cycles &at : {Cycles{28}, Cycles{31}, Cycles{36}, Cycles{37}, Cycles{27, 28}, Cycles{33, 34}, Cycles{27, 28, 29}, Cycles{31, 32, 33}})
+            for (double by : {0.05, 0.1, 0.3}) {
+                if (at.size() == 3 && at[0] == 31 && by < 0.1) continue;   // three in a row, 5 % low, where the knee falls 5 % too: not told apart
+                ok &= low(fade(40, 0.0004, knee), at, by, "knee");
             }
+        for (const Cycles &at : {Cycles{4}, Cycles{38}, Cycles{37, 38}})
+            for (double by : {0.02, 0.1, -0.02}) ok &= low(fade(40, 0.0004, linear), at, by, "ends");
+        // four in a row are a level of their own; the good cycles beside them are never named
+        for (const auto &shape : {std::function<double(int)>(linear), std::function<double(int)>(knee)}) {
+            auto y = fade(40, 0.0004, shape);
+            for (int c = 20; c <= 23; ++c) y[c - 1] -= c == 21 ? 0.12 : 0.1;
+            for (int c : outliers(y)) QVERIFY2(c >= 20 && c <= 23, qPrintable(QString::number(c)));
+            for (int c = 24; c <= 40; ++c) y[c - 1] += 0.1;
+            for (int c : outliers(y)) QVERIFY2(c >= 20 && c <= 23, qPrintable(QString::number(c)));
+        }
+        {
+            auto y = fade(40, 0.0, knee);
+            for (int c = 30; c <= 40; ++c) y[c - 1] += 0.1;
+            QCOMPARE(outliers(y), Cycles{});
+        }
+        QVERIFY(ok);
         // random scatter of 0.5 %: a false alarm is rare
         std::mt19937 rng(20261222);
         const auto normal = [&] {   // the same on every platform (std::normal_distribution is not)
             const double u = (rng() + 1.0) / 4294967297.0, v = rng() / 4294967296.0;
             return std::sqrt(-2 * std::log(u)) * std::cos(2 * M_PI * v);
         };
-        for (int n : {12, 40, 100}) {
+        for (int n : {9, 12, 40, 100}) {
             int alarms = 0;
             for (int run = 0; run < 200; ++run) {
                 QVector<double> y;

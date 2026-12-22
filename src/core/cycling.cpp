@@ -212,68 +212,96 @@ CyclingDetail::RateFit fitRateCapability(const QVector<CyclingDetail::RateLevel>
 }
 
 // The cycles that lie off the trend of the cycles around them (not off one global curve: a steep start is no outlier).
-// Each cycle is set against the median of its three nearest neighbours on either side, so a low neighbour does not make
-// it look high, and it is off only if both sides (carried on to it) say so in the same direction: at a step in the capacity (or in a steep
-// stretch) a cycle agrees with one of its sides. Cycles found are left out as neighbours and the rest judged again, so
-// two or three low cycles in a row are found together. Four or more in a row are a step, not single cycles.
-// In a strongly bent stretch that straight-line reading is a little off, so each cycle found is checked once more
-// against a parabola through its six nearest neighbours that were not found (least squares).
+// First, each cycle is set against its three nearest neighbours on either side (their median, carried on to it along
+// their own slope), so a low neighbour does not make it look high, and it is a candidate only if both sides say so in
+// the same direction: at a step in the capacity a cycle agrees with one of its sides. Then each candidate is held
+// against a parabola through its six nearest neighbours that are no candidates (least squares), which follows a bent
+// stretch. The ones found are left out as neighbours and the rest judged again, so two or three low cycles in a row
+// are found together; four or more in a row are a step, not single cycles.
 // Off: more than four robust standard deviations of the scatter, and more than 0.5 % of the reference capacity.
 static QVector<int> offTrend(const QVector<double> &x, const QVector<double> &y) {
     const int n = int(x.size());
-    QVector<bool> off(n, false);
-    for (bool more = true; more;) {
-        more = false;
+    using Flags = QVector<bool>;
+    const auto middle = [](QVector<double> v) {
+        std::sort(v.begin(), v.end());
+        const int m = int(v.size());
+        return m % 2 ? v[m / 2] : (v[m / 2 - 1] + v[m / 2]) / 2;
+    };
+    // up to three neighbours on each side of k that are not left out: the left ones in l, the right ones in r
+    struct Side { QVector<double> x, y; };
+    const auto sides = [&](int k, const Flags &out, Side &l, Side &r) {
+        for (int q = k - 1; q >= 0 && l.x.size() < 3; --q) if (!out[q]) l.x << x[q], l.y << y[q];
+        for (int q = k + 1; q < n && r.x.size() < 3; ++q) if (!out[q]) r.x << x[q], r.y << y[q];
+        return l.x.size() >= 2 && r.x.size() >= 2;   // the ends of the stretch: no trend on both sides to judge by
+    };
+    const auto candidates = [&](const Flags &out) {
         struct Judged { int k; double joint; bool bothSides; };
         QVector<Judged> judged;
         QVector<double> scatter;
         for (int k = 0; k < n; ++k) {
-            if (off[k]) continue;
-            QVector<double> lx, ly, rx, ry;
-            for (int q = k - 1; q >= 0 && lx.size() < 3; --q) if (!off[q]) lx << x[q], ly << y[q];
-            for (int q = k + 1; q < n && rx.size() < 3; ++q) if (!off[q]) rx << x[q], ry << y[q];
-            if (lx.size() < 2 || rx.size() < 2) continue;   // the ends of the stretch: no trend on both sides to judge by
-            const double xl = median(lx), yl = median(ly), xr = median(rx), yr = median(ry);
-            const double joint = y[k] - (yl + (yr - yl) * (x[k] - xl) / (xr - xl));
-            QVector<double> slopes;   // the trend within the two sides, not across the cycle judged (or a step there)
-            for (int q = 1; q < lx.size(); ++q) slopes << (ly[q] - ly[q - 1]) / (lx[q] - lx[q - 1]);
-            for (int q = 1; q < rx.size(); ++q) slopes << (ry[q] - ry[q - 1]) / (rx[q] - rx[q - 1]);
-            const double slope = median(slopes);
+            Side l, r;
+            if (out[k] || !sides(k, out, l, r)) continue;
+            // how far y[k] lies from the side's median carried on to it, along the flattest slope between two of its
+            // cycles (one low cycle among them bends the other slopes)
+            const auto from = [&](const Side &s) {
+                double slope = INFINITY;
+                for (int p = 0; p < s.x.size(); ++p)
+                    for (int q = p + 1; q < s.x.size(); ++q) {
+                        const double b = (s.y[q] - s.y[p]) / (s.x[q] - s.x[p]);
+                        if (std::abs(b) < std::abs(slope)) slope = b;
+                    }
+                return y[k] - middle(s.y) - slope * (x[k] - middle(s.x));
+            };
+            const double left = from(l), right = from(r), xl = middle(l.x), yl = middle(l.y);
+            const double joint = y[k] - (yl + (middle(r.y) - yl) * (x[k] - xl) / (middle(r.x) - xl));
             const auto agrees = [&](double side) { return joint * side > 0 && std::abs(side) > std::abs(joint) / 2; };
-            const double left = y[k] - yl - slope * (x[k] - xl), right = y[k] - yr - slope * (x[k] - xr);
+            judged << Judged{k, joint, agrees(left) && agrees(right)};
             // the scatter from the side a cycle agrees with best: beside low cycles, and at a step, that is the good side
             scatter << std::min({std::abs(joint), std::abs(left), std::abs(right)});
-            judged << Judged{k, joint, agrees(left) && agrees(right)};
         }
-        if (scatter.isEmpty()) break;
-        const double limit = std::max(11 * median(scatter), 0.005);   // a first choice; the parabola below decides
-        for (const Judged &j : judged)
-            if (j.bothSides && std::abs(j.joint) > limit) off[j.k] = more = true;
-    }
-    const auto fromParabola = [&](int k) {   // how far y[k] lies from the parabola through its neighbours; NaN: too few
-        QVector<double> nx, ny;
-        for (int q = k - 1, m = 0; q >= 0 && m < 3; --q) if (!off[q]) nx << x[q] - x[k], ny << y[q], ++m;
-        const int left = int(nx.size());
-        for (int q = k + 1, m = 0; q < n && m < 3; ++q) if (!off[q]) nx << x[q] - x[k], ny << y[q], ++m;
-        if (left < 2 || nx.size() - left < 2) return kNaN;
+        Flags found(n, false);
+        if (scatter.isEmpty()) return found;
+        // a generous first choice; the parabola decides. In a short stretch up to half of the cycles judged may be low
+        std::sort(scatter.begin(), scatter.end());
+        const double limit = std::max(scatter.size() <= 12 ? 17 * scatter[(scatter.size() - 1) / 3] : 11 * middle(scatter), 0.005);
+        for (const Judged &j : judged) found[j.k] = j.bothSides && std::abs(j.joint) > limit;
+        return found;
+    };
+    const auto fromParabola = [&](int k, const Flags &out) {   // NaN: too few neighbours
+        Side l, r;
+        if (!sides(k, out, l, r)) return kNaN;
+        const QVector<double> nx = l.x + r.x, ny = l.y + r.y;
         double s1 = 0, s2 = 0, s3 = 0, s4 = 0, t0 = 0, t1 = 0, t2 = 0;
         const double s0 = double(nx.size());
         for (int q = 0; q < nx.size(); ++q) {
-            const double d = nx[q], d2 = d * d;
+            const double d = nx[q] - x[k], d2 = d * d;
             s1 += d, s2 += d2, s3 += d2 * d, s4 += d2 * d2, t0 += ny[q], t1 += d * ny[q], t2 += d2 * ny[q];
         }
         const double det = s0 * (s2 * s4 - s3 * s3) - s1 * (s1 * s4 - s2 * s3) + s2 * (s1 * s3 - s2 * s2);
         const double at0 = t0 * (s2 * s4 - s3 * s3) - s1 * (t1 * s4 - t2 * s3) + s2 * (t1 * s3 - t2 * s2);
         return y[k] - at0 / det;   // its value at the cycle itself (Cramer's rule)
     };
-    QVector<double> scatter, from(n);
-    for (int k = 0; k < n; ++k) {
-        from[k] = fromParabola(k);
-        if (!off[k] && std::isfinite(from[k])) scatter << std::abs(from[k]);
+    Flags off(n, false);
+    for (int pass = 0; pass < 6; ++pass) {
+        Flags trial = off;
+        for (int more = 0; more < 4; ++more) {   // the middle one of three low cycles shows first, then the others
+            const Flags found = candidates(trial);
+            if (!found.contains(true)) break;
+            for (int k = 0; k < n; ++k) if (found[k]) trial[k] = true;
+        }
+        QVector<double> scatter, from(n);
+        for (int k = 0; k < n; ++k) {
+            from[k] = fromParabola(k, trial);
+            if (!trial[k] && std::isfinite(from[k])) scatter << std::abs(from[k]);
+        }
+        const double limit = std::max(scatter.isEmpty() ? 0.0 : 4 * 1.4826 * middle(scatter), 0.005);
+        Flags now(n, false);
+        for (int k = 0; k < n; ++k) now[k] = trial[k] && std::abs(from[k]) > limit;
+        if (now == off) break;
+        off = now;
     }
-    const double limit = std::max(scatter.isEmpty() ? 0.0 : 4 * 1.4826 * median(scatter), 0.005);
     QVector<int> cycles;
-    for (int k = 0; k < n; ++k) if (off[k] && std::abs(from[k]) > limit) cycles << int(x[k]);
+    for (int k = 0; k < n; ++k) if (off[k]) cycles << int(x[k]);
     return cycles;
 }
 

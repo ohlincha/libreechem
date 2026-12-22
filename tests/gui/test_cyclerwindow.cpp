@@ -71,7 +71,7 @@ class CyclerWindowTest : public QObject {
     // a test of n cycles, numbered from first: rest, constant-current charge, rest, discharge
     static CyclerData cycled(int first, int n) {
         CyclerData d;
-        d.activeMassG = 0.0125;
+        d.activeMassG = 0.123456;
         double t = 0;
         int count = 0;
         const auto rec = [&](int c, int step, CycStep k, double st, double v, double i, double qc, double qd) {
@@ -351,9 +351,9 @@ private slots:
                 auto *tree = run->findChild<QTreeWidget *>("cycleTree");
                 QCOMPARE(tree->header()->length(), tree->viewport()->width());
                 for (auto at = tree->indexAt({2, 2}); at.isValid(); at = tree->indexBelow(at))
-                    for (int col = 1; col < tree->columnCount(); ++col)
+                    for (int col = 0; col < tree->columnCount(); ++col)
                         if (tree->visualRect(at).top() < tree->viewport()->height() && !tree->isColumnHidden(col) &&
-                            tree->sizeHintForIndex(at.siblingAtColumn(col)).width() > tree->columnWidth(col))
+                            tree->sizeHintForIndex(at.siblingAtColumn(col)).width() > tree->visualRect(at.siblingAtColumn(col)).width())
                             QFAIL(qPrintable(QStringLiteral("%1: \"%2\" is cut").arg(name, at.siblingAtColumn(col).data().toString())));
                 auto *values = run->findChild<QTableWidget *>();
                 for (int r = 0; r < values->rowCount(); ++r)

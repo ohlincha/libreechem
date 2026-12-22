@@ -193,7 +193,7 @@ RunView::RunView(const QString &name, bool live, QWidget *parent) : QWidget(pare
     tree_->header()->setSectionResizeMode(QHeaderView::Stretch);
     tree_->header()->setSectionResizeMode(0, QHeaderView::Interactive);
     for (int col : {6, 7}) tree_->header()->setSectionResizeMode(col, QHeaderView::ResizeToContents);   // the longest texts
-    tree_->setColumnWidth(0, 150);
+    tree_->setColumnWidth(0, 160);
     for (int k = 1; k < tree_->columnCount(); ++k)
         tree_->headerItem()->setTextAlignment(k, Qt::AlignRight | Qt::AlignVCenter);
     tree_->headerItem()->setToolTip(6, QStringLiteral("Charge / discharge time per cycle, elapsed time per step."));
@@ -225,6 +225,7 @@ RunView::RunView(const QString &name, bool live, QWidget *parent) : QWidget(pare
     mass_ = decimal(this, 0, 100000, 0, QStringLiteral(" mg"));
     mass_->setSpecialValueText(QStringLiteral("Unknown"));
     mass_->setToolTip(QStringLiteral("Mass of active material for specific capacity."));
+    mass_->setMinimumWidth(116);   // "123.456 mg"
     controls->addWidget(mass_);
     // Enter, Escape or a click anywhere else leaves the field (12-19: "if you click on it you can't get out")
     connect(mass_, &QDoubleSpinBox::editingFinished, mass_, [this] { mass_->clearFocus(); });
