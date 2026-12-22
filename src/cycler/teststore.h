@@ -23,7 +23,7 @@ QString cellName(const QString &id, const QString &barcode);   // the name typed
 echem::CyclePlan plan(const QString &id);
 void setPlan(const QString &id, const echem::CyclePlan &plan);
 
-// asks for the name; false if cancelled. where: "1-6, test 280"
+// asks for the name; false if cancelled. where: "1-6, test 123"
 bool ask(QWidget *parent, const QString &id, const QString &where, const QString &barcode);
 }  // namespace TestStore
 
