@@ -9,6 +9,7 @@
 class MeasureView;
 class Page;
 class QComboBox;
+class InstrumentMenu;
 class QFrame;
 class Runner;
 class SetupView;
@@ -36,6 +37,7 @@ public:
     bool saveReportTo(const QString &path);                 // pdf or txt by the extension
     void showTab(int i);
     void showView(int v);              // 0 Set up, 1 Measure, 2 Results
+    void disconnectInstrument();
     void connectSimulator();           // for screenshots and the menu
     void startRun();
     void selectSetup(int entry);       // the Set up view's method (methodEntries() order)
@@ -82,12 +84,11 @@ private:
     QVector<QPushButton *> seg_;
     SetupView *setup_;
     MeasureView *measure_;
-    QComboBox *instrumentBox_;
+    InstrumentMenu *instrumentBox_;
     bool usbFound_ = false;
     int usbMissing_ = 0;      // connected, but not on USB at this many checks in a row
     std::function<void()> check_;   // looks for the 1010E (sets usbFound_)   // the 1010E plugged in and on (checked every 3 s while not connected)
     QPushButton *connect_;
-    QAction *toUsb_ = nullptr, *toSim_ = nullptr, *off_ = nullptr;   // Instrument menu: connect, disconnect
     QLabel *pill_, *sim_, *commLeft_, *commRight_;
     std::shared_ptr<echem::Instrument> inst_;
     Runner *runner_ = nullptr;

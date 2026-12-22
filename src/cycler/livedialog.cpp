@@ -32,7 +32,6 @@ QString defaultDir() {
     }
     return {};
 }
-constexpr int kSim = -8;   // the source entry of the simulated cycler
 }  // namespace
 
 LiveDialog::LiveDialog(QWidget *parent) : QDialog(parent) {
@@ -63,8 +62,6 @@ LiveDialog::LiveDialog(QWidget *parent) : QDialog(parent) {
         ifs_ = LiveCapture::interfaces(&why);
         for (int k = 0; k < ifs_.size(); ++k) source_->addItem(ifs_[k].label, k);
     }
-    source_->addItem(QStringLiteral("Simulated cycler · 8 channels"), kSim);
-    source_->addItem(QStringLiteral("Simulated cycler · 24 channels"), -24);
     found_ = new QLabel(this);
     found_->setProperty("role", "muted");
     found_->setWordWrap(true);
@@ -99,29 +96,22 @@ LiveDialog::LiveDialog(QWidget *parent) : QDialog(parent) {
                                             : how.startsWith(QLatin1String("found")) ? QStringLiteral("Found automatically.")
                                                                                      : how);
     }
-    speed_ = new QComboBox(this);
-    for (const auto &[name, v] : {std::pair{"× 60", 60.0}, {"× 600", 600.0}, {"× 3600", 3600.0}, {"As fast as possible", 0.0}})
-        speed_->addItem(QString::fromUtf8(name), v);
-    speed_->setCurrentIndex(1);
     f->addRow(QStringLiteral("Source"), source_);
     f->addRow(QString(), found_);
     f->addRow(QStringLiteral("Port"), port_);
     f->addRow(QStringLiteral("Recording folder"), dirRow);
     f->addRow(QStringLiteral("BTS folder"), btsRow);
     f->addRow(QString(), btsNote_);
-    f->addRow(QStringLiteral("Speed"), speed_);
-    dirLabel_ = qobject_cast<QLabel *>(f->labelForField(dirRow));
-    speedLabel_ = qobject_cast<QLabel *>(f->labelForField(speed_));
-    btsLabel_ = qobject_cast<QLabel *>(f->labelForField(btsRow));
     l->addLayout(f);
 
     auto *bb = new QDialogButtonBox(this);
     start_ = bb->addButton(QStringLiteral("Start listening"), QDialogButtonBox::AcceptRole);
+    start_->setEnabled(!ifs_.isEmpty());
     bb->addButton(QDialogButtonBox::Cancel);
     l->addSpacing(6);
     l->addWidget(bb);
     connect(bb, &QDialogButtonBox::accepted, this, [this] {
-        if ((!simulated() && !localBtsPath(recordDir())) ||
+        if (!localBtsPath(recordDir()) ||
             (!bts_->text().trimmed().isEmpty() && !localBtsPath(bts_->text().trimmed()))) {
             btsNote_->setText(QStringLiteral("Choose local folders."));
             return;
@@ -129,7 +119,7 @@ LiveDialog::LiveDialog(QWidget *parent) : QDialog(parent) {
         QSettings().setValue(QStringLiteral("live/port"), port_->value());
         QSettings().setValue(QStringLiteral("live/recordDir"), dir_->text().trimmed());
         QSettings().setValue(QStringLiteral("live/btsDir"), bts_->text().trimmed());
-        if (!simulated()) QSettings().setValue(QStringLiteral("live/iface"), iface());
+        QSettings().setValue(QStringLiteral("live/iface"), iface());
         accept();
     });
     connect(bb, &QDialogButtonBox::rejected, this, &QDialog::reject);
@@ -148,7 +138,6 @@ LiveDialog::LiveDialog(QWidget *parent) : QDialog(parent) {
                                                           "files are looked at.")
                                          : QStringLiteral("Set by hand."));
     });
-    connect(source_, &QComboBox::currentIndexChanged, this, &LiveDialog::sourceChanged);
     connect(source_, &QComboBox::activated, this, [this] { sourceChosen_ = true; });
     connect(port_, &QSpinBox::editingFinished, this, &LiveDialog::probe);
 
@@ -156,9 +145,8 @@ LiveDialog::LiveDialog(QWidget *parent) : QDialog(parent) {
     const QString last = QSettings().value(QStringLiteral("live/iface")).toString();
     for (int k = 0; k < ifs_.size(); ++k)
         if (ifs_[k].name == last) source_->setCurrentIndex(k);
-    if (qEnvironmentVariableIsSet("LIBRECYCLER_SIM_SOURCE")) source_->setCurrentIndex(source_->count() - 2);
-    sourceChanged();
-    if (!simulated()) probe();
+    found_->setVisible(!found_->text().isEmpty());
+    probe();
 }
 
 LiveDialog::~LiveDialog() {
@@ -166,27 +154,13 @@ LiveDialog::~LiveDialog() {
     if (prober_ && prober_->joinable()) prober_->join();
 }
 
-void LiveDialog::sourceChanged() {
-    const bool sim = simulated();
-    port_->setEnabled(!sim);
-    dir_->setEnabled(!sim);
-    browse_->setEnabled(!sim);
-    speed_->setVisible(sim);
-    if (speedLabel_) speedLabel_->setVisible(sim);
-    for (QWidget *w : {static_cast<QWidget *>(bts_), static_cast<QWidget *>(btsBrowse_), static_cast<QWidget *>(btsNote_),
-                       static_cast<QWidget *>(btsLabel_)})
-        if (w) w->setVisible(!sim);
-    found_->setVisible(!sim && !found_->text().isEmpty());
-    adjustSize();
-}
-
 void LiveDialog::probe() {
-    if (ifs_.isEmpty() || simulated()) return;
+    if (ifs_.isEmpty()) return;
     stopProbe_ = true;
     if (prober_ && prober_->joinable()) prober_->join();
     stopProbe_ = false;
     found_->setText(QStringLiteral("Looking for traffic on port %1…").arg(port_->value()));
-    found_->setVisible(!simulated());
+    found_->setVisible(true);
     QPointer<LiveDialog> self(this);
     const QVector<CaptureInterface> ifs = ifs_;
     const quint16 port = quint16(port_->value());
@@ -198,7 +172,7 @@ void LiveDialog::probe() {
         QMetaObject::invokeMethod(
             this,
             [self, name, ifs, port, generation, opened] {
-                if (!self || self->probeGeneration_ != generation || self->simulated()) return;
+                if (!self || self->probeGeneration_ != generation) return;
                 if (opened == 0) {
                     self->found_->setText(QStringLiteral("No permission to capture: see Help ▸ Listening to the cycler."));
                     self->adjustSize();
@@ -219,9 +193,8 @@ void LiveDialog::probe() {
     });
 }
 
-bool LiveDialog::simulated() const { return source_->currentData().toInt() < 0; }
 QString LiveDialog::iface() const {
-    const int k = source_->currentData().toInt();
+    const int k = source_->currentIndex();
     return k >= 0 && k < ifs_.size() ? ifs_[k].name : QString();
 }
 QString LiveDialog::ifaceLabel() const { return source_->currentText(); }
@@ -241,7 +214,3 @@ QString LiveDialog::btsFolder(QString *how) {
     }
     return locateBtsFolder(how);
 }
-
-double LiveDialog::simSpeed() const { return speed_->currentData().toDouble(); }
-
-int LiveDialog::simChannels() const { return -source_->currentData().toInt(); }

@@ -259,7 +259,7 @@ ChannelOverview::ChannelOverview(QWidget *parent) : QWidget(parent) {
     layout->addWidget(legend_);
 
     pages_ = new QStackedWidget(this);
-    empty_ = new QLabel(QStringLiteral("Start a live session or open cycling data."), pages_);
+    empty_ = new QLabel(QStringLiteral("Open cycling data, or choose the cycler or the simulator at the top left."), pages_);
     empty_->setAlignment(Qt::AlignCenter);
     empty_->setProperty("role", "muted");
     pages_->addWidget(empty_);

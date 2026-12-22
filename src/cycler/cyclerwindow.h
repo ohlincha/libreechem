@@ -17,7 +17,8 @@ class QDoubleSpinBox;
 class QFormLayout;
 class QLineEdit;
 class QPushButton;
-class QRadioButton;
+class QComboBox;
+class InstrumentMenu;
 class QSpinBox;
 class QTabWidget;
 class QTimer;
@@ -32,6 +33,7 @@ public:
     void startSimulation();
     void showView(int view);
     void startLive();
+    void startSimulatedCycler(int channels, double speed);
     void startReplay(const QString &path, double speed);
     void startSession(const LiveSession::Options &options);
 
@@ -58,6 +60,7 @@ private:
     void refreshLiveRun(const echem::BtsTestKey &key, LiveTab &tab);
     QVector<echem::Finding> liveFindings(const LiveSession::TestSnapshot &snapshot) const;
     void sourceChanged();
+    bool simulatedCell() const;
     RunSource sessionSource() const;
     void updateBanner();
     RunView *addRun(const QString &title, RunSource source = RunSource::File);
@@ -86,8 +89,9 @@ private:
     QSpinBox *nCycles_ = nullptr;
     QLabel *simBanner_ = nullptr, *statusLeft_ = nullptr, *statusRight_ = nullptr, *finish_ = nullptr;
     QList<QWidget *> scheduleWidgets_;
-    QRadioButton *srcSim_ = nullptr, *srcLive_ = nullptr;
-    QWidget *scheduleBox_ = nullptr, *liveBox_ = nullptr, *summaryBox_ = nullptr;
+    InstrumentMenu *instrument_ = nullptr;
+    QComboBox *simKind_ = nullptr, *simSpeed_ = nullptr;   // what the simulator plays
+    QWidget *simBox_ = nullptr, *scheduleBox_ = nullptr, *liveBox_ = nullptr, *summaryBox_ = nullptr;
     class QLabel *summary_ = nullptr;   // the open test as a whole: verdict, key numbers, its warnings
     void updateSummary();
     QFormLayout *liveDetails_ = nullptr;

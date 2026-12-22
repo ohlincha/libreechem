@@ -1,4 +1,6 @@
 #include "app/remote.h"
+
+#include "app/instrumentmenu.h"
 #include "app/plot.h"
 #include "app/sispinbox.h"
 
@@ -544,32 +546,35 @@ QJsonObject RemoteControl::handle(const QJsonObject &req) {
         o[QStringLiteral("path")] = path;
         return o;
     }
-    if (cmd == QLatin1String("connect")) {   // {"cmd":"connect","instrument":"Interface 1010E"}: pick it, then Connect
-        QComboBox *pick = window_->findChild<QComboBox *>(QStringLiteral("instrumentPicker"));
-        if (!pick) return fail(QStringLiteral("this program has no instrument picker"));
+    if (cmd == QLatin1String("connect")) {   // {"cmd":"connect","instrument":"Gamry 1010E"}: choose it, then Connect if it has one
+        auto *pick = dynamic_cast<InstrumentMenu *>(window_->findChild<QComboBox *>(QStringLiteral("instrumentMenu")));
+        if (!pick) return fail(QStringLiteral("this program has no instrument menu"));
         const QString want = plain(req.value(QStringLiteral("instrument")).toString());
         int hit = -1;
         QJsonArray items;
         for (int k = 0; k < pick->count(); ++k) {
             items << pick->itemText(k);
-            if (!want.isEmpty() && (plain(pick->itemText(k)).startsWith(want) ||   // "Interface 1010E" (older name) still picks it
-                                    (k == 1 && want.contains(QLatin1String("1010"))))) hit = hit < 0 ? k : hit;
+            if (hit < 0 && !want.isEmpty() && (plain(pick->itemText(k)).startsWith(want) ||   // "Interface 1010E" (older name) too
+                                               (want.contains(QLatin1String("1010")) && pick->itemText(k).contains(QLatin1String("1010"))))) hit = k;
         }
         if (hit < 0) {
             QJsonObject o = fail(QStringLiteral("no instrument matches; choose one of \"items\""));
             o[QStringLiteral("items")] = items;
             return o;
         }
-        pick->setCurrentIndex(hit);
-        QAbstractButton *button = nullptr;
-        for (QAbstractButton *b : window_->findChildren<QAbstractButton *>())
-            if (b->isVisible() && plain(b->text()) == QLatin1String("connect")) button = b;
-        if (!button) return fail(QStringLiteral("picked %1, but no Connect button is shown (connected already?)").arg(pick->currentText()));
-        flash(button);
-        QPointer<QAbstractButton> pb = button;
-        QTimer::singleShot(0, this, [pb] { if (pb) pb->click(); });
+        if (!pick->isEnabled()) return fail(QStringLiteral("the instrument cannot be changed now (a measurement runs?)"));
+        flash(pick);
+        const QString key = pick->itemData(hit).toString();
+        QPointer<QWidget> window = window_;
+        QTimer::singleShot(0, this, [window, pick, key] {
+            if (!window) return;
+            pick->choose(key);
+            if (pick->key() != key) return;
+            for (QAbstractButton *b : window->findChildren<QAbstractButton *>())   // files and the simulator show none
+                if (b->isVisible() && plain(b->text()) == QLatin1String("connect")) return b->click();
+        });
         QJsonObject o = ok();
-        o[QStringLiteral("instrument")] = pick->currentText();
+        o[QStringLiteral("instrument")] = pick->itemText(hit);
         return o;
     }
     if (cmd == QLatin1String("zoom")) {   // {"cmd":"zoom","plot":0,"reset":true} or "x":[x0,x1],"y":[y0,y1]; no "plot": list them

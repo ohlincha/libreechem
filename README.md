@@ -65,7 +65,8 @@ the instrument).
 
 Analysis and measurement in one window: **Set up** a method, **Measure** (the Gamry Interface 1010E, or the built-in
 simulator for practice), **Results** with numbered steps, plots and findings. Every result passes its checks before
-it can be copied or reported, and the findings say what to do when it doesn't.
+it can be copied or reported, and the findings say what to do when it doesn't. The menu at the top left chooses
+**Files only**, the instrument (selected when it is found on USB; Connect connects) or the **Simulator**.
 
 - Impedance fit (equivalent circuits with R, C, L, CPE, Warburg (semi-infinite, short, open), Gerischer, transmission
   line of porous electrodes (with and without reaction), Havriliak–Negami; presets for common cells; Kramers–Kronig check), conductivity, MacMullin number (stacks of 1, 2, 3
@@ -129,7 +130,7 @@ verdict, the values and the findings.
   On the BTS PC, BTS's own files fill in each test's history from before listening began, automatically and
   read-only; elsewhere, open a matching .ndax to add step limits and fill missing records by record number. File ▸ Replay a capture
   plays recorded pcapng files. [Neware BTS message format](protocols/neware-bts.md)
-- Practise with a simulated cell or an eight- or 24-channel simulated cycler.
+- The menu at the top left chooses Files only, the cycler or the Simulator (one cell, or an eight- or 24-channel cycler).
 
 ![LibreCycler overview of an eight-channel simulated unit](docs/librecycler-listen.png)
 

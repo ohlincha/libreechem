@@ -11,6 +11,7 @@
 #include "core/eis.h"
 #include "core/g1010dev.h"
 #include "app/helpwindow.h"
+#include "app/instrumentmenu.h"
 #include "app/runner.h"
 #include "app/theme.h"
 #include "core/simcell.h"
@@ -120,6 +121,7 @@ QColor levelColor(Finding::Level l) {
     }
     return {};
 }
+const QString k1010 = QStringLiteral("gamry-1010e");   // its entry in the instrument menu
 }  // namespace
 
 MainWindow::MainWindow() {
@@ -244,12 +246,15 @@ MainWindow::MainWindow() {
     logo->setPixmap(QPixmap(QStringLiteral(":/icon.png")).scaled(28, 28, Qt::KeepAspectRatio, Qt::SmoothTransformation));
     auto *brand = new QLabel(QStringLiteral("LibreEchem"), bar);
     brand->setProperty("role", "brand");
-    instrumentBox_ = new QComboBox(bar);
-    instrumentBox_->setObjectName(QStringLiteral("instrumentPicker"));
-    instrumentBox_->addItem(QStringLiteral("Simulator"));
-    instrumentBox_->addItem(QStringLiteral("Gamry 1010E"));
-    instrumentBox_->setCurrentIndex(1);   // the instrument first; Simulator is the other choice
-    instrumentBox_->setMinimumWidth(170);
+    instrumentBox_ = new InstrumentMenu({{k1010, QStringLiteral("Gamry 1010E")}}, bar);
+    instrumentBox_->chosen = [this](const QString &to, const QString &) {
+        if (runner_ && runner_->running()) return false;
+        disconnectInstrument();
+        if (to == InstrumentMenu::simulatorKey()) connectSimulator();   // nothing to look for: ready at once
+        else check_();
+        updateHeader();
+        return true;
+    };
     connect_ = new QPushButton(QStringLiteral("Connect"), bar);
     connect_->setObjectName(QStringLiteral("connectBtn"));
     pill_ = new QLabel(bar);
@@ -261,13 +266,14 @@ MainWindow::MainWindow() {
     hl->addWidget(logo);
     hl->addWidget(brand);
     hl->addSpacing(10);
-    // the instrument and Connect at the top left, in view on every page
+    // the instrument and Connect at the top left, in view on every page; Connect only for an instrument
     hl->addWidget(instrumentBox_);
     hl->addWidget(connect_);
     {   // is the 1010E there? (looked up only while not connected; listing devices sends nothing to them)
         auto *look = new QTimer(this);
         check_ = [this] {
             if (inst_ && inst_->simulated()) return;
+            if (!inst_ && !instrumentBox_->following() && instrumentBox_->key() != k1010) return;   // files only
             if (inst_) {   // connected: still there? (12-21: switched off, it stayed "connected"; the lab has one 1010E, and a
                            // replug within one poll is caught by the next command failing)
                 if (runner_ && runner_->running()) return;   // a run reports a lost instrument itself
@@ -282,10 +288,10 @@ MainWindow::MainWindow() {
                 return;
             }
             const bool f = !echem::UsbLink::find(0x0bd8, 0x0030).isEmpty();
-            if (f != usbFound_) { usbFound_ = f; updateHeader(); }
+            const bool followed = instrumentBox_->setDetected(f ? k1010 : QString());   // selected, not connected
+            if (f != usbFound_ || followed) { usbFound_ = f; updateHeader(); }
         };
         connect(look, &QTimer::timeout, this, [this] { check_(); });
-        connect(instrumentBox_, &QComboBox::currentIndexChanged, this, [this] { check_(); updateHeader(); });
         look->start(3000);
         QTimer::singleShot(0, this, [this] { check_(); });
     }
@@ -361,10 +367,9 @@ MainWindow::MainWindow() {
     connect(connect_, &QPushButton::clicked, this, [this] {
         if (runner_ && runner_->running()) return;
         if (inst_) {
-            echem::traffic('.', QStringLiteral("disconnected from %1").arg(inst_->name()));
-            inst_.reset();
-        } else if (instrumentBox_->currentIndex() == 0) connectSimulator();
-        else {
+            disconnectInstrument();
+        } else if (instrumentBox_->key() == k1010) {
+            instrumentBox_->select(k1010);   // the user's choice from here on, also if it was preselected
             auto dev = std::make_shared<echem::G1010Instrument>();
             QString error;
             QApplication::setOverrideCursor(Qt::WaitCursor);
@@ -380,7 +385,6 @@ MainWindow::MainWindow() {
         }
         updateHeader();
     });
-    connect(instrumentBox_, &QComboBox::currentIndexChanged, this, [this] { updateHeader(); });
     connect(setup_, &SetupView::startRequested, this, &MainWindow::startRun);
     connect(measure_, &MeasureView::startRequested, this, &MainWindow::startRun);
     connect(setup_, &SetupView::stopRequested, this, [this] {
@@ -415,20 +419,6 @@ MainWindow::MainWindow() {
     file->addSeparator();
     file->addAction(QStringLiteral("Quit"), QKeySequence::Quit, this, &QWidget::close);   // through closeEvent: a run asks first
     auto *instrument = menuBar()->addMenu(QStringLiteral("&Instrument"));
-    // connecting from the menu too, on every page (the Connect button sits only in Set up's Source panel, 12-21)
-    auto pick = [this](int box) {   // 0 simulator, 1 the 1010E: the box set, then connected (another one let go first)
-        if (runner_ && runner_->running()) return;
-        if (inst_) connect_->click();   // disconnect
-        instrumentBox_->setCurrentIndex(box);
-        connect_->click();
-    };
-    toUsb_ = instrument->addAction(QStringLiteral("Connect to the Gamry 1010E (USB)"), this, [pick] { pick(1); });
-    toSim_ = instrument->addAction(QStringLiteral("Connect to the simulator"), this, [pick] { pick(0); });
-    off_ = instrument->addAction(QStringLiteral("Disconnect"), this, [this] {
-        if (inst_ && !(runner_ && runner_->running())) connect_->click();
-    });
-    updateHeader();   // (sets the entries' states)
-    instrument->addSeparator();
     // as in the vendor's software: the check on a dummy cell and the calibration under Instrument (12-20)
     instrument->addAction(QStringLiteral("Check on a dummy cell…"), this, [this] {
         if (runner_ && runner_->running()) return;
@@ -513,8 +503,14 @@ void MainWindow::showCalibration(const QString &mode) {
             if (b->text() == QLatin1String("Calibrate")) b->click();
 }
 
+void MainWindow::disconnectInstrument() {
+    if (!inst_) return;
+    echem::traffic('.', QStringLiteral("disconnected from %1").arg(inst_->name()));
+    inst_.reset();
+}
+
 void MainWindow::connectSimulator() {
-    instrumentBox_->setCurrentIndex(0);
+    instrumentBox_->select(InstrumentMenu::simulatorKey());
     // the cell follows the method (set when the run starts)
     inst_ = std::make_shared<echem::SimInstrument>(echem::SimInstrument::TestCell, speed_);
     echem::traffic('.', QStringLiteral("connected to the simulator (%1× speed)").arg(speed_));
@@ -534,10 +530,10 @@ void MainWindow::updateHeader() {
     QString state;
     if (running) dot = t.accent, state = QStringLiteral("Measuring");
     else if (inst_) dot = t.green, state = QStringLiteral("Connected");
-    else if (instrumentBox_->currentIndex() == 1)
+    else if (instrumentBox_->key() == k1010)
         dot = usbFound_ ? QColor(0xe0, 0xa0, 0x30) : t.faint,
         state = usbFound_ ? QStringLiteral("Disconnected: instrument found") : QStringLiteral("Disconnected: instrument not found (off or unplugged?)");
-    else state = QStringLiteral("Disconnected");
+    else state = QStringLiteral("Files only");
     pill(dot, state, QString());
     {
         const qreal dpr = devicePixelRatioF();
@@ -558,18 +554,15 @@ void MainWindow::updateHeader() {
     sim_->setVisible(inst_ && inst_->simulated());
     connect_->setText(inst_ ? QStringLiteral("Disconnect") : QStringLiteral("Connect"));
     if (!inst_ && check_) QTimer::singleShot(0, this, [this] { check_(); });   // fresh after a disconnect or a failed connect
-    if (toUsb_) {   // the Instrument menu's entries follow the state (also for remote control, which never opens it)
-        const bool usb = inst_ && !inst_->simulated(), sim = inst_ && inst_->simulated();
-        toUsb_->setEnabled(!running && !usb);
-        toSim_->setEnabled(!running && !sim);
-        off_->setEnabled(!running && inst_);
-    }
     connect_->setProperty("connected", bool(inst_));
     connect_->style()->unpolish(connect_);
     connect_->style()->polish(connect_);
     connect_->setEnabled(!running);
-    instrumentBox_->setEnabled(!inst_);
-    if (!inst_) setup_->setCanStart(false, QStringLiteral("Connect an instrument or the simulator to measure."));
+    connect_->setVisible(instrumentBox_->key() == k1010);   // files and the simulator have nothing to connect
+    instrumentBox_->setEnabled(!running);
+    if (!inst_)
+        setup_->setCanStart(false, instrumentBox_->key() == k1010 ? QStringLiteral("Connect the Gamry 1010E to measure.")
+                                                                  : QStringLiteral("Choose an instrument or the simulator to measure."));
     else if (!inst_->simulated() && !echem::G1010Instrument::experimentsEnabled())
         setup_->setCanStart(false, QStringLiteral("Measurements on the Interface 1010E are not available in this version."));
     else setup_->setCanStart(!running, running ? QStringLiteral("A run is in progress.") : QString());
@@ -583,7 +576,7 @@ void MainWindow::updateHeader() {
         if (running && !measure_->readings().isEmpty()) left << measure_->readings();
         if (inst_->simulated()) left << QStringLiteral("%1× speed").arg(speed_);
     } else {
-        left << QStringLiteral("Disconnected");
+        left << (instrumentBox_->filesOnly() ? QStringLiteral("Files only") : QStringLiteral("Disconnected"));
     }
     commLeft_->setText(left.join(QStringLiteral(" · ")));
     commRight_->setText(runner_ ? (QDir::toNativeSeparators(runner_->folder()))

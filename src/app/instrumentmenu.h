@@ -1,0 +1,97 @@
+#pragma once
+// The instrument menu, the same control in every program: at the top left of the window,
+//   Files only (at the start) · the program's instruments · Simulator (last).
+// Choosing never connects to an instrument by itself: the program shows its Connect button for that. An instrument
+// found without sending it anything (setDetected) is selected as long as the user has not chosen.
+// One file, identical in all programs (Qt 5.6 to 6).
+#include <QComboBox>
+#include <QKeyEvent>
+#include <QList>
+#include <QPair>
+#include <QString>
+#include <QWheelEvent>
+
+#include <functional>
+
+class InstrumentMenu : public QComboBox {
+public:
+    static QString filesKey() { return QStringLiteral("files"); }
+    static QString simulatorKey() { return QStringLiteral("simulator"); }
+
+    explicit InstrumentMenu(const QList<QPair<QString, QString>> &instruments, QWidget *parent = nullptr) : QComboBox(parent) {
+        setObjectName(QStringLiteral("instrumentMenu"));
+        setAccessibleName(QStringLiteral("Instrument"));
+        setToolTip(QStringLiteral("Instrument, simulator, or files only"));
+        setSizeAdjustPolicy(QComboBox::AdjustToContents);
+        setMinimumWidth(170);
+        addItem(QStringLiteral("Files only"), filesKey());
+        for (const auto &i : instruments) addItem(i.second, i.first);
+        addItem(QStringLiteral("Simulator"), simulatorKey());
+        key_ = filesKey();
+        QObject::connect(this, static_cast<void (QComboBox::*)(int)>(&QComboBox::activated), this, [this](int) {
+            const QString to = currentData().toString(), from = key_;
+            const bool byHand = byHand_;
+            byHand_ = true;
+            if (to == from) return;
+            key_ = to;
+            if (chosen && !chosen(to, from)) {   // refused: back to what it was
+                byHand_ = byHand;
+                put(from);
+            }
+        });
+    }
+
+    QString key() const { return key_; }
+    bool filesOnly() const { return key_ == filesKey(); }
+    bool simulator() const { return key_ == simulatorKey(); }
+
+    // the user chose: (new, old); false refuses, and the menu goes back to the old one
+    std::function<bool(const QString &to, const QString &from)> chosen;
+
+    // set by the program (connected from elsewhere, a demonstration): no call to chosen
+    void select(const QString &key) {
+        byHand_ = true;
+        put(key);
+    }
+    // as if the user chose it
+    void choose(const QString &key) {
+        const int i = findData(key);
+        if (i < 0) return;
+        setCurrentIndex(i);
+        emit activated(i);
+    }
+    // true until the user (or the program) has chosen: a detected instrument is then selected
+    bool following() const { return !byHand_; }
+    // the instrument found without sending anything (empty: none). True when the selection followed it.
+    bool setDetected(const QString &key) {
+        if (byHand_) return false;
+        const QString to = key.isEmpty() ? filesKey() : key;
+        if (to == key_ || findData(to) < 0) return false;
+        put(to);
+        return true;
+    }
+
+protected:
+    // one step of the wheel or a key must not disconnect an instrument: the list opens instead
+    void wheelEvent(QWheelEvent *e) override { e->ignore(); }
+    void keyPressEvent(QKeyEvent *e) override {
+        switch (e->key()) {
+        case Qt::Key_Up: case Qt::Key_Down: case Qt::Key_PageUp: case Qt::Key_PageDown: case Qt::Key_Home: case Qt::Key_End:
+        case Qt::Key_Space: case Qt::Key_Return: case Qt::Key_Enter: case Qt::Key_F4:
+            showPopup();
+            e->accept();
+            break;
+        default: QWidget::keyPressEvent(e);
+        }
+    }
+
+private:
+    void put(const QString &key) {
+        const int i = findData(key);
+        if (i < 0) return;
+        key_ = key;
+        setCurrentIndex(i);
+    }
+    QString key_;
+    bool byHand_ = false;
+};

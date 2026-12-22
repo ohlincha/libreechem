@@ -1,3 +1,4 @@
+#include "app/instrumentmenu.h"
 #include "app/theme.h"
 #include "cycler/cyclerwindow.h"
 
@@ -9,6 +10,7 @@
 
 #include <QApplication>
 #include <QCloseEvent>
+#include <QComboBox>
 #include <QDir>
 #include <QDesktopServices>
 #include <QTabWidget>
@@ -25,7 +27,6 @@
 #include <QMenuBar>
 #include <QMessageBox>
 #include <QPushButton>
-#include <QRadioButton>
 #include <QSettings>
 #include <QSpinBox>
 #include <QPainter>
@@ -39,6 +40,7 @@
 using namespace echem;
 
 namespace {
+const QString kBts = QStringLiteral("neware-bts");   // its entry in the instrument menu
 // one line, never wrapped or cut at the bottom: too long a text is shortened in the middle, the whole text in the
 // tooltip (wrapped labels in the form lost their second line on the BTS PC)
 class OneLineLabel : public QLabel {
@@ -113,12 +115,20 @@ CyclerWindow::CyclerWindow() {
     logo->setPixmap(QPixmap(QStringLiteral(":/icon.png")).scaled(28, 28, Qt::KeepAspectRatio, Qt::SmoothTransformation));
     auto *brand = new QLabel(QStringLiteral("LibreCycler"), bar);
     brand->setProperty("role", "brand");
+    instrument_ = new InstrumentMenu({{kBts, QStringLiteral("Neware BTS cycler")}}, bar);
+    instrument_->chosen = [this](const QString &, const QString &) {
+        if (running_ || liveRunning()) return false;
+        sourceChanged();
+        return true;
+    };
+    instrument_->setDetected(locateBtsFolder().isEmpty() ? QString() : kBts);   // the PC with BTS and its files
     simBanner_ = new QLabel(QStringLiteral("SIMULATOR"), bar);
     simBanner_->setObjectName(QStringLiteral("simBanner"));
     simBanner_->hide();
     hl->addWidget(logo);
     hl->addWidget(brand);
     hl->addSpacing(10);
+    hl->addWidget(instrument_);
     hl->addWidget(simBanner_);
     hl->addStretch(1);
     rl->addWidget(bar);
@@ -260,15 +270,25 @@ QWidget *CyclerWindow::buildRight() {
     l->addWidget(finish_);
 
     l->addSpacing(12);
-    l->addWidget(section(QStringLiteral("Source"), w));
-    srcSim_ = new QRadioButton(QStringLiteral("Simulated cell"), w);
-    srcLive_ = new QRadioButton(QStringLiteral("Cycler on the network"), w);
-    (QSettings().value(QStringLiteral("source"), QStringLiteral("live")).toString() == QLatin1String("live") ? srcLive_ : srcSim_)->setChecked(true);
-    l->addWidget(srcSim_);
-    l->addWidget(srcLive_);
-    connect(srcSim_, &QRadioButton::toggled, this, &CyclerWindow::sourceChanged);
+    simBox_ = new QWidget(w);
+    auto *sf = new QFormLayout(simBox_);
+    sf->setContentsMargins(0, 0, 0, 12);
+    sf->addRow(section(QStringLiteral("Simulator"), simBox_));
+    simKind_ = new QComboBox(simBox_);
+    simKind_->setObjectName(QStringLiteral("simKind"));
+    simKind_->addItem(QStringLiteral("One cell"), 0);   // 0: a cell with the schedule below, else the unit's channels
+    simKind_->addItem(QStringLiteral("8 channels"), 8);
+    simKind_->addItem(QStringLiteral("24 channels"), 24);
+    simSpeed_ = new QComboBox(simBox_);
+    simSpeed_->setObjectName(QStringLiteral("simSpeed"));
+    for (const auto &[name, v] : {std::pair{"× 60", 60.0}, {"× 600", 600.0}, {"× 3600", 3600.0}, {"As fast as possible", 0.0}})
+        simSpeed_->addItem(QString::fromUtf8(name), v);
+    simSpeed_->setCurrentIndex(1);
+    sf->addRow(QStringLiteral("Simulate"), simKind_);
+    sf->addRow(QStringLiteral("Speed"), simSpeed_);
+    l->addWidget(simBox_);
+    connect(simKind_, &QComboBox::currentIndexChanged, this, &CyclerWindow::sourceChanged);
 
-    l->addSpacing(12);
     scheduleBox_ = new QWidget(w);
     auto *sb = new QVBoxLayout(scheduleBox_);
     sb->setContentsMargins(0, 0, 0, 0);
@@ -329,8 +349,9 @@ QWidget *CyclerWindow::buildRight() {
     sl->addWidget(summary_, 1);
     l->addWidget(summaryBox_, 1);
     connect(measure_, &QPushButton::clicked, this, [this] {
-        if (srcLive_->isChecked()) startLive();
-        else startSimulation();
+        if (simulatedCell()) startSimulation();
+        else if (instrument_->simulator()) startSimulatedCycler(simKind_->currentData().toInt(), simSpeed_->currentData().toDouble());
+        else if (instrument_->key() == kBts) startLive();
     });
     sourceChanged();
     connect(stop_btn_, &QPushButton::clicked, this, &CyclerWindow::stopRun);
@@ -457,7 +478,9 @@ void CyclerWindow::startSimulation() {
     runPath_ = QDir(dir).filePath(QDateTime::currentDateTime().toString(QStringLiteral("yyyy-MM-dd HHmmss")) + QStringLiteral(".csv"));
     savedCount_ = 0;
     if (session_) clearOverview();
-    srcSim_->setChecked(true);
+    instrument_->select(InstrumentMenu::simulatorKey());
+    simKind_->setCurrentIndex(0);
+    sourceChanged();
     cell_->setText(name);
     simulation_ = addRun(name, RunSource::Simulator);
     {
@@ -549,7 +572,7 @@ void CyclerWindow::clearOverview() {
     sourceChanged();
     liveTimer_->stop();
     pendingChannel_.clear();
-    overview_->setChannels({}, 0, QStringLiteral("Start a live session or open cycling data."));
+    overview_->setChannels({}, 0, QStringLiteral("Open cycling data, or choose the cycler or the simulator at the top left."));
     for (QLabel *label : {liveSource_, liveRec_, liveUnknown_, liveBts_}) label->setText(QStringLiteral("—"));
     cell_->clear();
     updateBanner();
@@ -561,24 +584,30 @@ void CyclerWindow::clearOverview() {
 
 void CyclerWindow::updateButtons() {
     const bool run = running_, listening = liveRunning();
-    measure_->setEnabled(!run && !listening);
+    const bool files = instrument_->filesOnly();
+    measure_->setEnabled(!run && !listening && !files);
+    measure_->setToolTip(files ? QStringLiteral("Choose the cycler or the simulator at the top left") : QString());
     stop_btn_->setEnabled(run || listening);
     clear_->setEnabled(!run && !listening && (session_ || !cell_->text().isEmpty()));
     for (QWidget *w : scheduleWidgets_) w->setEnabled(!run);
-    srcSim_->setEnabled(!run && !listening);
-    srcLive_->setEnabled(!run && !listening);
+    for (QWidget *w : {static_cast<QWidget *>(instrument_), static_cast<QWidget *>(simKind_), static_cast<QWidget *>(simSpeed_)})
+        w->setEnabled(!run && !listening);
     if (replayAct_) replayAct_->setEnabled(!run && !listening);
-    cell_->setReadOnly(run || session_ || srcLive_->isChecked());
-    cell_->setPlaceholderText(srcLive_->isChecked() ? (session_ ? QStringLiteral("Multiple channels") : QStringLiteral("From the cycler"))
-                                                    : QStringLiteral("Cell name"));
+    cell_->setReadOnly(run || session_ || !simulatedCell());
+    cell_->setPlaceholderText(session_ ? QStringLiteral("Multiple channels")
+                              : files || simulatedCell() ? QStringLiteral("Cell name") : QStringLiteral("From the cycler"));
 }
 
+bool CyclerWindow::simulatedCell() const { return instrument_->simulator() && simKind_->currentData().toInt() == 0; }
+
 void CyclerWindow::sourceChanged() {
-    const bool live = srcLive_->isChecked();
-    QSettings().setValue(QStringLiteral("source"), live ? QStringLiteral("live") : QStringLiteral("sim"));
-    measure_->setText(live ? QStringLiteral("Start live session…") : QStringLiteral("Measure"));
-    scheduleBox_->setVisible(!live);
-    liveBox_->setVisible(live);
+    const bool sim = instrument_->simulator(), cell = simulatedCell();
+    measure_->setText(instrument_->key() == kBts ? QStringLiteral("Start live session…")
+                      : sim && !cell ? QStringLiteral("Start live session") : QStringLiteral("Measure"));
+    simBox_->setVisible(sim);
+    if (auto *f = qobject_cast<QFormLayout *>(simBox_->layout())) showFormRow(f, simSpeed_, !cell);
+    scheduleBox_->setVisible(cell);
+    liveBox_->setVisible(!sim && (session_ || !instrument_->filesOnly()));   // (the simulator's settings say what it plays)
     showFormRow(liveDetails_, liveSource_, session_ != nullptr);
     showFormRow(liveDetails_, liveRec_, session_ && session_->options().source == LiveSession::Network);
     showFormRow(liveDetails_, liveUnknown_, session_ && !session_->stats().unknown.isEmpty());
@@ -592,35 +621,33 @@ void CyclerWindow::startLive() {
     LiveDialog d(this);
     if (d.exec() != QDialog::Accepted) return;
     LiveSession::Options o;
-    if (d.simulated()) {
-        o.source = LiveSession::Simulated;
-        o.speed = d.simSpeed();
-        o.sim.cycles = 30;
-        o.sim.channels = d.simChannels();
-    } else {
-        o.source = LiveSession::Network;
-        o.iface = d.iface();
-        o.ifaceLabel = d.ifaceLabel();
-        o.port = d.port();
-        o.recordDir = d.recordDir();
+    o.source = LiveSession::Network;
+    o.iface = d.iface();
+    o.ifaceLabel = d.ifaceLabel();
+    o.port = d.port();
+    o.recordDir = d.recordDir();
+    startSession(o);
+}
+
+void CyclerWindow::startSimulatedCycler(int channels, double speed) {
+    LiveSession::Options o;
+    o.source = LiveSession::Simulated;
+    o.sim.cycles = 30;
+    o.sim.channels = channels;
+    if (channels == 24) {
+        o.sim.protectionChannel = 5;
+        o.sim.silentChannel = 12;
     }
+    o.speed = speed;
     startSession(o);
 }
 
 void CyclerWindow::startReplay(const QString &path, double speed) {
+    if (path == QLatin1String("sim") || path == QLatin1String("sim24"))
+        return startSimulatedCycler(path == QLatin1String("sim24") ? 24 : 8, speed);
     LiveSession::Options o;
-    if (path == QLatin1String("sim") || path == QLatin1String("sim24")) {
-        o.source = LiveSession::Simulated;
-        o.sim.cycles = 30;
-        o.sim.channels = path == QLatin1String("sim24") ? 24 : 8;
-        if (o.sim.channels == 24) {
-            o.sim.protectionChannel = 5;
-            o.sim.silentChannel = 12;
-        }
-    } else {
-        o.source = LiveSession::Replay;
-        o.path = path;
-    }
+    o.source = LiveSession::Replay;
+    o.path = path;
     o.speed = speed;
     startSession(o);
 }
@@ -648,7 +675,10 @@ void CyclerWindow::startSession(const LiveSession::Options &options) {
     closeLiveTabs();
     session_ = std::move(session);
     tabs_->setCurrentIndex(0);
-    srcLive_->setChecked(true);
+    // the menu shows what runs, also when started from File or the command line (a replay is a file)
+    instrument_->select(o.source == LiveSession::Network     ? kBts
+                        : o.source == LiveSession::Simulated ? InstrumentMenu::simulatorKey() : InstrumentMenu::filesKey());
+    if (o.source == LiveSession::Simulated) simKind_->setCurrentIndex(simKind_->findData(o.sim.channels));
     sourceChanged();
     pendingChannel_ = qEnvironmentVariable("LIBRECYCLER_CHANNEL");
     sessionEmpty_ = o.source == LiveSession::Network ? QStringLiteral("Waiting for channels on port %1.").arg(o.port)
