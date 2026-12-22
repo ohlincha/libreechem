@@ -29,6 +29,7 @@
 #include <QMenuBar>
 #include <QMessageBox>
 #include <QPushButton>
+#include <QScrollArea>
 #include <QSettings>
 #include <QSpinBox>
 #include <QPainter>
@@ -361,12 +362,20 @@ QWidget *CyclerWindow::buildRight() {
     auto *sl = new QVBoxLayout(summaryBox_);
     sl->setContentsMargins(0, 8, 0, 0);
     sl->addWidget(section(QStringLiteral("Summary"), summaryBox_));
-    summary_ = new QLabel(summaryBox_);
+    // in a box of its own that scrolls when the space left over is short: the panel's other fields keep their height
+    // (a wrapped label asked for its full height and squeezed the schedule's fields over each other), no text is cut
+    auto *sumScroll = new QScrollArea(summaryBox_);
+    sumScroll->setObjectName(QStringLiteral("summaryScroll"));
+    sumScroll->setWidgetResizable(true);
+    sumScroll->setFrameShape(QFrame::NoFrame);
+    sumScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    sumScroll->setMinimumHeight(60);
+    summary_ = new QLabel(sumScroll);
     summary_->setTextFormat(Qt::RichText);
     summary_->setWordWrap(true);
     summary_->setAlignment(Qt::AlignTop | Qt::AlignLeft);
-    summary_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Ignored);   // the space left over, never more
-    sl->addWidget(summary_, 1);
+    sumScroll->setWidget(summary_);
+    sl->addWidget(sumScroll, 1);
     l->addWidget(summaryBox_, 1);
     connect(measure_, &QPushButton::clicked, this, [this] {
         if (simulatedCell()) startSimulation();
@@ -432,7 +441,7 @@ void CyclerWindow::updateSummary() {
     summary_->setText(html);
     // an empty box keeps its place (it holds the panel's free space); its heading only with something under it
     for (QObject *c : summaryBox_->children())
-        if (auto *h = qobject_cast<QLabel *>(c); h && h != summary_) h->setVisible(!html.isEmpty());
+        if (auto *h = qobject_cast<QLabel *>(c)) h->setVisible(!html.isEmpty());
 }
 
 void CyclerWindow::updateBanner() {

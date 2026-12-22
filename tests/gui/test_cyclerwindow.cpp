@@ -9,6 +9,7 @@
 #include "cycler/teststore.h"
 
 #include <QAbstractButton>
+#include <QAbstractSpinBox>
 #include <QClipboard>
 #include <QInputDialog>
 #include <QLabel>
@@ -105,9 +106,19 @@ class CyclerWindowTest : public QObject {
         w.resize(kWidth, kHeight);
         QCoreApplication::processEvents();
         QCOMPARE(w.size(), QSize(kWidth, kHeight));
+        // the right panel's fields one under the other, not over each other
+        for (auto *f : w.findChild<QWidget *>("sidePanel")->findChildren<QWidget *>()) {
+            if (!f->isVisible() || !(qobject_cast<QAbstractSpinBox *>(f) || qobject_cast<QComboBox *>(f))) continue;
+            for (auto *o : f->parentWidget()->findChildren<QWidget *>(Qt::FindDirectChildrenOnly))
+                if (o != f && o->isVisible() && o->geometry().intersects(f->geometry()))
+                    QFAIL(qPrintable(QStringLiteral("%1: fields of the right panel over each other").arg(what)));
+            QVERIFY2(f->parentWidget()->rect().contains(f->geometry()), qPrintable(what + ": a field of the right panel is cut"));
+        }
         // no text cut: labels, buttons, fields and the plot tabs as wide as what they say
         for (auto *c : w.findChildren<QWidget *>()) {
             if (!c->isVisible()) continue;
+            if (c->parentWidget()->objectName() != "qt_scrollarea_viewport" && c->height() < c->minimumHeight())
+                QFAIL(qPrintable(QStringLiteral("%1: %2 squeezed").arg(what, c->metaObject()->className())));
             const auto *l = qobject_cast<QLabel *>(c);
             const bool text = (l && !l->wordWrap() && !l->text().isEmpty() && l->sizePolicy().horizontalPolicy() != QSizePolicy::Ignored) ||
                               qobject_cast<QAbstractButton *>(c);
