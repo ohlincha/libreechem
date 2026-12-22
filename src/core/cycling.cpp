@@ -906,11 +906,12 @@ Result cycling(const CyclingInput &in, CyclingDetail *detail) {
             if (now >= 0.5 && iDis >= 0.5 * iCh) {
                 r.findings << make(Finding::Warning,
                                    QStringLiteral("Capacity and retention at %1 mA may largely reflect resistance (polarisation), not lost active "
-                                                  "material: %2 % of the charge goes in at constant voltage (%3, %4), because the cell "
+                                                  "material: %2 % of the charge goes in at constant voltage (%3%4), because the cell "
                                                   "reaches its upper voltage %5.%6 The capacities hold for this current; they do not show how "
                                                   "much active material is left.")
                                        .arg(mA(iDis), pc(now), cycles,
-                                            (std::abs(now - then) < 0.05 ? QStringLiteral("as in ") : pc(then) + QStringLiteral(" % in ")) + early)
+                                            cv.size() < 8 ? QString()   // too few to compare first with last
+                                            : (std::abs(now - then) < 0.05 ? QStringLiteral(", as in ") : QStringLiteral(", ") + pc(then) + QStringLiteral(" % in ")) + early)
                                        .arg(now >= 0.8 ? QStringLiteral("almost at once") : QStringLiteral("early in the charge"),
                                             std::isfinite(res) ? QStringLiteral(" The DC resistance, %1 Ω, takes %2 V at this current.")
                                                                      .arg(res, 0, 'g', 3).arg(res * iDis, 0, 'f', 2)
