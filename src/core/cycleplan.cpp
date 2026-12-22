@@ -10,7 +10,7 @@
 namespace echem {
 
 namespace {
-constexpr int kMaxWalk = 3000000;   // steps of a schedule walked through before giving up
+constexpr int kMaxWalk = 300000;   // steps of a schedule walked through before giving up (years of cycling)
 
 double medianOf(QVector<double> v) {
     if (v.isEmpty()) return std::numeric_limits<double>::quiet_NaN();

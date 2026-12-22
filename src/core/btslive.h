@@ -279,6 +279,17 @@ private:
         mutable quint32 runsLast = 0;      // the last record in them
         mutable double runsStepT = 0;
         mutable bool runsStale = false;
+        struct LeftAt {   // what the estimate below was made for
+            int cycle, step, code;
+            qint64 minute;
+            qsizetype runs;
+            bool operator==(const LeftAt &o) const {
+                return cycle == o.cycle && step == o.step && code == o.code && minute == o.minute && runs == o.runs;
+            }
+        };
+        mutable std::optional<LeftAt> leftAt;
+        mutable TimeLeft left;
+        mutable double leftSince = 0;
     };
     static void addRun(const Test &t, quint32 seq, const Row &row);
     static const QVector<StepRun> &runsOf(const Test &t);

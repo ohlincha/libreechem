@@ -274,7 +274,7 @@ Result cycling(const CyclingInput &in, CyclingDetail *detail) {
         double qCv = 0;
         for (int k = u.a; k <= u.b; ++k) {
             if (std::abs(d.i[k]) >= 0.95 * maxI) cc << std::abs(d.i[k]);
-            else if (ch && k > u.a) qCv += std::max(0.0, std::abs(d.qCharge.value(k)) - std::abs(d.qCharge.value(k - 1)));
+            else if (u.kind == CycStep::CccvCharge && k > u.a) qCv += std::max(0.0, std::abs(d.qCharge.value(k)) - std::abs(d.qCharge.value(k - 1)));
         }
         if (u.kind == CycStep::CvCharge) qCv = q;
         if (ch) {
@@ -878,6 +878,11 @@ Result cycling(const CyclingInput &in, CyclingDetail *detail) {
             // (a charge at constant voltage only, without a constant-current part, is the schedule's choice)
             if (row.cycle >= det.referenceCycle && atRefRate(row) && std::isfinite(row.cvShare) && row.iCharge > 0) cv << &row;
         }
+        // one charging current: a share that changes with the current says nothing about the cell
+        if (!cv.isEmpty()) {
+            const double i = cv.last()->iCharge;
+            cv.erase(std::remove_if(cv.begin(), cv.end(), [i](const CycleRow *row) { return std::abs(row->iCharge / i - 1) > 0.15; }), cv.end());
+        }
         if (cv.size() >= 3) {
             const auto m = std::min<qsizetype>(5, cv.size());
             const auto over = [&](qsizetype from, qsizetype to, auto f) {
@@ -894,8 +899,9 @@ Result cycling(const CyclingInput &in, CyclingDetail *detail) {
             const auto pc = [](double x) { return QString::number(x * 100, 'f', 0); };
             const auto mA = [](double x) { return QString::number(x * 1e3, 'g', 3); };
             const QString cycles = QStringLiteral("cycles %1–%2").arg(cv[cv.size() - m]->cycle).arg(cv.last()->cycle);
-            const QString slow = iDis > 0 ? QStringLiteral("Run a few slow cycles (a tenth of the current: %1 mA). If the capacity returns, the loss was "
-                                                           "resistance; if not, active material or lithium was lost.").arg(mA(iDis / 10))
+            const QString early = QStringLiteral("cycles %1–%2").arg(cv.first()->cycle).arg(cv[std::min<qsizetype>(3, cv.size()) - 1]->cycle);
+            const QString slow = iDis > 0 ? QStringLiteral("Run a few slow cycles (a tenth of the current: %1 mA). If most of the capacity returns, the "
+                                                           "loss was mostly resistance; if not, active material or lithium was probably lost.").arg(mA(iDis / 10))
                                           : QString();
             if (now >= 0.5 && iDis >= 0.5 * iCh) {
                 r.findings << make(Finding::Warning,
@@ -904,8 +910,7 @@ Result cycling(const CyclingInput &in, CyclingDetail *detail) {
                                                   "reaches its upper voltage %5.%6 The capacities hold for this current; they do not show how "
                                                   "much active material is left.")
                                        .arg(mA(iDis), pc(now), cycles,
-                                            (std::abs(now - then) < 0.05 ? QStringLiteral("as at cycle %1") : pc(then) + QStringLiteral(" % at cycle %1"))
-                                                .arg(cv.first()->cycle))
+                                            (std::abs(now - then) < 0.05 ? QStringLiteral("as in ") : pc(then) + QStringLiteral(" % in ")) + early)
                                        .arg(now >= 0.8 ? QStringLiteral("almost at once") : QStringLiteral("early in the charge"),
                                             std::isfinite(res) ? QStringLiteral(" The DC resistance, %1 Ω, takes %2 V at this current.")
                                                                      .arg(res, 0, 'g', 3).arg(res * iDis, 0, 'f', 2)
@@ -921,8 +926,8 @@ Result cycling(const CyclingInput &in, CyclingDetail *detail) {
             } else if (now >= 0.25 && now - then >= 0.15) {
                 r.findings << make(Finding::Note,
                                    QStringLiteral("Part of the capacity loss may be resistance (polarisation), not lost active material: the share of the "
-                                                  "charge that goes in at constant voltage grows from %1 % (cycle %2) to %3 % (%4).")
-                                       .arg(pc(then)).arg(cv.first()->cycle).arg(pc(now), cycles),
+                                                  "charge that goes in at constant voltage grows from %1 % (%2) to %3 % (%4).")
+                                       .arg(pc(then), early, pc(now), cycles),
                                    slow);
             }
         }

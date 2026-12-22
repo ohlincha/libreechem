@@ -133,6 +133,9 @@ void TestNeware::schedule() {
     // no schedule rather than a wrong one: no number of times, a jump forwards, a jump not known, another first step
     for (const QByteArray &x : {steps(R"(<Start_Step Value="2"/>)"), steps(R"(<Start_Step Value="5"/><Cycle_Count Value="2"/>)"),
                                 steps(R"(<Start_Step Value="2"/><Cycle_Count Value="2"/><Goto_Step Value="5"/>)"),
+                                steps(R"(<Start_Step Value="2"/><Cycle_Count Value="3.9"/>)"), steps(R"(<Start_Step Value="1e99"/><Cycle_Count Value="2"/>)"),
+                                steps(R"(<Start_Step Value="2"/><Cycle_Count Value="2"/>)").replace("Step_Type=\"7\"", "Step_Type=\"21\""),
+                                steps(R"(<Start_Step Value="2"/><Cycle_Count Value="2"/>)").replace("Step_Type=\"7\"", ""),
                                 steps(R"(<Start_Step Value="2"/><Cycle_Count Value="2"/>)", "3")}) {
         readSteps(x, &run);
         QVERIFY(run.plan.isEmpty());

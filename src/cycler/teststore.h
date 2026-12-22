@@ -6,6 +6,8 @@
 #include <QString>
 #include <optional>
 
+const QString kSimulatedCycler = QStringLiteral("Simulated cycler");   // the instrument in the simulator's data and records
+
 namespace TestStore {
 // The simulator's tests are kept apart from a real unit's with the same number: set at the start of each session.
 void setSimulated(bool on);

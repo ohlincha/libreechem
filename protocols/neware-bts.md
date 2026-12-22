@@ -164,7 +164,7 @@ the same 16-byte identifier, which ties the schedule to the channel. Payload of 
 | | | `42 00 00 00 67 00 00 00`, with a recording interval `04 <ms u32> 00 00 00 00`, `01 00 00 00` |
 
 Payload of 7F3A: `00 | identifier 16 | 01 00 | sub-unit u8 | channel u8 | test ID u32`. LibreCycler takes a schedule only when
-every length, number and type is as above. Nothing else in the traffic tells a test's schedule or total number of cycles; the
+every length, number and type is as above (other known step types: one to five settings of a kind byte and four bytes). Nothing else in the traffic tells a test's schedule or total number of cycles; the
 .ndc files BTSServer keeps do not either. The .ndax has it (Step.xml: `Step_Type` 5 with `Start_Step` and `Cycle_Count`, the
 number of times in all; confirmed by the finished blocks of 14 tests).
 

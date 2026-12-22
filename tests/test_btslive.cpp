@@ -741,6 +741,22 @@ private slots:
         }
         QVERIFY(decodeBtsPlan(planMessage(id, 0), nullptr).isEmpty());
 
+        // the same with the length of all steps put right, so that each step's own bounds are what refuses it
+        for (int n = 33; n < msg.size(); ++n) {
+            QByteArray b = msg.left(n);
+            put<quint32>(b, 23, quint32(n - 32));
+            QVERIFY2(decodeBtsPlan(b, nullptr).isEmpty(), qPrintable(QString::number(n)));
+        }
+        {
+            QByteArray b = msg;   // a rest of 60 days: more than 32 bits of milliseconds
+            put<quint64>(b, 32 + 16, 60 * 86400000ull);
+            QCOMPARE(decodeBtsPlan(b, nullptr).first().seconds, 60 * 86400.0);
+            b = msg, b[32 + 10] = 0x01;   // flags not seen
+            QVERIFY(decodeBtsPlan(b, nullptr).isEmpty());
+            b = msg, b[17] = 2;
+            QVERIFY(decodeBtsPlan(b, nullptr).isEmpty());
+        }
+
         // in the listener: the schedule belongs to the test named by the next message with its identifier
         BtsListener l;
         const auto fromPc = [&](const QByteArray &frames, quint32 at) { feed(l, frames, 1000, at, true); };
@@ -863,9 +879,9 @@ private slots:
         for (const QFileInfo &fi : QDir(root.filePath(QStringLiteral("cycler"))).entryInfoList({QStringLiteral("*.cpp"), QStringLiteral("*.h")}, QDir::Files))
             files << fi.absoluteFilePath();
         for (const QFileInfo &fi : QDir(root.filePath(QStringLiteral("core"))).entryInfoList(
-                 {QStringLiteral("btslive.*"), QStringLiteral("btsfiles.*"), QStringLiteral("pcap*.*")}, QDir::Files))
+                 {QStringLiteral("btslive.*"), QStringLiteral("btsfiles.*"), QStringLiteral("pcap*.*"), QStringLiteral("cycleplan.*")}, QDir::Files))
             files << fi.absoluteFilePath();
-        QVERIFY(files.size() >= 18);
+        QVERIFY(files.size() >= 20);
         static const char *banned[] = {"QTcpSocket", "QUdpSocket", "QAbstractSocket", "QNetworkAccessManager",
                                        "connectToHost", "pcap_sendpacket", "pcap_inject", "WSASend", "sendto",
                                        "::send(", "socket("};

@@ -805,6 +805,7 @@ void CyclerWindow::refreshLiveRun(const BtsTestKey &key, LiveTab &tab) {
     if (!snapshot) return;
     tab.state = snapshot->state;
     auto &data = snapshot->data;
+    if (session_->options().source == LiveSession::Simulated) data.instrument = kSimulatedCycler;
     if (data.activeMassG <= 0 && session_->options().source == LiveSession::Simulated) data.activeMassG = session_->options().sim.activeMassG;
     tab.view->setData(std::move(data), snapshot->files, snapshot->state.unfinished, liveFindings(*snapshot));
 }

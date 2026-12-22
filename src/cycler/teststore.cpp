@@ -28,10 +28,14 @@ QString id(const CyclerData &d) {
     static const QRegularExpression full(QStringLiteral("^Unit (\\d+) · channel (\\d+)-(\\d+)$"));
     const auto m = full.match(d.channel);
     if (m.hasMatch() && d.testId > 0)
-        return QStringLiteral("%1-%2-%3-%4").arg(m.captured(1), m.captured(2), m.captured(3)).arg(d.testId);
+        return QStringLiteral("%1%2-%3-%4-%5").arg(d.instrument == kSimulatedCycler ? QStringLiteral("sim-") : QString(), m.captured(1), m.captured(2),
+                                                     m.captured(3)).arg(d.testId);
     if (d.path.isEmpty()) return {};
+    // another test saved under the same file name is another test: its start and first records count too
+    QStringList what{QFileInfo(d.path).absoluteFilePath(), d.started.toString(Qt::ISODate), d.channel, QString::number(d.testId)};
+    for (int k = 0; k < std::min(50, d.size()); ++k) what << QString::number(d.v[k], 'g', 6);
     return QStringLiteral("file-") + QString::fromLatin1(
-        QCryptographicHash::hash(QFileInfo(d.path).absoluteFilePath().toUtf8(), QCryptographicHash::Sha1).toHex().left(16));
+        QCryptographicHash::hash(what.join(QLatin1Char('\n')).toUtf8(), QCryptographicHash::Sha1).toHex().left(16));
 }
 
 std::optional<QString> name(const QString &id) {

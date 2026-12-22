@@ -188,7 +188,16 @@ private slots:
         QVERIFY(TestStore::plan(TestStore::id(next)).isEmpty());
         TestStore::setSimulated(true);
         QVERIFY(TestStore::id(a) != id);   // the simulator's 24-1-6 is not the unit's
+        d.instrument = kSimulatedCycler;   // nor is a record of it, opened again
+        QCOMPARE(TestStore::id(d), TestStore::id(a));
         TestStore::setSimulated(false);
+        // a file without the test's number: another test under the same name is another cell
+        CyclerData f;
+        f.path = QStringLiteral("export.csv");
+        f.v = {3.1, 3.2};
+        const QString one = TestStore::id(f);
+        f.v << 3.3;
+        QVERIFY(!one.isEmpty() && TestStore::id(f) != one);
     }
 
     // a record opened as a file: named, copied with its whole identity, written with both

@@ -112,17 +112,30 @@ private slots:
         const QString t = textOf(r, "Capacity and retention at 1 mA may largely reflect resistance");
         QVERIFY(!t.isEmpty());
         QVERIFY2(t.contains(QStringLiteral("95 % of the charge")) && t.contains(QStringLiteral("cycles 36–40")) && t.contains(QStringLiteral("almost at once")), qPrintable(t));
-        QVERIFY2(t.contains(QStringLiteral("61 % at cycle")), qPrintable(t));
+        QVERIFY2(t.contains(QStringLiteral("61 % in cycles 1–3")), qPrintable(t));
         QVERIFY2(t.contains(QStringLiteral("DC resistance, 280 Ω, takes 0.28 V")), qPrintable(t));
         QVERIFY(has(r, "Capacity and retention at", Finding::Warning));
         QVERIFY(hasValue(r, "Charge at constant voltage, cycles 36–40"));
         for (const Finding &f : r.findings)
-            if (f.text == t) QVERIFY(f.advice.contains(QStringLiteral("0.1 mA")) && f.advice.contains(QStringLiteral("If the capacity returns")));
+            if (f.text == t) QVERIFY(f.advice.contains(QStringLiteral("0.1 mA")) && f.advice.contains(QStringLiteral("If most of the capacity returns")));
         QVERIFY(!run(0.95, 0.95, 0.25).findings.isEmpty());
-        QVERIFY(textOf(run(0.95, 0.95, 0.25), "constant voltage").contains(QStringLiteral("as at cycle")));
+        QVERIFY(textOf(run(0.95, 0.95, 0.25), "constant voltage").contains(QStringLiteral("as in cycles")));
         // ordinary cells: a few per cent; a fast-charged cell 30 %; steady
         for (double share : {0.01, 0.05, 0.11, 0.3, 0.45}) QVERIFY2(textOf(run(share, share, 0.8), "constant voltage").isEmpty(), qPrintable(QString::number(share)));
         QVERIFY(textOf(run(0.05, 0.12, 0.8), "constant voltage").isEmpty());
+        // the current of the charge raised half way: more at constant voltage because of that, not of the cell
+        {
+            QVector<QPair<double, double>> cs;
+            for (int c = 0; c < 40; ++c) cs << qMakePair(3.0, c < 20 ? 0.05 : 0.4);
+            CyclingInput in;
+            in.data = cccv(cs);
+            for (int k = 0; k < in.data.size(); ++k)
+                if (in.data.cycle[k] > 20 && in.data.i[k] > 0) in.data.i[k] *= 2;
+            QVERIFY(textOf(cycling(in), "constant voltage").isEmpty());
+            for (auto &k : in.data.kind)   // constant power: the current falls as the voltage rises, nothing is held
+                if (k == CycStep::CccvCharge) k = CycStep::CpCharge;
+            QVERIFY(textOf(cycling(in), "constant voltage").isEmpty());
+        }
         // growing: a note
         r = run(0.05, 0.4, 0.6);
         QVERIFY(has(r, "Part of the capacity loss may be resistance", Finding::Note));

@@ -369,7 +369,7 @@ bool decodeStatusB(const char *b, int len, BtsStatus *s) {
 CyclePlan decodeBtsPlan(const QByteArray &p, QByteArray *id) {
     // 00 | identifier 16 | ? 01 01 | ? u32 | bytes of all steps u32 | steps u16 | ? 3 bytes | the steps
     constexpr int kHead = 1 + 16 + 2 + 4 + 4 + 2 + 3;
-    if (p.size() < kHead || p[0] != 0) return {};
+    if (p.size() < kHead || p[0] != 0 || p[17] != 1 || p[18] != 1) return {};
     const char *b = p.constData();
     if (id) *id = p.mid(1, 16);
     const int count = le<quint16>(b + 27);
@@ -382,21 +382,32 @@ CyclePlan decodeBtsPlan(const QByteArray &p, QByteArray *id) {
         const char *s = b + at;
         const int len = le<quint16>(s), type = uchar(s[6]);
         if (len < 27 || at + len > p.size() || le<quint16>(s + 2) != k || le<quint16>(s + 4) != k) return {};
+        // the settings between the head and the tail; the tail starts with a fixed mark
+        const quint32 flags = le<quint32>(s + 10);
+        const int settings = len - 15 - (flags == 0x81 ? 21 : 12);
+        if ((flags != 0x80 && flags != 0x81) || s[14] != 0 || settings < 0 ||
+            QByteArrayView(s + 15 + settings, 8) != QByteArray::fromHex("4200000067000000")) return {};
         PlanStep step;
         step.kind = newareStep(type);
         step.end = type == kNewareEndStep;
         if (type == 5) {   // 01 <first step u32> 01 <times u32>
-            if (len != 37 || s[15] != 1 || s[20] != 1) return {};
+            if (settings != 10 || s[15] != 1 || s[20] != 1) return {};
             const quint32 start = le<quint32>(s + 16), times = le<quint32>(s + 21);
             if (start >= quint32(k) || times > 10000000) return {};
             step.loop = true;
             step.startStep = int(start);
             step.count = int(times);
-        } else if (!step.end && (!newareKnownStep(type) || step.kind == CycStep::Other)) {
-            return {};   // a kind of step not seen: it may jump
-        } else if (type == 4 && len == 45 && s[15] == 4) {   // 04 <time u64, ms>
-            step.seconds = double(le<quint32>(s + 16)) / 1000;
-        } else if ((type == 1 || type == 2) && len == 46 && (s[15] == 4 || s[15] == 6)) {   // 04 or 06, <current f32, mA>, then the voltage
+        } else if (step.end) {
+            if (settings != 0) return {};
+        } else if (!newareKnownStep(type) || step.kind == CycStep::Other) {
+            return {};   // a kind of step not known: it may jump
+        } else if (type == 4) {   // 04 <time u64, ms>
+            const quint64 ms = settings == 9 ? le<quint64>(s + 16) : 0;
+            if (settings != 9 || s[15] != 4 || !ms || ms > quint64(kMaxTestSeconds * 1000)) return {};
+            step.seconds = double(ms) / 1000;
+        } else if (settings % 5 || settings < 5 || settings > 25) {   // one to five of <kind u8> <value>: more may be a jump
+            return {};
+        } else if ((type == 1 || type == 2) && settings == 10 && (s[15] == 4 || s[15] == 6)) {   // 04 or 06, <current f32, mA>, then the voltage
             const float i = std::abs(lef(s + 16));
             if (std::isfinite(i)) step.current = double(i);
         }
@@ -697,6 +708,7 @@ bool BtsListener::admit(const BtsTestKey &key, double now) {
         if (oldest == tests_.end() || it->second.last < oldest->second.last) oldest = it;
     }
     if (oldest == tests_.end()) return false;
+    plans_.erase(oldest->first);
     tests_.erase(oldest);
     return true;
 }
@@ -812,7 +824,10 @@ QVector<BtsChannelInfo> BtsListener::channels() const {
 
 void BtsListener::setPlan(const BtsTestKey &key, const CyclePlan &plan) {
     if (!usablePlan(plan)) return;
+    if (plans_.size() >= size_t(kTestLimit) && !plans_.count(key))
+        for (auto it = plans_.begin(); it != plans_.end();) it = tests_.count(it->first) ? std::next(it) : plans_.erase(it);
     if (plans_.size() >= size_t(kTestLimit) && !plans_.count(key)) return;
+    if (const auto t = tests_.find(key); t != tests_.end()) t->second.leftAt.reset();
     plans_[key] = plan;
 }
 
@@ -830,6 +845,7 @@ void BtsListener::addRun(const Test &t, quint32 seq, const Row &row) {
     if (t.runs.isEmpty() || t.runs.last().step != row.step || t.runs.last().kind != row.kind || row.stepT < t.runsStepT) {
         if (!t.runs.isEmpty()) t.runs.last().complete = seq == t.runsLast + 1;
         t.runs << StepRun{row.step, row.kind, 0, false};
+        if (t.runs.size() > 40000) t.runs.remove(0, 10000);
     }
     t.runs.last().seconds = row.stepT;
     t.runsStepT = row.stepT;
@@ -839,6 +855,7 @@ void BtsListener::addRun(const Test &t, quint32 seq, const Row &row) {
 const QVector<StepRun> &BtsListener::runsOf(const Test &t) {
     if (t.runsStale) {
         t.runs.clear();
+        t.leftAt.reset();
         t.runsLast = 0;
         t.runsStale = false;
         for (const auto &[seq, row] : t.rows) addRun(t, seq, row);
@@ -860,8 +877,17 @@ void BtsListener::fillTimeLeft(BtsChannelInfo &c) const {
     }
     if (tile == BtsTile::Idle || tile == BtsTile::NoData) return;
     // the unit's own cycle counter, not the file's count of cycles
-    c.left = timeLeft(plan->second, s->cycle, s->step, newareStep(s->stepCode), s->stepTime, runsOf(test->second));
-    c.leftFrom = s == &c.status ? c.statusTime : c.lastRecordTime;
+    // (worked out again when a step ends, and once a minute within one: this is asked for every second)
+    const Test &t = test->second;
+    const QVector<StepRun> &runs = runsOf(t);
+    const Test::LeftAt at{s->cycle, s->step, s->stepCode, qint64(s->stepTime / 60), runs.size()};
+    if (!t.leftAt || !(*t.leftAt == at)) {
+        t.left = timeLeft(plan->second, s->cycle, s->step, newareStep(s->stepCode), s->stepTime, runs);
+        t.leftSince = s == &c.status ? c.statusTime : c.lastRecordTime;
+        t.leftAt = at;
+    }
+    c.left = t.left;
+    c.leftFrom = t.leftSince;
     if ((tile == BtsTile::Stopped || tile == BtsTile::Protected) && c.left.state != TimeLeft::NoMatch) c.left.state = TimeLeft::NotRunning;
 }
 
