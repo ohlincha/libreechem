@@ -804,6 +804,13 @@ private slots:
         QCOMPARE(l.channels().first().left.state, TimeLeft::NotRunning);
         QCOMPARE(l.channels().first().left.cycles, 7);
         QCOMPARE(timeLeftText(l.channels().first().left), QString());
+
+        // continued two hours later, within the same minute of the step: the time counts from now, not from before the stop
+        s.state = BtsRunning, s.stepTime = 12, s.testTime = t + 12;
+        const quint32 at2 = at + quint32(makeBtsFrame(0x25, 1, BtsStatusA, pl + encodeStatusA(s)).size());
+        feed(l, makeBtsFrame(0x25, 1, BtsStatusA, pl + encodeStatusA(s)), 4000, at2, false, 7400 + t);
+        QCOMPARE(l.channels().first().left.state, TimeLeft::Estimated);
+        QCOMPARE(l.channels().first().leftFrom, 7400 + t);
     }
 
     // a file's schedule and barcode reach the channel; the runs are counted again after the merge

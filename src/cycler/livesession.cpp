@@ -282,9 +282,9 @@ std::optional<LiveSession::TestSnapshot> LiveSession::testSnapshot(
     }
     return snap;
 }
-void LiveSession::setPlan(const BtsTestKey &k, const CyclePlan &plan) {
+void LiveSession::setPlan(const BtsTestKey &k, const CyclePlan &plan, bool replace) {
     std::lock_guard<std::mutex> g(mx_);
-    if (listener_.plan(k).isEmpty()) listener_.setPlan(k, plan);
+    if (replace || listener_.plan(k).isEmpty()) listener_.setPlan(k, plan);
 }
 CyclePlan LiveSession::plan(const BtsTestKey &k) const {
     std::lock_guard<std::mutex> g(mx_);

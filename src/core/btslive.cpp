@@ -407,7 +407,7 @@ CyclePlan decodeBtsPlan(const QByteArray &p, QByteArray *id) {
             step.seconds = double(ms) / 1000;
         } else if (settings % 5 || settings < 5 || settings > 25) {   // one to five of <kind u8> <value>: more may be a jump
             return {};
-        } else if ((type == 1 || type == 2) && settings == 10 && (s[15] == 4 || s[15] == 6)) {   // 04 or 06, <current f32, mA>, then the voltage
+        } else if (settings == 10 && ((type == 1 && s[15] == 6 && s[20] == 4) || (type == 2 && s[15] == 4 && s[20] == 6))) {   // <current f32, mA>, <voltage f32>
             const float i = std::abs(lef(s + 16));
             if (std::isfinite(i)) step.current = double(i);
         }
@@ -419,7 +419,7 @@ CyclePlan decodeBtsPlan(const QByteArray &p, QByteArray *id) {
 
 bool decodeBtsStart(const QByteArray &p, BtsStartInfo *s) {
     // 00 | identifier 16 | 01 00 | sub-unit u8 | channel u8 | test ID u32
-    if (p.size() != 25 || p[0] != 0) return false;
+    if (p.size() != 25 || p[0] != 0 || p[17] != 1 || p[18] != 0) return false;
     s->id = p.mid(1, 16);
     s->unit = uchar(p[19]);
     s->channel = uchar(p[20]);
@@ -843,7 +843,8 @@ void BtsListener::addRun(const Test &t, quint32 seq, const Row &row) {
         return;
     }
     if (t.runs.isEmpty() || t.runs.last().step != row.step || t.runs.last().kind != row.kind || row.stepT < t.runsStepT) {
-        if (!t.runs.isEmpty()) t.runs.last().complete = seq == t.runsLast + 1;
+        if (!t.runs.isEmpty()) t.runs.last().complete = seq == t.runsLast + 1 && row.kind != CycStep::Pause;   // a pause cuts a step short
+        ++t.runsVersion;
         t.runs << StepRun{row.step, row.kind, 0, false};
         if (t.runs.size() > 40000) t.runs.remove(0, 10000);
     }
@@ -855,6 +856,7 @@ void BtsListener::addRun(const Test &t, quint32 seq, const Row &row) {
 const QVector<StepRun> &BtsListener::runsOf(const Test &t) {
     if (t.runsStale) {
         t.runs.clear();
+        ++t.runsVersion;
         t.leftAt.reset();
         t.runsLast = 0;
         t.runsStale = false;
@@ -869,7 +871,8 @@ void BtsListener::fillTimeLeft(BtsChannelInfo &c) const {
     c.barcode = test->second.barcode;
     const BtsStatus *s = btsReading(c);
     const auto plan = plans_.find({c.key, c.testId});
-    if (!s || plan == plans_.end()) return;
+    c.hasPlan = plan != plans_.end();
+    if (!s || !c.hasPlan) return;
     const BtsTile tile = btsTile(c);
     if (tile == BtsTile::Finished) {
         c.left.state = TimeLeft::Finished;
@@ -880,14 +883,13 @@ void BtsListener::fillTimeLeft(BtsChannelInfo &c) const {
     // (worked out again when a step ends, and once a minute within one: this is asked for every second)
     const Test &t = test->second;
     const QVector<StepRun> &runs = runsOf(t);
-    const Test::LeftAt at{s->cycle, s->step, s->stepCode, qint64(s->stepTime / 60), runs.size()};
+    const Test::LeftAt at{s->cycle, s->step, s->stepCode, qint64(s->stepTime / 60), t.runsVersion};
     if (!t.leftAt || !(*t.leftAt == at)) {
         t.left = timeLeft(plan->second, s->cycle, s->step, newareStep(s->stepCode), s->stepTime, runs);
-        t.leftSince = s == &c.status ? c.statusTime : c.lastRecordTime;
         t.leftAt = at;
     }
     c.left = t.left;
-    c.leftFrom = t.leftSince;
+    c.leftFrom = s == &c.status ? c.statusTime : c.lastRecordTime;   // of this reading, also after a stop and restart
     if ((tile == BtsTile::Stopped || tile == BtsTile::Protected) && c.left.state != TimeLeft::NoMatch) c.left.state = TimeLeft::NotRunning;
 }
 

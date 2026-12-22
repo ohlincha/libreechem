@@ -71,6 +71,8 @@ bool ask(QWidget *parent, const QString &id, const QString &where, const QString
 
 LeftText::LeftText(const BtsChannelInfo &c, double now) {
     const TimeLeft &t = c.left;
+    const BtsTile tile = btsTile(c);
+    if (tile == BtsTile::Idle || tile == BtsTile::NoData || tile == BtsTile::Finished) return;   // nothing runs
     halted = t.state == TimeLeft::NotRunning || t.state == TimeLeft::Paused;
     cycles = cyclesLeftText(t);
     if (!cycles.isEmpty()) count = QString::number(t.cycles);

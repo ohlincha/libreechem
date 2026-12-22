@@ -135,6 +135,15 @@ private slots:
         const CyclePlan p{step(CycStep::CcCharge, 1), step(CycStep::CcDischarge, 1), loop(1, 10), end()};
         const QVector<StepRun> cut{{1, CycStep::CcCharge, 100, false}, {2, CycStep::CcDischarge, 3600, true}};
         QCOMPARE(timeLeft(p, 2, 1, CycStep::CcCharge, 0, cut).state, TimeLeft::CyclesOnly);
+        CyclerData d;   // a charge cut short by a pause, then finished
+        const auto add = [&](CycStep k, double st) {
+            d.cycle << 1, d.step << 1, d.kind << k, d.stepT << st, d.t << d.t.size(), d.v << 3, d.i << 0, d.seq << d.seq.size() + 1;
+        };
+        add(CycStep::CcCharge, 0), add(CycStep::CcCharge, 900), add(CycStep::Pause, 0), add(CycStep::CcCharge, 900), add(CycStep::CcCharge, 7200), add(CycStep::Rest, 0);
+        const auto runs = stepRuns(d);
+        QCOMPARE(runs.size(), 4);
+        QVERIFY(!runs[0].complete && runs[2].complete);
+        QCOMPARE(runs[2].seconds, 7200.0);
     }
 
     void texts() {

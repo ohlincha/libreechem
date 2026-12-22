@@ -271,16 +271,18 @@ Result cycling(const CyclingInput &in, CyclingDetail *detail) {
         }
         // the constant-current part: within 5 % of the step's largest current
         QVector<double> cc;
-        double qCv = 0;
+        double qCv = 0, vTop = 0;
+        for (int k = u.a; k <= u.b; ++k) vTop = std::max(vTop, d.v[k]);
         for (int k = u.a; k <= u.b; ++k) {
             if (std::abs(d.i[k]) >= 0.95 * maxI) cc << std::abs(d.i[k]);
-            else if (u.kind == CycStep::CccvCharge && k > u.a) qCv += std::max(0.0, std::abs(d.qCharge.value(k)) - std::abs(d.qCharge.value(k - 1)));
+            else if (u.kind == CycStep::CccvCharge && k > u.a && d.v[k] >= vTop - 0.005) qCv += std::max(0.0, std::abs(d.qCharge.value(k)) - std::abs(d.qCharge.value(k - 1)));
         }
         if (u.kind == CycStep::CvCharge) qCv = q;
         if (ch) {
             row.qCharge += q, row.eCharge += e;
             if (u.kind != CycStep::CvCharge && !cc.isEmpty() && q > mainQCharge.value(u.cycle, -1)) row.iCharge = median(cc), mainQCharge[u.cycle] = q;
-            row.cvShare = (std::isfinite(row.cvShare) ? row.cvShare : 0) + qCv;   // Ah for now
+            if (u.kind == CycStep::CccvCharge || u.kind == CycStep::CvCharge)
+                row.cvShare = (std::isfinite(row.cvShare) ? row.cvShare : 0) + qCv;   // Ah for now
             sawCharge[u.cycle] = sawCharge.value(u.cycle) || q > 0;
         } else {
             row.qDischarge += q, row.eDischarge += e;
@@ -880,8 +882,11 @@ Result cycling(const CyclingInput &in, CyclingDetail *detail) {
         }
         // one charging current: a share that changes with the current says nothing about the cell
         if (!cv.isEmpty()) {
-            const double i = cv.last()->iCharge;
-            cv.erase(std::remove_if(cv.begin(), cv.end(), [i](const CycleRow *row) { return std::abs(row->iCharge / i - 1) > 0.15; }), cv.end());
+            // (nearly all of it at constant voltage: the first record has already fallen from the set current)
+            const CycleRow *last = cv.last();
+            cv.erase(std::remove_if(cv.begin(), cv.end(), [last](const CycleRow *row) {
+                         return last->cvShare < 0.8 && row->cvShare < 0.8 && std::abs(row->iCharge / last->iCharge - 1) > 0.15;
+                     }), cv.end());
         }
         if (cv.size() >= 3) {
             const auto m = std::min<qsizetype>(5, cv.size());
@@ -918,15 +923,15 @@ Result cycling(const CyclingInput &in, CyclingDetail *detail) {
                                                                : QString()),
                                    slow);
                 cvShare = Quantity{QStringLiteral("Charge at constant voltage, %1").arg(cycles), QStringLiteral("%"), now * 100, 0};
-            } else if (now >= 0.5) {
+            } else if (now >= 0.5 && iDis > 0) {
                 r.findings << make(Finding::Note,
                                    QStringLiteral("The discharge capacity at %1 mA stands, but the charge is limited by resistance: %2 % of it goes in "
                                                   "at constant voltage (%3), so %4 mA is more than the cell takes.")
                                        .arg(mA(iDis), pc(now), cycles, mA(iCh)),
                                    QStringLiteral("Charge at a lower current to compare charge curves or dQ/dV between cycles."));
-            } else if (now >= 0.25 && now - then >= 0.15) {
+            } else if (now >= 0.25 && now < 0.5 && now - then >= 0.15 && cv.size() >= 8 && iDis >= 0.5 * iCh) {
                 r.findings << make(Finding::Note,
-                                   QStringLiteral("Part of the capacity loss may be resistance (polarisation), not lost active material: the share of the "
+                                   QStringLiteral("A change in capacity may in part be growing resistance (polarisation), not lost active material: the share of the "
                                                   "charge that goes in at constant voltage grows from %1 % (%2) to %3 % (%4).")
                                        .arg(pc(then), early, pc(now), cycles),
                                    slow);

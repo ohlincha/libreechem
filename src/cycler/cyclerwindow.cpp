@@ -171,8 +171,10 @@ CyclerWindow::CyclerWindow() {
         updateBanner();
         updateSummary();
         if (!session_) return;
+        bool live = false;
         for (auto &[key, tab] : liveTabs_)
-            if (tab.view == tabs_->currentWidget()) refreshLiveRun(key, tab);
+            if (tab.view && tab.view == tabs_->currentWidget()) refreshLiveRun(key, tab), live = true;
+        if (live) labelRuns();
     });
     setCentralWidget(root);
 
@@ -456,7 +458,12 @@ void CyclerWindow::openFiles(const QStringList &paths, bool join) {
         }
         BtsTestKey key;
         if (!join && d.testId > 0) TestStore::setPlan(TestStore::id(d), d.plan);   // the time left of this test, also in a later session
+        // any export of a test heard tells its schedule, also one made before listening began
+        if (!join && session_ && session_->options().source != LiveSession::Simulated && !d.plan.isEmpty())
+            for (const auto &c : session_->overviewSnapshot().channels)
+                if (const BtsTestKey k{c.key, c.testId}; c.testId && TestStore::id(k) == TestStore::id(d)) session_->setPlan(k, d.plan, true);
         if (!join && session_ && session_->merge(d, &key)) {
+            TestStore::setPlan(TestStore::id(key), d.plan);   // (a file without the sub-unit's number)
             if (!liveTimer_->isActive()) pollLive();
             openLiveRun(key);
         } else if (join) {
@@ -471,8 +478,15 @@ void CyclerWindow::openFiles(const QStringList &paths, bool join) {
             labelRuns();
         }
     }
-    if (!parts.isEmpty())
-        addRun(QFileInfo(used.first()).completeBaseName())->setData(joinRuns(parts), used);
+    if (!parts.isEmpty()) {
+        const CyclerData joined = joinRuns(parts);
+        auto *view = addRun(QFileInfo(used.first()).completeBaseName());
+        view->setProperty("testStore", TestStore::id(joined));
+        view->setProperty("where", QFileInfo(used.first()).fileName());
+        view->setProperty("title", QFileInfo(used.first()).completeBaseName());
+        view->setData(joined, used);
+        labelRuns();
+    }
     if (!errors.isEmpty()) QMessageBox::warning(this, QStringLiteral("Open"), errors.join(QLatin1Char('\n')));
 }
 
@@ -781,9 +795,13 @@ void CyclerWindow::labelRuns() {
         auto *view = qobject_cast<RunView *>(tabs_->widget(i));
         const QString id = view ? view->property("testStore").toString() : QString();
         if (id.isEmpty()) continue;
-        const QString name = TestStore::cellName(id, view->data().barcode);
-        view->setCellName(name);
         const auto live = std::find_if(liveTabs_.cbegin(), liveTabs_.cend(), [view](const auto &t) { return t.second.view == view; });
+        const auto c = live == liveTabs_.cend() ? s.channels.cend()
+                                                : std::find_if(s.channels.cbegin(), s.channels.cend(), [&](const auto &x) {
+                                                      return x.key == live->first.ch && x.testId == live->first.testId;
+                                                  });
+        const QString name = TestStore::cellName(id, c != s.channels.cend() && !c->barcode.isEmpty() ? c->barcode : view->data().barcode);
+        view->setCellName(name);
         if (live == liveTabs_.cend()) {
             const QString typed = TestStore::name(id).value_or(QString()), file = view->property("title").toString();
             title(view, typed.isEmpty() ? file : QStringLiteral("%1 · %2").arg(file, shortened(typed, 24)), plainTip({file, name}));
@@ -793,7 +811,6 @@ void CyclerWindow::labelRuns() {
         const QString number = btsShortName(key.ch, withUnit);
         title(view, name.isEmpty() ? number : QStringLiteral("%1 · %2").arg(number, shortened(name, 24)),
               plainTip({name, btsChannelLabel(key.ch), QStringLiteral("Test %1").arg(key.testId)}));
-        const auto c = std::find_if(s.channels.cbegin(), s.channels.cend(), [&](const auto &x) { return x.key == key.ch && x.testId == key.testId; });
         const LeftText left = c == s.channels.cend() ? LeftText() : LeftText(*c, s.captureTime);
         view->setTimeLeft(!left.line().isEmpty() ? left.line() : left.tip.isEmpty() ? QString() : QStringLiteral("Time left: unknown"),
                           left.tip.isEmpty() ? QString() : plainTip({left.tip}));
@@ -855,21 +872,24 @@ QVector<Finding> CyclerWindow::liveFindings(const LiveSession::TestSnapshot &sna
 
 void CyclerWindow::pollLive() {
     if (!session_) return;
-    const auto [ch, now, run, st] = session_->overviewSnapshot();
+    auto [ch, now, run, st] = session_->overviewSnapshot();
     // each test's schedule is kept with its name: known again after a restart
-    for (const auto &c : ch) {
+    bool added = false;
+    for (const auto &c : std::as_const(ch)) {
         const QString id = TestStore::id(BtsTestKey{c.key, c.testId});
         if (id.isEmpty() || session_->options().source == LiveSession::Simulated) continue;
-        const bool known = c.left.state != TimeLeft::NoPlan;
+        const bool known = c.hasPlan;
         if (!plansSeen_.contains(id)) {   // once per test
             plansSeen_ << id;
-            if (!known) session_->setPlan({c.key, c.testId}, TestStore::plan(id));
+            const CyclePlan kept = known ? CyclePlan{} : TestStore::plan(id);
+            if (!kept.isEmpty()) session_->setPlan({c.key, c.testId}, kept), added = true;
         }
         if (known && !plansKept_.contains(id)) {
             plansKept_ << id;
             TestStore::setPlan(id, session_->plan({c.key, c.testId}));
         }
     }
+    if (added) ch = session_->overviewSnapshot().channels;
     overview_->setChannels(ch, now, sessionEmpty_);
     if (!pendingChannel_.isEmpty() && overview_->openChannel(pendingChannel_)) pendingChannel_.clear();
     for (auto &[key, tab] : liveTabs_)

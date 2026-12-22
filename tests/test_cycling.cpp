@@ -123,6 +123,14 @@ private slots:
         // ordinary cells: a few per cent; a fast-charged cell 30 %; steady
         for (double share : {0.01, 0.05, 0.11, 0.3, 0.45}) QVERIFY2(textOf(run(share, share, 0.8), "constant voltage").isEmpty(), qPrintable(QString::number(share)));
         QVERIFY(textOf(run(0.05, 0.12, 0.8), "constant voltage").isEmpty());
+        {   // one record of too high a current at the start of the charge is no constant voltage
+            CyclingInput in;
+            QVector<QPair<double, double>> cs(20, qMakePair(3.0, 0.05));
+            in.data = cccv(cs);
+            for (int k = 1; k < in.data.size(); ++k)
+                if (in.data.kind[k] == CycStep::CccvCharge && in.data.kind[k - 1] == CycStep::Rest) in.data.i[k] *= 1.3, in.data.v[k + 1] = 4.25;
+            QVERIFY(textOf(cycling(in), "constant voltage").isEmpty());
+        }
         // the current of the charge raised half way: more at constant voltage because of that, not of the cell
         {
             QVector<QPair<double, double>> cs;
@@ -138,7 +146,7 @@ private slots:
         }
         // growing: a note
         r = run(0.05, 0.4, 0.6);
-        QVERIFY(has(r, "Part of the capacity loss may be resistance", Finding::Note));
+        QVERIFY(has(r, "A change in capacity may in part be growing resistance", Finding::Note));
         // discharged much slower than charged: the capacity stands
         r = run(0.7, 0.7, 0.9, 0.2);
         QVERIFY(has(r, "The discharge capacity at 0.2 mA stands", Finding::Note));

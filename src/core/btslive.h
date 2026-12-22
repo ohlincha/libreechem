@@ -161,6 +161,7 @@ struct BtsChannelInfo {
     VoltageRange observedVoltage;
     StepVoltageLimits voltageLimits;
     QString barcode;             // of the current test, from its file
+    bool hasPlan = false;        // its schedule is known
     TimeLeft left;               // of the current test
     double leftFrom = 0;         // capture time the estimate counts from
 };
@@ -282,14 +283,14 @@ private:
         struct LeftAt {   // what the estimate below was made for
             int cycle, step, code;
             qint64 minute;
-            qsizetype runs;
+            quint64 runs;
             bool operator==(const LeftAt &o) const {
                 return cycle == o.cycle && step == o.step && code == o.code && minute == o.minute && runs == o.runs;
             }
         };
         mutable std::optional<LeftAt> leftAt;
         mutable TimeLeft left;
-        mutable double leftSince = 0;
+        mutable quint64 runsVersion = 0;   // goes up with each new run and each rebuild
     };
     static void addRun(const Test &t, quint32 seq, const Row &row);
     static const QVector<StepRun> &runsOf(const Test &t);

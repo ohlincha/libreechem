@@ -144,7 +144,7 @@ public:
         setCursor(Qt::PointingHandCursor);
         setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
         auto *layout = new QGridLayout(this);
-        const int padding = compact ? 3 : 10;
+        const int padding = compact ? 5 : 10;
         layout->setContentsMargins(15, padding, 11, padding);
         layout->setHorizontalSpacing(5);
         layout->setVerticalSpacing(compact ? 0 : 3);
@@ -204,10 +204,10 @@ public:
         setLabel(capacity_, c.capacity);
         setLabel(energy_, c.energy);
         setLabel(cycles_, c.left.cycles);
-        setLabel(left_, c.left.time);
+        setLabel(left_, stale ? c.stale : c.left.time);   // (no time is given for a channel not heard)
         for (QLabel *l : {cycles_, left_}) l->setVisible(leftRow);   // in every tile or in none: they stay equally high
         setLabel(staleLabel_, c.stale);
-        staleLabel_->setVisible(stale);
+        staleLabel_->setVisible(stale && !leftRow);
         const QString state = stale ? QStringLiteral("%1 · %2").arg(c.state, c.stale) : c.state;
         const QString name = c.cell.isEmpty() ? c.number : QStringLiteral("%1 · %2").arg(c.number, c.cell);
         setAccessibleName(QStringLiteral("%1 · Test %2 · %3").arg(name, c.test, state));
@@ -235,7 +235,7 @@ protected:
         if (protectedTile && selected) {
             p.setBrush(Qt::NoBrush);
             p.setPen(QPen(outline, 1, Qt::DashLine));
-            p.drawRoundedRect(box.adjusted(4, 4, -4, -4), 5, 5);
+            p.drawRoundedRect(box.adjusted(3, 3, -3, -3), 5, 5);
         }
     }
 

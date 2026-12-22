@@ -108,7 +108,7 @@ CyclePlan planFromText(const QString &text) {
             s.current = t.section(QLatin1Char(':'), 1, 1).toDouble(&b);
             s.seconds = t.section(QLatin1Char(':'), 2, 2).toDouble(&c);
         }
-        if (!a || !b || !c || !(s.current >= 0) || !(s.seconds >= 0)) return {};
+        if (!a || !b || !c || !(s.current >= 0) || !(s.seconds >= 0) || !std::isfinite(s.current) || !std::isfinite(s.seconds)) return {};
         p << s;
     }
     return usablePlan(p) ? p : CyclePlan{};
@@ -121,7 +121,7 @@ QVector<StepRun> stepRuns(const CyclerData &d) {
     for (int k = 0; k < d.size(); ++k) {
         // (cycles are counted by the reader and can change inside a step: not a new run)
         if (k == 0 || d.step[k] != d.step[k - 1] || d.kind[k] != d.kind[k - 1] || d.stepT[k] < d.stepT[k - 1]) {
-            if (k > 0) out.last().complete = !numbered || d.seq[k] == d.seq[k - 1] + 1;
+            if (k > 0) out.last().complete = (!numbered || d.seq[k] == d.seq[k - 1] + 1) && d.kind[k] != CycStep::Pause;
             out << StepRun{d.step[k], d.kind[k], 0, false};
         }
         out.last().seconds = d.stepT[k];

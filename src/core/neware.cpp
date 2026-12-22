@@ -721,19 +721,25 @@ CyclePlan readStepPlan(const QByteArray &raw) {
                 s.end = type == 6;
                 plan << s;
                 depth = path.size() + 1;
-            } else if (depth > 0 && path.size() > depth && path[depth] == QLatin1String("Limit")) {
+            } else if (depth > 0) {
                 PlanStep &s = plan.last();
-                if (s.loop && (name == QLatin1String("Start_Step") || name == QLatin1String("Cycle_Count"))) {
+                const bool limit = path.size() == depth + 2 && path[depth] == QLatin1String("Limit");
+                const bool main = limit && path.last() == QLatin1String("Main");
+                const auto jumps = [](QStringView n) {
+                    return n.contains(QLatin1String("Step")) || n.contains(QLatin1String("Goto"), Qt::CaseInsensitive) ||
+                           n.contains(QLatin1String("Jump"), Qt::CaseInsensitive);
+                };
+                if (std::any_of(attrs.cbegin(), attrs.cend(), [&](const auto &a) { return jumps(a.name()); })) return {};
+                if (limit && s.loop && (name == QLatin1String("Start_Step") || name == QLatin1String("Cycle_Count"))) {
                     bool whole = false;
                     const int n = attrs.value(QLatin1String("Value")).toInt(&whole);
                     if (!whole) return {};
                     (name == QLatin1String("Start_Step") ? s.startStep : s.count) = n;
                 }
-                else if (name.contains(QLatin1String("Step")) || name.contains(QLatin1String("Goto"), Qt::CaseInsensitive) ||
-                         name.contains(QLatin1String("Jump"), Qt::CaseInsensitive)) return {};
-                else if (name == QLatin1String("Curr") && ok && std::isfinite(value)) s.current = std::abs(value);
-                else if (name == QLatin1String("Time") && ok && value > 0 && value < 1e13) s.seconds = value / 1000;
-            } else if (name == QLatin1String("Start_Step") && depth == 0 && ok && value != 1) {
+                else if (jumps(name)) return {};
+                else if (main && name == QLatin1String("Curr") && ok && std::isfinite(value)) s.current = std::abs(value);
+                else if (main && name == QLatin1String("Time") && ok && value > 0 && value < 1e13) s.seconds = value / 1000;
+            } else if (name == QLatin1String("Start_Step") && depth == 0 && (!ok || value != 1)) {
                 return {};
             }
             path << name;
