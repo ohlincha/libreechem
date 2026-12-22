@@ -153,6 +153,9 @@ QLabel[role="section"] { color: {{muted}}; font-size: 11px; font-weight: 600; }
 QPushButton[chip="true"][small="true"] { min-height: 26px; max-height: 26px; padding: 0 10px; border-radius: 13px; font-size: 13px; }
 QWidget#sidePanel QDoubleSpinBox, QWidget#sidePanel QSpinBox, QWidget#sidePanel QComboBox, QWidget#sidePanel QLineEdit { min-height: 30px; max-height: 34px; }
 QWidget#sidePanel QPushButton[ghost="true"] { min-height: 30px; }
+QWidget#runSettings QDoubleSpinBox, QWidget#runSettings QSpinBox, QWidget#runSettings QComboBox, QWidget#runSettings QLineEdit { min-height: 30px; max-height: 34px;
+    font-size: 14px; padding: 0 8px; border-radius: 8px; }
+QWidget#runSettings QSpinBox QLineEdit, QWidget#runSettings QDoubleSpinBox QLineEdit, QWidget#runSettings QComboBox QLineEdit { padding: 0; border: 0; }
 QFrame#lampBox { border: 1px solid transparent; border-radius: 8px; }
 QFrame#lampBox:hover { border-color: {{accent}}; }
 QPushButton#stop { background: {{panel2}}; color: {{text}}; border: 2px solid {{border2}}; border-radius: 12px;

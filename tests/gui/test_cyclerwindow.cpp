@@ -4,9 +4,11 @@
 #include "app/theme.h"
 #include "core/cycfile.h"
 #include "cycler/cyclerwindow.h"
+#include "cycler/livedialog.h"
 #include "cycler/runview.h"
 #include "cycler/teststore.h"
 
+#include <QAbstractButton>
 #include <QClipboard>
 #include <QInputDialog>
 #include <QLabel>
@@ -19,7 +21,10 @@
 #include <QTabWidget>
 #include <QTableWidget>
 #include <QTemporaryDir>
+#include <QHeaderView>
+#include <QTreeWidget>
 #include <QtTest>
+#include <cmath>
 
 using namespace echem;
 
@@ -60,6 +65,58 @@ class CyclerWindowTest : public QObject {
     static void simulate(CyclerWindow &w, int channels, double speed) {
         w.startSimulatedCycler(channels, speed);
         QTRY_VERIFY_WITH_TIMEOUT(tile(w, "1-4") && shows(tile(w, "1-4"), "≈"), 60000);
+    }
+
+    // a test of n cycles, numbered from first: rest, constant-current charge, rest, discharge
+    static CyclerData cycled(int first, int n) {
+        CyclerData d;
+        d.activeMassG = 0.0125;
+        double t = 0;
+        int count = 0;
+        const auto rec = [&](int c, int step, CycStep k, double st, double v, double i, double qc, double qd) {
+            d.cycle << c, d.step << step, d.stepCount << count, d.kind << k, d.t << t + st, d.stepT << st, d.v << v, d.i << i;
+            d.qCharge << qc, d.qDischarge << qd, d.eCharge << qc * 3.7, d.eDischarge << qd * 3.5;
+        };
+        for (int c = first; c < first + n; ++c) {
+            const double q = 1.234e-3 * (1 - 0.001 * (c - first) + 0.0004 * std::sin(3.0 * c)), hours = q / 6e-4;
+            for (int step = 1; step <= 4; ++step) {
+                ++count;
+                const bool ch = step == 2, dis = step == 4;
+                const double length = ch || dis ? hours * 3600 : 600;
+                for (int k = 0; k <= 12; ++k) {
+                    const double f = k / 12.0;
+                    rec(c, step, ch ? CycStep::CcCharge : dis ? CycStep::CcDischarge : CycStep::Rest, length * f,
+                        ch ? 3.4 + 0.8 * std::pow(f, 1.4) : dis ? 4.1 - 1.1 * std::pow(f, 1.4) : step == 1 ? 3.0 : 4.15,
+                        ch ? 6e-4 : dis ? -6e-4 : 0, ch ? q * f / 0.995 : 0, dis ? q * f : 0);
+                }
+                t += length;
+            }
+        }
+        return d;
+    }
+
+    // the laptop's screen is 1536x864; the desktop's bars, the title and the frame take their part of it
+    static constexpr int kWidth = 1520, kHeight = 790;
+    static void fits(CyclerWindow &w, const QString &what) {
+        QCoreApplication::processEvents();
+        const QSize least = w.minimumSizeHint();
+        QVERIFY2(least.width() <= kWidth && least.height() <= kHeight,
+                 qPrintable(QStringLiteral("%1 needs %2x%3").arg(what).arg(least.width()).arg(least.height())));
+        w.resize(kWidth, kHeight);
+        QCoreApplication::processEvents();
+        QCOMPARE(w.size(), QSize(kWidth, kHeight));
+        // no text cut: labels, buttons, fields and the plot tabs as wide as what they say
+        for (auto *c : w.findChildren<QWidget *>()) {
+            if (!c->isVisible()) continue;
+            const auto *l = qobject_cast<QLabel *>(c);
+            const bool text = (l && !l->wordWrap() && !l->text().isEmpty() && l->sizePolicy().horizontalPolicy() != QSizePolicy::Ignored) ||
+                              qobject_cast<QAbstractButton *>(c);
+            if (const auto *e = qobject_cast<QLineEdit *>(c); e && !e->isReadOnly() && e->fontMetrics().horizontalAdvance(e->text()) + 4 > e->width())
+                QFAIL(qPrintable(QStringLiteral("%1: the field \"%2\" is %3 wide").arg(what, e->text()).arg(e->width())));
+            if (text && c->width() < c->sizeHint().width() && c->objectName() != "qt_toolbar_ext_button" && !c->objectName().startsWith("Scroll"))
+                QFAIL(qPrintable(QStringLiteral("%1: %2 \"%3\" is %4 wide, needs %5").arg(what, c->metaObject()->className(),
+                                 c->property("text").toString()).arg(c->width()).arg(c->sizeHint().width())));
+        }
     }
 
     QTemporaryDir home_;
@@ -240,6 +297,87 @@ private slots:
         again.show();
         again.openFiles({path});
         QCOMPARE(again.findChild<QTabWidget *>("runTabs")->tabText(1), QStringLiteral("run · A-3"));
+    }
+
+    void fitsTheScreen_data() {
+        QTest::addColumn<QString>("theme");
+        QTest::newRow("dark") << "dark";
+        QTest::newRow("light") << "light";
+    }
+    void fitsTheScreen() {
+        QFETCH(QString, theme);
+        QSettings().clear();
+        Theme::apply(qApp, theme);
+        const QString shots = qEnvironmentVariable("LIBRECYCLER_SHOTS");
+        const auto shot = [&](CyclerWindow &w, const QString &name) {
+            if (!shots.isEmpty()) QVERIFY(w.grab().save(QStringLiteral("%1/%2-%3.png").arg(shots, theme, name)));
+        };
+        QTemporaryDir dir;
+        QString error;
+        // long texts: a long file name, four-figure cycle numbers
+        const QString path = dir.filePath("long-name-of-a-test-with-many-cycles-and-a-cell.csv");
+        QVERIFY2(writeCyclerCsv(path, cycled(1501, 60), &error), qPrintable(error));
+        CyclerWindow w;
+        w.show();
+        fits(w, "overview");
+        menu(w)->choose(InstrumentMenu::simulatorKey());
+        for (int k = 0; k < 2; ++k) {
+            w.findChild<QComboBox *>("simKind")->setCurrentIndex(k);
+            fits(w, "simulator settings");
+        }
+        const auto everyTab = [&](const QString &name) {
+            auto *run = qobject_cast<RunView *>(w.findChild<QTabWidget *>("runTabs")->currentWidget());
+            QVERIFY(run);
+            auto *views = run->findChild<QTabBar *>("runPlots");
+            QVector<QRect> first;
+            for (int k = 0; k < views->count(); ++k) {
+                views->setCurrentIndex(k);
+                fits(w, name + ", " + views->tabText(k));
+                if (QTest::currentTestFailed()) return;
+                QVERIFY2(views->width() >= views->sizeHint().width(), qPrintable(name + ": the plot tabs are cut"));
+                // no column of the table of cycles under its scroll bar, no quantity's name cut
+                auto *tree = run->findChild<QTreeWidget *>("cycleTree");
+                QCOMPARE(tree->header()->length(), tree->viewport()->width());
+                auto *values = run->findChild<QTableWidget *>();
+                for (int r = 0; r < values->rowCount(); ++r)
+                    QVERIFY2(values->sizeHintForIndex(values->model()->index(r, 0)).width() <= values->columnWidth(0),
+                             qPrintable(name + ": " + values->item(r, 0)->text()));
+                // the row under the plot stays where it is
+                QVector<QRect> row;
+                for (auto *c : run->findChild<QWidget *>("runSettings")->findChildren<QWidget *>(Qt::FindDirectChildrenOnly)) row << c->geometry();
+                if (first.isEmpty()) first = row;
+                QCOMPARE(row, first);
+                QTest::qWait(shots.isEmpty() ? 0 : 200);
+                shot(w, QStringLiteral("%1-%2").arg(name).arg(k + 1));
+            }
+        };
+        w.openFiles({path});
+        everyTab("file");
+        if (QTest::currentTestFailed()) return;
+        w.findChild<QComboBox *>("simKind")->setCurrentIndex(0);
+        button(w, "measure")->click();
+        QTRY_VERIFY_WITH_TIMEOUT(menu(w)->isEnabled(), 60000);
+        everyTab("cell");
+        if (QTest::currentTestFailed()) return;
+        simulate(w, 24, 72000);
+        fits(w, "24 channels");
+        if (QTest::currentTestFailed()) return;
+        shot(w, "overview");
+        button(w, "listToggle")->click();
+        fits(w, "channel list");
+        if (QTest::currentTestFailed()) return;
+        shot(w, "list");
+        button(w, "listToggle")->click();
+        QTest::mouseDClick(tile(w, "1-4"), Qt::LeftButton);
+        QTest::qWait(1200);
+        everyTab("live");
+        button(w, "stop")->click();
+        QTRY_VERIFY_WITH_TIMEOUT(menu(w)->isEnabled(), 10000);
+        LiveDialog live(&w);
+        live.show();
+        QCoreApplication::processEvents();
+        QVERIFY(live.width() <= kWidth && live.height() <= kHeight);
+        if (!shots.isEmpty()) live.grab().save(QStringLiteral("%1/%2-dialog.png").arg(shots, theme));
     }
 
     // LIBRECYCLER_SHOTS=folder: pictures of the overview, the list and the tabs, named, in both themes

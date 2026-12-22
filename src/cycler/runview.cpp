@@ -99,6 +99,7 @@ QSpinBox *cycleBox(QWidget *parent, const QString &label) {
     box->setAccessibleName(label);
     box->setKeyboardTracking(false);
     box->setRange(0, 0);
+    box->setMinimumWidth(78);   // four figures: the row does not move while a live test grows from 9 to 10 cycles
     return box;
 }
 } // namespace
@@ -120,6 +121,7 @@ public:
 
 protected:
     void paintEvent(QPaintEvent *) override {
+        if (!isEnabled()) return;   // no cycles yet
         const Theme &theme = Theme::current();
         QPainter p(this);
         p.setFont(Theme::ui(11));
@@ -128,10 +130,8 @@ protected:
         const auto position = [&](double cycle) { return left + (cycle - first_ + 0.5) * (right - left) / count; };
         p.setPen(theme.border2);
         p.drawLine(left, 9, right, 9);
-        if (isEnabled()) {
-            p.setPen(QPen(theme.accent, 3));
-            p.drawLine(QPointF(position(from_ - 0.5), 9), QPointF(position(to_ + 0.5), 9));
-        }
+        p.setPen(QPen(theme.accent, 3));
+        p.drawLine(QPointF(position(from_ - 0.5), 9), QPointF(position(to_ + 0.5), 9));
         const int ticks = std::min(int(count), std::clamp(width() / 75, 2, 10));
         for (int j = 0; j < ticks; ++j) {
             const int cycle = first_ + (ticks > 1 ? qRound(j * (count - 1) / (ticks - 1)) : 0);
@@ -189,6 +189,7 @@ RunView::RunView(const QString &name, bool live, QWidget *parent) : QWidget(pare
                             QStringLiteral("Time\n(h:mm)"), QStringLiteral("Voltage\n(V)")});
     tree_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     tree_->header()->setMinimumSectionSize(36);
+    tree_->header()->setStretchLastSection(false);   // else the last column ran under the scroll bar, cutting the voltages
     tree_->header()->setSectionResizeMode(QHeaderView::Stretch);
     tree_->header()->setSectionResizeMode(0, QHeaderView::Interactive);
     tree_->header()->setSectionResizeMode(7, QHeaderView::ResizeToContents);
@@ -203,7 +204,11 @@ RunView::RunView(const QString &name, bool live, QWidget *parent) : QWidget(pare
     split->setSizes({427, 765});
     layout->addWidget(split, 4);
 
-    auto *controls = new QHBoxLayout;
+    // compact fields (#runSettings in the style sheet): the whole row fits a 1536-pixel screen beside the right panel
+    auto *settings = new QWidget(this);
+    settings->setObjectName(QStringLiteral("runSettings"));
+    auto *controls = new QHBoxLayout(settings);
+    controls->setContentsMargins(0, 0, 0, 0);
     controls->addWidget(new QLabel(QStringLiteral("Cycles"), this));
     first_ = cycleBox(this, QStringLiteral("First plotted cycle"));
     last_ = cycleBox(this, QStringLiteral("Last plotted cycle"));
@@ -230,7 +235,7 @@ RunView::RunView(const QString &name, bool live, QWidget *parent) : QWidget(pare
     refSettings_ = new QWidget(this);
     auto *ref = new QHBoxLayout(refSettings_);
     ref->setContentsMargins(8, 0, 0, 0);
-    ref->addWidget(new QLabel(QStringLiteral("Reference cycle"), this));
+    ref->addWidget(new QLabel(QStringLiteral("Reference"), this));
     // the reference: chosen, or a cycle number typed in (12-20)
     refCycle_ = new QComboBox(this);
     refCycle_->setEditable(true);
@@ -247,25 +252,27 @@ RunView::RunView(const QString &name, bool live, QWidget *parent) : QWidget(pare
     ref->addWidget(refCycle_);
     // retention, fade and cycles to 80 % in every tab use it: shown on every tab, with the cycles and the mass (12-20)
     controls->addWidget(refSettings_);
-    // the tab's own settings share one slot as wide as the widest, so the row never moves (12-19)
+    // the tab's own settings share one slot at the end of the row, so the row never moves (12-19): the cycle ruler, or
+    // on dQ/dV, which shows one cycle and has no range, its cycle and voltage step
     tabSettings_ = new QStackedWidget(this);
-    tabSettings_->addWidget(new QWidget(tabSettings_));
-    controls->addWidget(tabSettings_);
+    ruler_ = new CycleRuler(this);
+    tabSettings_->addWidget(ruler_);
+    controls->addWidget(tabSettings_, 1);
     dqSettings_ = new QWidget(this);
     auto *dq = new QHBoxLayout(dqSettings_);
     dq->setContentsMargins(8, 0, 0, 0);
     dq->addWidget(new QLabel(QStringLiteral("dQ/dV cycle"), this));
     dqCycle_ = cycleBox(this, QStringLiteral("dQ/dV cycle"));
     dq->addWidget(dqCycle_);
-    dq->addWidget(new QLabel(QStringLiteral("Voltage step"), this));
+    dq->addWidget(new QLabel(QStringLiteral("Step"), this));
     dqBin_ = decimal(this, 1, 50, 5, QStringLiteral(" mV"));
     dqBin_->setDecimals(0);
+    dqBin_->setAccessibleName(QStringLiteral("dQ/dV voltage step"));
+    dqBin_->setToolTip(QStringLiteral("Voltage step dQ/dV is taken over."));
     dq->addWidget(dqBin_);
+    dq->addStretch(1);
     tabSettings_->addWidget(dqSettings_);
-    ruler_ = new CycleRuler(this);
-    ruler_->hide();
-    controls->addWidget(ruler_, 1);
-    layout->addLayout(controls);
+    layout->addWidget(settings);
 
     auto *summary = new QHBoxLayout;
     verdict_ = new QLabel(this);
@@ -294,12 +301,12 @@ RunView::RunView(const QString &name, bool live, QWidget *parent) : QWidget(pare
     values_->setEditTriggers(QAbstractItemView::NoEditTriggers);
     values_->setSelectionMode(QAbstractItemView::NoSelection);
     findings_ = new QTextBrowser(result);
-    result->setSizes({630, 850});
+    result->setSizes({690, 530});   // the quantities' names in full; the findings wrap
     layout->addWidget(result, 2);
 
     connect(views_, &QTabBar::currentChanged, this, [this](int i) {
         const int view = views_->tabData(i).toInt();
-        tabSettings_->setCurrentWidget(view == VDqdv ? dqSettings_ : tabSettings_->widget(0));
+        tabSettings_->setCurrentWidget(view == VDqdv ? dqSettings_ : ruler_);
         updateCycleRange();
         plot_->resetView();
         redraw();
@@ -453,7 +460,7 @@ void RunView::updateCycleControls() {
     follow_->setEnabled(range && profilesOrTime);
     follow_->setVisible(true);   // always in its place (disabled where it does not apply)
     dqCycle_->setEnabled(hasCycles_);
-    ruler_->setVisible(range);
+    ruler_->setEnabled(hasCycles_);
 }
 
 void RunView::updateCycleRange() {
@@ -719,6 +726,7 @@ void RunView::analyse() {
     if (!stop)
         for (int k = 0; k < result_.values.size(); ++k) {
             values_->setItem(k, 0, new QTableWidgetItem(result_.values[k].name));
+            values_->item(k, 0)->setToolTip(result_.values[k].name);
             values_->setItem(k, 1, new QTableWidgetItem(formatQuantity(result_.values[k])));
         }
     renderFindings();
