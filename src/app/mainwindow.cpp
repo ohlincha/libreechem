@@ -255,6 +255,8 @@ MainWindow::MainWindow() {
         updateHeader();
         return true;
     };
+    instrumentBox_->remember = [](const QString& key) { QSettings().setValue(QStringLiteral("gui/instrument_menu"), key); };
+    instrumentBox_->restore(QSettings().value(QStringLiteral("gui/instrument_menu")).toString());
     connect_ = new QPushButton(QStringLiteral("Connect"), bar);
     connect_->setObjectName(QStringLiteral("connectBtn"));
     pill_ = new QLabel(bar);

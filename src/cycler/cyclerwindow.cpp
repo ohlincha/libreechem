@@ -123,6 +123,8 @@ CyclerWindow::CyclerWindow() {
         sourceChanged();
         return true;
     };
+    instrument_->remember = [](const QString& key) { QSettings().setValue(QStringLiteral("gui/instrument_menu"), key); };
+    instrument_->restore(QSettings().value(QStringLiteral("gui/instrument_menu")).toString());
     instrument_->setDetected(locateBtsFolder().isEmpty() ? QString() : kBts);   // the PC with BTS and its files
     simBanner_ = new QLabel(QStringLiteral("SIMULATOR"), bar);
     simBanner_->setObjectName(QStringLiteral("simBanner"));
