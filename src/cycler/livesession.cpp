@@ -182,13 +182,17 @@ void LiveSession::run() {
         BtsSimOptions so = o_.sim;
         QString err;
         StepVoltageLimits limits;
-        if (!reader_.openData(simulatedBtsCapture(so, &limits), &err)) {
+        CyclePlan plan;
+        if (!reader_.openData(simulatedBtsCapture(so, &limits, &plan), &err)) {
             fail(err);
             running_ = false;
             return;
         }
         std::lock_guard<std::mutex> g(mx_);
-        for (int c = 1; c <= so.channels; ++c) listener_.setVoltageLimits(so.testKey(c), limits);
+        for (int c = 1; c <= so.channels; ++c) {
+            listener_.setVoltageLimits(so.testKey(c), limits);
+            listener_.setPlan(so.testKey(c), plan);
+        }
     }
     const qint64 total = std::max<qint64>(1, reader_.size());
     QElapsedTimer wall;
@@ -277,6 +281,14 @@ std::optional<LiveSession::TestSnapshot> LiveSession::testSnapshot(
         snap.fileProblems = files_->problems();
     }
     return snap;
+}
+void LiveSession::setPlan(const BtsTestKey &k, const CyclePlan &plan) {
+    std::lock_guard<std::mutex> g(mx_);
+    if (listener_.plan(k).isEmpty()) listener_.setPlan(k, plan);
+}
+CyclePlan LiveSession::plan(const BtsTestKey &k) const {
+    std::lock_guard<std::mutex> g(mx_);
+    return listener_.plan(k);
 }
 bool LiveSession::merge(const CyclerData &file, BtsTestKey *matched) {
     std::lock_guard<std::mutex> g(mx_);

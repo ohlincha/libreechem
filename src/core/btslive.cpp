@@ -366,6 +366,56 @@ bool decodeStatusB(const char *b, int len, BtsStatus *s) {
     return validReading(*s, false);
 }
 
+CyclePlan decodeBtsPlan(const QByteArray &p, QByteArray *id) {
+    // 00 | identifier 16 | ? 01 01 | ? u32 | bytes of all steps u32 | steps u16 | ? 3 bytes | the steps
+    constexpr int kHead = 1 + 16 + 2 + 4 + 4 + 2 + 3;
+    if (p.size() < kHead || p[0] != 0) return {};
+    const char *b = p.constData();
+    if (id) *id = p.mid(1, 16);
+    const int count = le<quint16>(b + 27);
+    if (qint64(le<quint32>(b + 23)) != p.size() - kHead || count < 2) return {};
+    CyclePlan plan;
+    qsizetype at = kHead;
+    for (int k = 1; k <= count; ++k) {
+        // length u16 | number u16, twice | type u8 | ? 3 bytes | flags u32 | 00 | settings | ... 12 bytes at the end
+        if (at + 27 > p.size()) return {};
+        const char *s = b + at;
+        const int len = le<quint16>(s), type = uchar(s[6]);
+        if (len < 27 || at + len > p.size() || le<quint16>(s + 2) != k || le<quint16>(s + 4) != k) return {};
+        PlanStep step;
+        step.kind = newareStep(type);
+        step.end = type == kNewareEndStep;
+        if (type == 5) {   // 01 <first step u32> 01 <times u32>
+            if (len != 37 || s[15] != 1 || s[20] != 1) return {};
+            const quint32 start = le<quint32>(s + 16), times = le<quint32>(s + 21);
+            if (start >= quint32(k) || times > 10000000) return {};
+            step.loop = true;
+            step.startStep = int(start);
+            step.count = int(times);
+        } else if (!step.end && (!newareKnownStep(type) || step.kind == CycStep::Other)) {
+            return {};   // a kind of step not seen: it may jump
+        } else if (type == 4 && len == 45 && s[15] == 4) {   // 04 <time u64, ms>
+            step.seconds = double(le<quint32>(s + 16)) / 1000;
+        } else if ((type == 1 || type == 2) && len == 46 && (s[15] == 4 || s[15] == 6)) {   // 04 or 06, <current f32, mA>, then the voltage
+            const float i = std::abs(lef(s + 16));
+            if (std::isfinite(i)) step.current = double(i);
+        }
+        plan << step;
+        at += len;
+    }
+    return at == p.size() && usablePlan(plan) ? plan : CyclePlan{};
+}
+
+bool decodeBtsStart(const QByteArray &p, BtsStartInfo *s) {
+    // 00 | identifier 16 | 01 00 | sub-unit u8 | channel u8 | test ID u32
+    if (p.size() != 25 || p[0] != 0) return false;
+    s->id = p.mid(1, 16);
+    s->unit = uchar(p[19]);
+    s->channel = uchar(p[20]);
+    s->testId = le<quint32>(p.constData() + 21);
+    return s->unit >= 1 && s->unit <= 64 && s->channel >= 1 && s->testId;
+}
+
 const BtsStatus *btsReading(const BtsChannelInfo &c) {
     const bool record = c.records > 0 && c.recordReading.testId == c.testId;
     if (c.hasStatus && !c.status.testId &&
@@ -423,6 +473,10 @@ std::optional<double> btsVoltageLevel(const BtsChannelInfo &c) {
     return (std::clamp(reading->v, range.lower, range.upper) - range.lower) / (range.upper - range.lower);
 }
 
+bool btsSeveralUnits(const QVector<BtsChannelInfo> &channels) {
+    return std::any_of(channels.cbegin(), channels.cend(), [&](const auto &c) { return c.key.ip != channels.first().key.ip; });
+}
+
 double btsLastHeard(const BtsChannelInfo &c) {
     return std::max({c.lastHeardTime, c.statusTime, c.lastRecordTime});
 }
@@ -434,6 +488,9 @@ bool btsStale(const BtsChannelInfo &c, double now, double after) {
 
 QString btsChannelName(const BtsChannelKey &k) {
     return QStringLiteral("%1-%2-%3").arg(k.ip & 0xff).arg(k.unit).arg(k.channel);
+}
+QString btsShortName(const BtsChannelKey &k, bool withUnit) {
+    return withUnit ? btsChannelName(k) : QStringLiteral("%1-%2").arg(k.unit).arg(k.channel);
 }
 QString btsChannelLabel(const BtsChannelKey &k) {
     return QStringLiteral("Unit %1 · channel %2-%3").arg(k.ip & 0xff).arg(k.unit).arg(k.channel);
@@ -539,6 +596,25 @@ void BtsListener::streamBytes(Conn &c, const QByteArray &bytes, bool hole, doubl
 void BtsListener::frame(const BtsFrame &f, const Conn &c, double time) {
     const QByteArray &p = f.payload;
     if (c.fromPc) {
+        if (f.type == BtsPlan) {
+            QByteArray id;
+            const CyclePlan plan = decodeBtsPlan(p, &id);
+            if (!plan.isEmpty()) {
+                if (sentPlans_.size() >= 64) sentPlans_.clear();   // starts that never came
+                sentPlans_[{c.unitIp, id}] = plan;
+                return;
+            }
+        } else if (f.type == BtsStart) {
+            BtsStartInfo s;
+            if (decodeBtsStart(p, &s)) {
+                const auto sent = sentPlans_.find({c.unitIp, s.id});
+                if (sent != sentPlans_.end()) {
+                    setPlan({{c.unitIp, s.unit, s.channel}, s.testId}, sent->second);
+                    sentPlans_.erase(sent);
+                    return;
+                }
+            }
+        }
         // the BTS PC's clock setting every 6 h (12-19 captures): 7F24, 031A <month day hour min s>, 7433
         if (f.type != BtsAck && f.type != 0x7F24 && f.type != 0x031A && f.type != 0x7433) unknown(f, true, time);
         return;
@@ -655,6 +731,7 @@ void BtsListener::record(const BtsRecord &r, quint32 ip, double time) {
             else t.rows[r.seq] = row, renumberCycles(t), row = t.rows[r.seq];
         }
         t.rows[r.seq] = row;   // a record heard replaces the file's copy
+        addRun(t, r.seq, row);
         ++t.heard;
         ++t.version;
         if (t.rows.size() > RowLimit) {
@@ -726,8 +803,66 @@ bool BtsListener::unfinished(const BtsTestKey &key) const {
 
 QVector<BtsChannelInfo> BtsListener::channels() const {
     QVector<BtsChannelInfo> out;
-    for (const auto &kv : channels_) out << kv.second;
+    for (const auto &kv : channels_) {
+        out << kv.second;
+        fillTimeLeft(out.last());
+    }
     return out;
+}
+
+void BtsListener::setPlan(const BtsTestKey &key, const CyclePlan &plan) {
+    if (!usablePlan(plan)) return;
+    if (plans_.size() >= size_t(kTestLimit) && !plans_.count(key)) return;
+    plans_[key] = plan;
+}
+
+CyclePlan BtsListener::plan(const BtsTestKey &key) const {
+    const auto it = plans_.find(key);
+    return it == plans_.end() ? CyclePlan{} : it->second;
+}
+
+// one more record at the end; anything else (a record among earlier ones) has the runs built again when next asked for
+void BtsListener::addRun(const Test &t, quint32 seq, const Row &row) {
+    if (t.runsStale || seq <= t.runsLast) {
+        t.runsStale = true;
+        return;
+    }
+    if (t.runs.isEmpty() || t.runs.last().step != row.step || t.runs.last().kind != row.kind || row.stepT < t.runsStepT) {
+        if (!t.runs.isEmpty()) t.runs.last().complete = seq == t.runsLast + 1;
+        t.runs << StepRun{row.step, row.kind, 0, false};
+    }
+    t.runs.last().seconds = row.stepT;
+    t.runsStepT = row.stepT;
+    t.runsLast = seq;
+}
+
+const QVector<StepRun> &BtsListener::runsOf(const Test &t) {
+    if (t.runsStale) {
+        t.runs.clear();
+        t.runsLast = 0;
+        t.runsStale = false;
+        for (const auto &[seq, row] : t.rows) addRun(t, seq, row);
+    }
+    return t.runs;
+}
+
+void BtsListener::fillTimeLeft(BtsChannelInfo &c) const {
+    const auto test = tests_.find({c.key, c.testId});
+    if (!c.testId || test == tests_.end()) return;
+    c.barcode = test->second.barcode;
+    const BtsStatus *s = btsReading(c);
+    const auto plan = plans_.find({c.key, c.testId});
+    if (!s || plan == plans_.end()) return;
+    const BtsTile tile = btsTile(c);
+    if (tile == BtsTile::Finished) {
+        c.left.state = TimeLeft::Finished;
+        return;
+    }
+    if (tile == BtsTile::Idle || tile == BtsTile::NoData) return;
+    // the unit's own cycle counter, not the file's count of cycles
+    c.left = timeLeft(plan->second, s->cycle, s->step, newareStep(s->stepCode), s->stepTime, runsOf(test->second));
+    c.leftFrom = s == &c.status ? c.statusTime : c.lastRecordTime;
+    if ((tile == BtsTile::Stopped || tile == BtsTile::Protected) && c.left.state != TimeLeft::NoMatch) c.left.state = TimeLeft::NotRunning;
 }
 
 const BtsChannelInfo *BtsListener::channel(const BtsChannelKey &k) const {
@@ -927,7 +1062,10 @@ void BtsListener::forgetFile(const BtsTestKey &key, const QString &path) {
         t.fileStarted = {};
         setVoltageLimits(key, {});
     }
-    if (changed) ++t.version;
+    if (changed) {
+        t.runsStale = true;
+        ++t.version;
+    }
 }
 
 bool BtsListener::mergeInto(const BtsTestKey &k, const CyclerData &file, bool byName) {
@@ -1033,6 +1171,8 @@ bool BtsListener::mergeInto(const BtsTestKey &k, const CyclerData &file, bool by
         setVoltageLimits(k, file.voltageLimits);
     }
     renumberCycles(t);
+    if (!file.plan.isEmpty()) setPlan(k, file.plan);
+    t.runsStale = true;
     ++t.version;
     return true;
 }
@@ -1110,7 +1250,7 @@ BtsTestKey BtsSimOptions::testKey(int channel) const {
     return {{unitIp, (channel - 1) / 8 + 1, (channel - 1) % 8 + 1}, quint32(200 + channel)};
 }
 
-QByteArray simulatedBtsCapture(const BtsSimOptions &o, StepVoltageLimits *limits) {
+QByteArray simulatedBtsCapture(const BtsSimOptions &o, StepVoltageLimits *limits, CyclePlan *plan) {
     struct Event {
         double t;     // capture time offset (s)
         int kind;     // 0 record, 1 status
@@ -1122,6 +1262,7 @@ QByteArray simulatedBtsCapture(const BtsSimOptions &o, StepVoltageLimits *limits
     double span = 0;
     std::atomic_bool stop{false};
     if (limits) limits->clear();
+    if (plan) plan->clear();
     for (int c = 1; c <= o.channels; ++c) {
         if (c == o.stopChannel) continue;
         const double cap = 0.0015 + 0.00025 * (c % 5);
@@ -1135,6 +1276,10 @@ QByteArray simulatedBtsCapture(const BtsSimOptions &o, StepVoltageLimits *limits
             }
             for (int j = 0; j < s.steps.size(); ++j)
                 if (isCharge(s.steps[j].kind) || isDischarge(s.steps[j].kind)) limits->insert(j + 1, range);
+        }
+        if (plan && plan->isEmpty()) {
+            for (const auto &step : s.steps) *plan << PlanStep{step.kind, false, false, 0, 0, step.current, step.kind == CycStep::Rest ? step.duration : 0};
+            *plan << PlanStep{CycStep::Other, true, false, 1, s.cycles, 0, 0} << PlanStep{CycStep::Other, false, true, 0, 0, 0, 0};
         }
         s.recordEvery = o.recordEvery;
         sim.run(s, &runs[c], stop);
@@ -1228,7 +1373,7 @@ QByteArray simulatedBtsCapture(const BtsSimOptions &o, StepVoltageLimits *limits
                     const int k = last[c];
                     if (c == o.stopChannel || d.isEmpty()) {
                         s.state = BtsUserStop;
-                        s.cycle = 2, s.step = 2, s.stepCode = 7;
+                        s.cycle = 2, s.step = 1, s.stepCode = 7;
                         s.v = 3.95;
                     } else if (k < 0) {   // not started yet in this simulated capture: its test is earlier
                         s.state = BtsRunning;

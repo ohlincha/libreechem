@@ -5,6 +5,7 @@
 //
 // Feed it TCP segments (both directions, any order; retransmissions and lost packets are handled) and read back the
 // channels' state and, per test, a growing CyclerData in the same form the file readers give.
+#include "core/cycleplan.h"
 #include "core/cycler.h"
 #include "core/pcapfile.h"
 
@@ -77,6 +78,8 @@ enum BtsType : quint16 {
     BtsHeartbeat = 0x7F41,
     BtsClock = 0x7F27,     // once a minute, a counter
     BtsPing30 = 0x3000,    // a 15-byte frame: one type byte (0x30), no payload; every 17 s
+    BtsPlan = 0x7F4A,      // from the PC when a test starts: its schedule, under a one-time identifier
+    BtsStart = 0x7F3A,     // from the PC right after: that identifier's channel and test ID
     BtsAck = 0xFF00        // from the PC: <type low byte> 80 <id u32>
 };
 
@@ -100,6 +103,16 @@ struct BtsRecord {
 bool decodeRecordA(const char *b, int len, BtsRecord *r);   // 94 bytes
 bool decodeRecordB(const char *b, int len, BtsRecord *r);   // 113 bytes
 QByteArray encodeRecordA(const BtsRecord &r);               // for the simulated cycler and tests
+
+// The schedule sent when a test is started (BtsPlan). Seen once (12-18, a six-step schedule), so every length, number
+// and type is checked and anything else gives no schedule. *id: the 16 bytes BtsStart names again
+CyclePlan decodeBtsPlan(const QByteArray &payload, QByteArray *id);
+struct BtsStartInfo {
+    QByteArray id;
+    int unit = 0, channel = 0;
+    quint32 testId = 0;
+};
+bool decodeBtsStart(const QByteArray &payload, BtsStartInfo *s);
 
 // one channel's live status
 struct BtsStatus {
@@ -130,6 +143,7 @@ struct BtsTestKey {
     bool operator<(const BtsTestKey &o) const { return ch == o.ch ? testId < o.testId : ch < o.ch; }
 };
 QString btsChannelName(const BtsChannelKey &k);   // "37-1-8": the unit's address (last number), sub-unit, channel
+QString btsShortName(const BtsChannelKey &k, bool withUnit);   // as BTS shows it: "1-8"; "37-1-8" with several units
 QString btsChannelLabel(const BtsChannelKey &k);  // "Unit 37 · channel 1-8", as the .ndax files name it
 
 struct BtsChannelInfo {
@@ -146,7 +160,12 @@ struct BtsChannelInfo {
     double lastHeardTime = 0;    // includes retransmissions
     VoltageRange observedVoltage;
     StepVoltageLimits voltageLimits;
+    QString barcode;             // of the current test, from its file
+    TimeLeft left;               // of the current test
+    double leftFrom = 0;         // capture time the estimate counts from
 };
+
+bool btsSeveralUnits(const QVector<BtsChannelInfo> &channels);   // more than one cycler unit among them
 
 // what an overview tile shows for a channel: its state, grouped for colour
 enum class BtsTile { Charge, Discharge, Cv, Rest, Stopped, Finished, Protected, Idle, NoData };
@@ -213,6 +232,9 @@ public:
     // agree, at most one in ten differs); none if no test or more than one fits
     std::optional<BtsTestKey> matchByContent(const CyclerData &file, int *agreeing = nullptr) const;
     void setVoltageLimits(const BtsTestKey &key, const StepVoltageLimits &limits);
+    // the test's schedule: from its file, the message that started it, or set here (kept from an earlier session)
+    void setPlan(const BtsTestKey &key, const CyclePlan &plan);
+    CyclePlan plan(const BtsTestKey &key) const;
     QStringList mergedFiles(const BtsTestKey &k) const;
     BtsStats stats() const;
     // a test heard whose first records (from before listening began) are still missing
@@ -252,7 +274,15 @@ private:
         QString barcode;
         QDateTime fileStarted;
         StepVoltageLimits voltageLimits;
+        // the steps run so far, kept up with the records (rebuilt after a merge or a late record)
+        mutable QVector<StepRun> runs;
+        mutable quint32 runsLast = 0;      // the last record in them
+        mutable double runsStepT = 0;
+        mutable bool runsStale = false;
     };
+    static void addRun(const Test &t, quint32 seq, const Row &row);
+    static const QVector<StepRun> &runsOf(const Test &t);
+    void fillTimeLeft(BtsChannelInfo &c) const;
     static void renumberCycles(Test &t);
     static void chgNext(Test &t, quint32 seq, Row &row);
     struct Conn {
@@ -276,6 +306,8 @@ private:
     std::map<std::tuple<quint32, quint16, quint32, quint16>, Conn> conns_;
     std::map<BtsChannelKey, BtsChannelInfo> channels_;
     std::map<BtsTestKey, Test> tests_;
+    std::map<BtsTestKey, CyclePlan> plans_;
+    std::map<std::pair<quint32, QByteArray>, CyclePlan> sentPlans_;   // (unit's address, identifier): waiting for their start
     BtsStats stats_;
     QMap<QString, BtsUnknown> unknown_;
     bool unknownChanged_ = false;
@@ -301,6 +333,6 @@ struct BtsSimOptions {
     int silentChannel = 0;        // stops sending after its first hour
     BtsTestKey testKey(int channel) const;
 };
-QByteArray simulatedBtsCapture(const BtsSimOptions &o, StepVoltageLimits *limits = nullptr);   // pcapng bytes
+QByteArray simulatedBtsCapture(const BtsSimOptions &o, StepVoltageLimits *limits = nullptr, CyclePlan *plan = nullptr);   // pcapng bytes
 
 }  // namespace echem

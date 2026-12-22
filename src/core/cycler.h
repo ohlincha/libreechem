@@ -37,6 +37,21 @@ struct VoltageRange {
 };
 using StepVoltageLimits = QMap<int, VoltageRange>;  // by schedule step number, in V
 
+// one step of the test's schedule (Neware's Step.xml, or the message that starts a test). Steps are numbered from 1.
+struct PlanStep {
+    CycStep kind = CycStep::Other;
+    bool loop = false;       // go back to startStep until its steps have run `count` times in all
+    bool end = false;
+    int startStep = 0, count = 0;
+    double current = 0;      // the set current, only for comparing the schedule's steps (its unit differs between files)
+    double seconds = 0;      // the time limit (0: none)
+    bool operator==(const PlanStep &o) const {
+        return kind == o.kind && loop == o.loop && end == o.end && startStep == o.startStep && count == o.count &&
+               current == o.current && seconds == o.seconds;
+    }
+};
+using CyclePlan = QVector<PlanStep>;
+
 struct CyclerData {
     // where it came from
     QString path;
@@ -50,6 +65,7 @@ struct CyclerData {
     QStringList assumptions; // how the file was read where it was not certain (shown as notes)
     qint64 testId = 0;       // the test's number in the vendor software (0: unknown)
     StepVoltageLimits voltageLimits;
+    CyclePlan plan;          // the schedule (empty: unknown)
 
     // one entry per record, all the same length
     QVector<int> cycle;        // from 1

@@ -68,7 +68,87 @@ class TestCycling : public QObject {
             if (q.name.contains(QString::fromUtf8(t))) return true;
         return false;
     }
+    // CCCV cycles at 1 mA (discharge at `out` mA): per cycle the discharge capacity (mAh) and the charge's share at 4.3 V
+    static CyclerData cccv(const QVector<QPair<double, double>> &cs, double out = 1) {
+        CyclerData d;
+        double t = 0;
+        int count = 0;
+        const auto rec = [&](int c, int step, CycStep k, double st, double v, double i, double q) {
+            d.cycle << c, d.step << step, d.stepCount << count, d.kind << k, d.t << t + st, d.stepT << st, d.v << v, d.i << i / 1e3;
+            d.qCharge << (i > 0 ? q / 1e3 : 0), d.qDischarge << (i < 0 ? q / 1e3 : 0), d.eCharge << 0, d.eDischarge << 0;
+        };
+        for (int c = 1; c <= cs.size(); ++c) {
+            const double q = cs[c - 1].first, qCc = q * (1 - cs[c - 1].second), tCc = qCc * 3600, tCv = (q - qCc) * 4 * 3600;
+            ++count;
+            rec(c, 1, CycStep::Rest, 0, 3.4, 0, 0), rec(c, 1, CycStep::Rest, 60, 3.4, 0, 0);
+            t += 60, ++count;
+            rec(c, 2, CycStep::CccvCharge, 1, 3.7, 1, 0);
+            rec(c, 2, CycStep::CccvCharge, 1 + tCc, 4.3, 1, qCc);
+            for (int k = 1; k <= 10; ++k) rec(c, 2, CycStep::CccvCharge, 1 + tCc + tCv * k / 10, 4.3, std::pow(0.7, k), qCc + (q - qCc) * k / 10);
+            t += 1 + tCc + tCv, ++count;
+            rec(c, 3, CycStep::Rest, 0, 4.1, 0, 0), rec(c, 3, CycStep::Rest, 60, 4.1, 0, 0);
+            t += 60, ++count;
+            for (int k = 0; k <= 5; ++k) rec(c, 4, CycStep::CcDischarge, 1 + q / out * 3600 * k / 5, 3.82 - 0.1 * k, -out, q * k / 5);
+            t += 1 + q / out * 3600;
+        }
+        return d;
+    }
+    static QString textOf(const Result &r, const char *t) {
+        for (const Finding &f : r.findings)
+            if (f.text.contains(QString::fromUtf8(t))) return f.text;
+        return {};
+    }
 private slots:
+    // most of the charge at constant voltage: retention may be resistance; ordinary CCCV cells give no such warning
+    void chargeAtConstantVoltage() {
+        const auto run = [](double from, double to, double fade, double out = 1.0) {
+            QVector<QPair<double, double>> cs;
+            for (int c = 0; c < 40; ++c) cs << qMakePair(3 * std::pow(fade, c / 39.0), from + (to - from) * c / 39);
+            CyclingInput in;
+            in.data = cccv(cs, out);
+            return cycling(in);
+        };
+        Result r = run(0.6, 0.97, 0.25);
+        const QString t = textOf(r, "Capacity and retention at 1 mA may largely reflect resistance");
+        QVERIFY(!t.isEmpty());
+        QVERIFY2(t.contains(QStringLiteral("95 % of the charge")) && t.contains(QStringLiteral("cycles 36–40")) && t.contains(QStringLiteral("almost at once")), qPrintable(t));
+        QVERIFY2(t.contains(QStringLiteral("61 % at cycle")), qPrintable(t));
+        QVERIFY2(t.contains(QStringLiteral("DC resistance, 280 Ω, takes 0.28 V")), qPrintable(t));
+        QVERIFY(has(r, "Capacity and retention at", Finding::Warning));
+        QVERIFY(hasValue(r, "Charge at constant voltage, cycles 36–40"));
+        for (const Finding &f : r.findings)
+            if (f.text == t) QVERIFY(f.advice.contains(QStringLiteral("0.1 mA")) && f.advice.contains(QStringLiteral("If the capacity returns")));
+        QVERIFY(!run(0.95, 0.95, 0.25).findings.isEmpty());
+        QVERIFY(textOf(run(0.95, 0.95, 0.25), "constant voltage").contains(QStringLiteral("as at cycle")));
+        // ordinary cells: a few per cent; a fast-charged cell 30 %; steady
+        for (double share : {0.01, 0.05, 0.11, 0.3, 0.45}) QVERIFY2(textOf(run(share, share, 0.8), "constant voltage").isEmpty(), qPrintable(QString::number(share)));
+        QVERIFY(textOf(run(0.05, 0.12, 0.8), "constant voltage").isEmpty());
+        // growing: a note
+        r = run(0.05, 0.4, 0.6);
+        QVERIFY(has(r, "Part of the capacity loss may be resistance", Finding::Note));
+        // discharged much slower than charged: the capacity stands
+        r = run(0.7, 0.7, 0.9, 0.2);
+        QVERIFY(has(r, "The discharge capacity at 0.2 mA stands", Finding::Note));
+        QVERIFY(textOf(r, "Capacity and retention at").isEmpty());
+    }
+
+    // one cycle lies, two lie
+    void pluralOfCycles() {
+        QVector<Cyc> cs;
+        for (int c = 0; c < 40; ++c) cs << Cyc{2e-3 * (1 - 0.002 * c), 1.99e-3 * (1 - 0.002 * c + 0.0005 * std::sin(3 * c)), 1e-3};
+        const auto run = [&](QVector<int> at, double by) {
+            auto off = cs;
+            for (int k : at) off[k].qd *= by;
+            CyclingInput in;
+            in.data = cells(off);
+            return cycling(in);
+        };
+        QVERIFY(has(run({30}, 0.992), "Cycle 31 lies far off", Finding::Warning));
+        QVERIFY(has(run({20, 30}, 0.992), "Cycles 21 and 31 lie far off", Finding::Warning));
+        QVERIFY(has(run({30}, 0.4), "Cycle 31 delivered less than half its", Finding::Warning));
+        QVERIFY(has(run({20, 30}, 0.4), "Cycles 21, 31 delivered less than half their", Finding::Warning));
+    }
+
     // Tian et al.'s rate equation: the fit recovers Qm, tau and n from capacities at six rates (Ah, A)
     void rateCapabilityFit() {
         const double qm = 1.5e-3, tau = 0.2, n = 0.5;

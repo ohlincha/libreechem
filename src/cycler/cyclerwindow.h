@@ -4,6 +4,7 @@
 #include "core/checks.h"
 
 #include <QMainWindow>
+#include <QSet>
 #include <atomic>
 #include <map>
 #include <memory>
@@ -57,6 +58,8 @@ private:
     void pollLive();
     bool liveRunning() const { return session_ && session_->running(); }
     void openLiveRun(const echem::BtsTestKey &key);
+    void labelRuns();                    // tab titles, cell names and time left
+    void nameCell(const QString &id, const QString &where, const QString &barcode);
     void refreshLiveRun(const echem::BtsTestKey &key, LiveTab &tab);
     QVector<echem::Finding> liveFindings(const LiveSession::TestSnapshot &snapshot) const;
     void sourceChanged();
@@ -70,6 +73,7 @@ private:
     std::unique_ptr<std::thread> worker_;
     std::mutex mx_;
     echem::CyclerData live_;
+    QSet<QString> plansSeen_, plansKept_;   // tests whose kept schedule was looked up, whose schedule was kept
     std::atomic_bool stop_{false}, running_{false}, finished_{false};
     QString runPath_;
     int savedCount_ = 0;

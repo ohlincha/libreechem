@@ -62,6 +62,9 @@ public:
     std::optional<TestSnapshot> testSnapshot(const echem::BtsTestKey &k, const std::optional<TestState> &previous) const;
     echem::BtsStats stats() const;
     bool merge(const echem::CyclerData &file, echem::BtsTestKey *matched);
+    // a test's schedule: set (one kept from an earlier session; one heard or read here stays), and the one in use
+    void setPlan(const echem::BtsTestKey &k, const echem::CyclePlan &plan);
+    echem::CyclePlan plan(const echem::BtsTestKey &k) const;
     double progress() const { return progress_; }   // replay: fraction of the file done
     QString recordingFile() const;
     qint64 dropped() const { return dropped_; }

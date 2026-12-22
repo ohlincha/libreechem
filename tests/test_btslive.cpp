@@ -687,6 +687,164 @@ private slots:
         QVERIFY(n >= 1);
     }
 
+    // the schedule sent at a test's start, in the documented layout: rest, discharge, charge, 1-3 x 8, end
+    static QByteArray planMessage(const QByteArray &id, quint32 times = 8) {
+        const auto step = [](int no, int type, const QByteArray &settings, bool recording) {
+            QByteArray s(15, '\0');
+            put<quint16>(s, 2, quint16(no));
+            put<quint16>(s, 4, quint16(no));
+            s[6] = char(type);
+            put<quint32>(s, 10, recording ? 0x81 : 0x80);
+            s += settings + QByteArray::fromHex("4200000067000000");
+            if (recording) s += QByteArray::fromHex("043075000000000000");
+            s += QByteArray::fromHex("01000000");
+            put<quint16>(s, 0, quint16(s.size()));
+            return s;
+        };
+        const auto pair = [](char a, auto x, char b, auto y) {
+            QByteArray s(10, '\0');
+            s[0] = a, put(s, 1, x), s[5] = b, put(s, 6, y);
+            return s;
+        };
+        const auto bits = [](float f) { quint32 u; std::memcpy(&u, &f, 4); return u; };
+        const QByteArray steps = step(1, 4, QByteArray::fromHex("043075000000000000"), true) + step(2, 2, pair(4, bits(0.1f), 6, bits(100)), true) +
+                                 step(3, 1, pair(6, bits(0.1f), 4, bits(25000)), true) + step(4, 5, pair(1, quint32(1), 1, times), false) +
+                                 step(5, 6, {}, false);
+        QByteArray p(32, '\0');
+        p.replace(1, 16, id);
+        p[17] = p[18] = 1;
+        put<quint32>(p, 23, quint32(steps.size()));
+        put<quint16>(p, 27, 5);
+        return p + steps;
+    }
+    static QByteArray startMessage(const QByteArray &id, int unit, int channel, quint32 test) {
+        QByteArray p(25, '\0');
+        p.replace(1, 16, id);
+        p[17] = 1, p[19] = char(unit), p[20] = char(channel);
+        put<quint32>(p, 21, test);
+        return p;
+    }
+
+    void scheduleAtTheStart() {
+        const QByteArray id = QByteArray::fromHex("000102030405060708090a0b0c0d0e0f"), msg = planMessage(id);
+        QByteArray got;
+        const CyclePlan p = decodeBtsPlan(msg, &got);
+        QCOMPARE(got, id);
+        QCOMPARE(planToText(p), QStringLiteral("0:0:30 2:0.100000001:0 1:0.100000001:0 L1x8 E"));
+        // cut short, a wrong length, a kind of step not known, an odd loop: no schedule
+        for (int n = 0; n < msg.size(); ++n) QVERIFY(decodeBtsPlan(msg.left(n), nullptr).isEmpty());
+        QVERIFY(decodeBtsPlan(msg + '\0', nullptr).isEmpty());
+        for (auto [at, value] : {std::pair{32 + 6, 21}, {32 + 2, 9}, {32, 200}, {32 + 45 + 46 + 46 + 15, 7}}) {
+            QByteArray b = msg;
+            b[at] = char(value);
+            QVERIFY2(decodeBtsPlan(b, nullptr).isEmpty(), qPrintable(QString::number(at)));
+        }
+        QVERIFY(decodeBtsPlan(planMessage(id, 0), nullptr).isEmpty());
+
+        // in the listener: the schedule belongs to the test named by the next message with its identifier
+        BtsListener l;
+        const auto fromPc = [&](const QByteArray &frames, quint32 at) { feed(l, frames, 1000, at, true); };
+        const QByteArray other(16, 'x');
+        const QByteArray a = makeBtsFrame(0x18, 1, BtsPlan, msg), wrong = makeBtsFrame(0x18, 1, BtsStart, startMessage(other, 1, 3, 306)),
+                         b = makeBtsFrame(0x18, 1, BtsStart, startMessage(id, 1, 3, 307));
+        fromPc(a + wrong + b, 5000);
+        const BtsChannelKey ch{0xC0A80125, 1, 3};
+        QCOMPARE(l.plan({ch, 307}), p);
+        QVERIFY(l.plan({ch, 306}).isEmpty());
+        QCOMPARE(l.stats().unknown.size(), 1);   // the start without a schedule
+        QVERIFY(l.tests().isEmpty());            // no records yet
+
+        // time left as the records come in: the discharge and charge of cycle 1 take an hour each
+        quint32 seq = 0, at = 1000;
+        double t = 0;
+        const auto send = [&](int cycle, int step, int code, double stepT) {
+            BtsRecord r = rec(3, 307, ++seq, 0);
+            r.cycle = cycle, r.step = step, r.stepCode = code, r.stepTime = stepT, r.testTime = t + stepT;
+            const QByteArray f = makeBtsFrame(0x18, 0xfe, BtsRecordsA, recordsPayload(seq, {encodeRecordA(r)}));
+            feed(l, f, 4000, at, false, 100 + t + stepT);
+            at += quint32(f.size());
+        };
+        send(1, 1, 4, 0), send(1, 1, 4, 30);
+        QCOMPARE(l.channels().first().left.state, TimeLeft::CyclesOnly);
+        QCOMPARE(l.channels().first().left.cycles, 8);   // the discharge of the first has not begun
+        t += 30;
+        for (int step : {2, 3}) {
+            for (int k = 0; k <= 60; ++k) send(1, step, step == 2 ? 2 : 1, 60.0 * k);
+            t += 3600;
+        }
+        send(2, 1, 4, 10);
+        const BtsChannelInfo c = l.channels().first();
+        QCOMPARE(c.left.state, TimeLeft::Estimated);
+        QCOMPARE(c.left.cycles, 7);
+        QVERIFY2(qAbs(c.left.seconds - (7 * 7230 - 10)) < 1, qPrintable(QString::number(c.left.seconds)));
+        QCOMPARE(c.leftFrom, 100 + t + 10);
+
+        // stopped: the cycles stay, no time
+        BtsStatus s;
+        s.channel = 3, s.testId = 307, s.state = BtsUserStop, s.cycle = 2, s.step = 1, s.stepCode = 4;
+        QByteArray pl(6, '\0');
+        pl[5] = 1;
+        feed(l, makeBtsFrame(0x25, 1, BtsStatusA, pl + encodeStatusA(s)), 4000, at, false, 200 + t);
+        QCOMPARE(l.channels().first().left.state, TimeLeft::NotRunning);
+        QCOMPARE(l.channels().first().left.cycles, 7);
+        QCOMPARE(timeLeftText(l.channels().first().left), QString());
+    }
+
+    // a file's schedule and barcode reach the channel; the runs are counted again after the merge
+    void scheduleFromFile() {
+        BtsListener l;
+        CyclerData file;
+        file.testId = 220;
+        file.channel = QStringLiteral("Unit 37 · channel 1-8");
+        file.barcode = QStringLiteral("CELL-7");
+        file.plan = planFromText(QStringLiteral("7:0:0 6:0:0 L1x5 E").replace(QStringLiteral("7:"), QStringLiteral("5:")).replace(QStringLiteral(" 6:"), QStringLiteral(" 2:")));
+        QCOMPARE(file.plan.size(), 4);
+        quint32 seq = 0;
+        double t = 0;
+        QVector<BtsRecord> heard;
+        for (int cycle = 1; cycle <= 3; ++cycle)
+            for (int step : {1, 2}) {
+                for (int k = 0; k <= 10; ++k) {
+                    ++seq;
+                    BtsRecord r = rec(8, 220, seq, 0);
+                    r.cycle = cycle, r.step = step, r.stepCode = step == 1 ? 7 : 2, r.stepTime = 360 * k, r.testTime = t + 360 * k;
+                    r.v = 3 + 0.001 * k, r.i = step == 1 ? 1e-3 : -1e-3;
+                    if (cycle == 3 || (cycle == 2 && step == 2 && k > 5)) heard << r;
+                    if (cycle < 3) {
+                        file.seq << seq, file.cycle << cycle, file.step << step, file.kind << newareStep(r.stepCode);
+                        file.t << r.testTime, file.stepT << r.stepTime, file.v << r.v, file.i << r.i;
+                        file.qCharge << r.qCharge, file.qDischarge << r.qDischarge, file.eCharge << r.eCharge, file.eDischarge << r.eDischarge;
+                    }
+                }
+                t += 3600;
+            }
+        QVector<QByteArray> raw;
+        for (const BtsRecord &r : heard) raw << encodeRecordA(r);
+        feed(l, makeBtsFrame(0x25, 0xfe, BtsRecordsA, recordsPayload(1, raw)), 1400);
+        QCOMPARE(l.channels().first().left.state, TimeLeft::NoPlan);
+        BtsTestKey key;
+        QVERIFY(l.merge(file, &key));
+        const BtsChannelInfo c = l.channels().first();
+        QCOMPARE(c.barcode, QStringLiteral("CELL-7"));
+        QCOMPARE(c.left.state, TimeLeft::Estimated);   // in the last record of cycle 3's discharge
+        QCOMPARE(c.left.cycles, 2);
+        QVERIFY(qAbs(c.left.seconds - 4 * 3600) < 1);
+        // a schedule that does not fit where the test is
+        l.setPlan(key, planFromText(QStringLiteral("5:0:0 2:0:0 L1x2 E")));
+        QCOMPARE(l.channels().first().left.state, TimeLeft::NoMatch);
+    }
+
+    void names() {
+        const BtsChannelKey a{0xC0A80118, 1, 6}, b{0xC0A80125, 1, 6};
+        QCOMPARE(btsShortName(a, false), QStringLiteral("1-6"));
+        QCOMPARE(btsShortName(a, true), QStringLiteral("24-1-6"));
+        BtsChannelInfo x, y;
+        x.key = a, y.key = b;
+        QVERIFY(!btsSeveralUnits({}));
+        QVERIFY(!btsSeveralUnits({x, x}));
+        QVERIFY(btsSeveralUnits({x, y}));
+    }
+
     void nothingSends() {
         // the live capture never looks up a function that sends
         QFile f(QStringLiteral(TEST_DATA "/../../src/core/pcaplive.cpp"));
@@ -707,7 +865,7 @@ private slots:
         for (const QFileInfo &fi : QDir(root.filePath(QStringLiteral("core"))).entryInfoList(
                  {QStringLiteral("btslive.*"), QStringLiteral("btsfiles.*"), QStringLiteral("pcap*.*")}, QDir::Files))
             files << fi.absoluteFilePath();
-        QVERIFY(files.size() >= 16);
+        QVERIFY(files.size() >= 18);
         static const char *banned[] = {"QTcpSocket", "QUdpSocket", "QAbstractSocket", "QNetworkAccessManager",
                                        "connectToHost", "pcap_sendpacket", "pcap_inject", "WSASend", "sendto",
                                        "::send(", "socket("};

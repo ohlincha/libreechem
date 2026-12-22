@@ -2,6 +2,7 @@
 // Our own C++ reader; record layouts, status codes, current-range multipliers and the cycle counting follow it so that
 // results match its reference outputs.
 #include "neware.h"
+#include "cycleplan.h"
 
 #include "inflate.h"
 
@@ -693,6 +694,50 @@ StepVoltageLimits readStepVoltageLimits(const QByteArray &raw) {
     return x.hasError() ? StepVoltageLimits{} : limits;
 }
 
+// The schedule: step types, loops (Start_Step, Cycle_Count: how many times the loop's steps run in all; checked on
+// finished blocks of the lab's files) and time limits in ms. Anything that is not a plain list of steps from 1 with
+// loops back (a jump on a condition, another first step) gives no schedule rather than a wrong one.
+CyclePlan readStepPlan(const QByteArray &raw) {
+    QXmlStreamReader x(decodeXml(raw));
+    CyclePlan plan;
+    QStringList path;
+    qsizetype depth = 0;   // of the step's element (0: outside)
+    while (!x.atEnd()) {
+        x.readNext();
+        if (x.isStartElement()) {
+            const QString name = x.name().toString();
+            const auto attrs = x.attributes();
+            bool ok = false;
+            const double value = attrs.value(QLatin1String("Value")).toDouble(&ok);
+            if (!path.isEmpty() && path.last() == QLatin1String("Step_Info")) {
+                if (attrs.value(QLatin1String("Step_ID")).toInt() != plan.size() + 1) return {};
+                const int type = attrs.value(QLatin1String("Step_Type")).toInt();
+                PlanStep s;
+                s.kind = stepOf(type);
+                s.loop = type == CycleSt;
+                s.end = type == 6;
+                plan << s;
+                depth = path.size() + 1;
+            } else if (depth > 0 && path.size() > depth && path[depth] == QLatin1String("Limit")) {
+                PlanStep &s = plan.last();
+                if (s.loop && name == QLatin1String("Start_Step") && ok) s.startStep = int(value);
+                else if (s.loop && name == QLatin1String("Cycle_Count") && ok) s.count = int(std::clamp(value, 0.0, 1e7));
+                else if (name.contains(QLatin1String("Step")) || name.contains(QLatin1String("Goto"), Qt::CaseInsensitive) ||
+                         name.contains(QLatin1String("Jump"), Qt::CaseInsensitive)) return {};
+                else if (name == QLatin1String("Curr") && ok) s.current = std::abs(value);
+                else if (name == QLatin1String("Time") && ok) s.seconds = value / 1000;
+            } else if (name == QLatin1String("Start_Step") && depth == 0 && ok && value != 1) {
+                return {};
+            }
+            path << name;
+        } else if (x.isEndElement() && !path.isEmpty()) {
+            if (path.size() == depth) depth = 0;
+            path.removeLast();
+        }
+    }
+    return x.hasError() || !usablePlan(plan) ? CyclePlan{} : plan;
+}
+
 bool ndcHeader(const QByteArray &d, Ndc *h) {
     if (d.size() < 3) return false;
     h->filetype = uchar(d[0]);
@@ -833,7 +878,10 @@ bool readNdax(const QByteArray &bytes, CyclerData *out, QVector<Rec> *recsOut, Q
         QByteArray b;
         if (zip.contains(n) && zip.read(n, &b, &why)) {
             scanXml(b, &info);
-            if (n == QLatin1String("Step.xml")) out->voltageLimits = readStepVoltageLimits(b);
+            if (n == QLatin1String("Step.xml")) {
+                out->voltageLimits = readStepVoltageLimits(b);
+                out->plan = readStepPlan(b);
+            }
         }
     }
     const QXmlStreamAttributes ti = info.first.value(QStringLiteral("TestInfo"));

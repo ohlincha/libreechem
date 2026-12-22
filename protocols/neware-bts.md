@@ -8,8 +8,8 @@ Listen mode decodes (`src/core/btslive.*`). No vendor code or files were used. F
 
 - The **cycler unit is the TCP client**: unit (e.g. 192.168.1.24, 192.168.1.37) → BTS PC (192.168.1.250), **port
   8001**. The unit's address is set on the unit together with the "server" (PC) address.
-- The unit pushes everything; in hours of capture the PC only acknowledged. Start, stop and continue of a test have
-  not been seen yet (LibreCycler records all traffic while listening, so they will be).
+- The unit pushes everything; in hours of capture the PC only acknowledged. One start and one stop of a test have
+  been seen since (below).
 - Listening is passive (a packet capture on the PC); nothing in this document requires sending anything.
 
 ## Frame
@@ -38,6 +38,10 @@ FF FF FF FF FF FF FF FF | ver | addr | len u16 LE | type (1 or 2 bytes) | payloa
 | 7F27 | unit | 41 | every 60 s, a counter |
 | 30 | unit | 15 | every 17 s, no payload |
 | FF00 | PC | 22 | acknowledgement of a record frame: `<type low byte> 80 <id u32>` |
+| 73CD, 7F3D, 7F4D | PC | 37, 30, 41 | around the start of a test (see below); F300 and FF00 frames answer them |
+| 7F4A | PC | 294 | start of a test: its schedule |
+| 7F3A | PC | 41 | start of a test: channel and test ID |
+| 1104 → 9100 | PC → unit | 23, 24 | seen when a test was stopped by the user |
 | 7F24 | PC | 17 | every 6 h (00:00, 06:00, 12:00, 18:00), payload `00`: starts the clock setting |
 | 031A | PC | 21 | right after: the PC's clock, `<month> <day> <hour> <min> <s>` (e.g. `0c 13 12 00 00` = 19 Dec 18:00:00) |
 | 7433 | PC | 19 | right after, payload `01 00 00` |
@@ -135,9 +139,39 @@ Payload: `00 | 01 | 00 00 00 | n` and `n` blocks, one per channel (`n` = 8). The
 As A with the step number widened to u16 at 7: step type 9, state 10, step time 14, voltage f32 22 (0.1 mV),
 current f32 26 (mA), capacities and energies f64 at 34, 42, 50, 58 (mA·s, mW·s), test time u64 70 (?), test ID u32 90.
 
+## Cycle counter
+
+The cycle in records and status goes up by one each time a loop step sends the test **back**, not when the loop is left:
+a schedule of blocks of 10 cycles reads (from 0) 0…9 in the first block and starts the second at 9. Cycle and step together
+therefore name one place in the schedule. Checked on one test with six finished blocks and one with a rest first; loops
+inside loops are assumed to follow the same rule (none seen).
+
+## Start of a test: the schedule (7F4A, 7F3A)
+
+Seen once (12-18, layout-B unit, a six-step schedule); the messages before and after it are in the table above. Both carry
+the same 16-byte identifier, which ties the schedule to the channel. Payload of 7F4A, little-endian:
+`00 | identifier 16 | 01 01 | ? u32 (4) | bytes of all steps u32 | number of steps u16 | ? 3 bytes (02 01 00)`, then the steps:
+
+| Offset | Type | Field |
+|---|---|---|
+| 0 | u16 | length of this step |
+| 2, 4 | u16 | step number (from 1), twice |
+| 6 | u8 | step type (as in records; 5 loop, 6 end) |
+| 7 | 3 bytes | ? |
+| 10 | u32 | ? (0x81 with a recording interval, else 0x80) |
+| 14 | u8 | 0 |
+| 15 | | settings: rest `04 <time u64, ms>`; CC `04` or `06 <current f32, mA>` then the other `<voltage f32, 0.1 mV>`; loop `01 <first step u32> 01 <times in all u32>`; end: none |
+| | | `42 00 00 00 67 00 00 00`, with a recording interval `04 <ms u32> 00 00 00 00`, `01 00 00 00` |
+
+Payload of 7F3A: `00 | identifier 16 | 01 00 | sub-unit u8 | channel u8 | test ID u32`. LibreCycler takes a schedule only when
+every length, number and type is as above. Nothing else in the traffic tells a test's schedule or total number of cycles; the
+.ndc files BTSServer keeps do not either. The .ndax has it (Step.xml: `Step_Type` 5 with `Start_Step` and `Cycle_Count`, the
+number of times in all; confirmed by the finished blocks of 14 tests).
+
 ## Naming
 
-LibreCycler names a channel `<unit address, last number>-<sub-unit>-<channel>`, e.g. 37-1-8, and labels the test
+LibreCycler shows a channel as BTS does, `<sub-unit>-<channel>`, e.g. 1-8, with the unit address's last number in front
+(37-1-8) when several units are heard; exports and files carry it in full. It labels the test
 "Unit 37 · channel 1-8" as the .ndax files do (DevID equals the last number of the unit's address in both setups).
 Cycle numbers are shown from 1 (the field + 1), as LibreCycler counts cycles in the test's .ndax file.
 
@@ -160,6 +194,6 @@ counted the file's way throughout, records heard afterwards included. The live t
 
 ## Open
 
-- Start, stop, continue and schedule download (needed for Drive mode): not yet captured.
+- Continue: not captured. Start with the schedule: captured once; its unknown bytes and other step types are open.
 - Meaning of 7F27, 7F41, the one-byte 30 frame; the 16-byte prefix of layout B records; offset 18 of layout A.
 - Status states other than 16 and 32 (finished, paused, protection) to be seen in recordings.

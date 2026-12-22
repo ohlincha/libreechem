@@ -80,25 +80,13 @@ private slots:
     void inflateRejectsGarbage();
     void zipReader();
     void stepVoltageLimits();
+    void schedule();
     void stepNames();
     void samples();
 };
 
-void TestNeware::stepVoltageLimits() {
-    const QByteArray steps = R"(<root><config><Step_Info>
-        <Step1 Step_ID="1" Step_Type="7">
-            <Record><Main><Volt Value="100"/></Main></Record>
-            <Limit><Main><Volt Value="42000"/></Main></Limit>
-            <Protect><Main><Volt><Lower Value="25000"/><Upper Value="45000"/></Volt></Main></Protect>
-        </Step1>
-        <Step2 Step_ID="2" Step_Type="2">
-            <Limit><Main><Stop_Volt Value="30000"/></Main></Limit>
-            <Protect><Main><Volt><Lower Value="25000"/><Upper Value="45000"/></Volt></Main></Protect>
-        </Step2>
-        <Step3 Step_ID="3" Step_Type="1">
-            <Limit><Main><Stop_Volt Value="42000"/></Main></Limit>
-        </Step3>
-    </Step_Info></config></root>)";
+// a file with this Step.xml and one record
+static void readSteps(const QByteArray &steps, CyclerData *run) {
     QByteArray data(517, '\0');
     data[0] = 1;
     data[2] = 2;
@@ -119,9 +107,56 @@ void TestNeware::stepVoltageLimits() {
     QVERIFY(file.flush());
     QVERIFY(file.setFileTime(QDateTime::currentDateTime().addSecs(-120), QFileDevice::FileModificationTime));
     file.close();
-    CyclerData run;
     QString error;
-    QVERIFY2(readNeware(file.fileName(), &run, &error), qPrintable(error));
+    QVERIFY2(readNeware(file.fileName(), run, &error), qPrintable(error));
+}
+
+void TestNeware::schedule() {
+    const auto steps = [](const QByteArray &loop, const QByteArray &head = "1") {
+        return QByteArray(R"(<root><config><Head_Info><Start_Step Value=")") + head + R"(" Hide_Ctrl_Step="0"/></Head_Info><Step_Info Num="5">
+            <Step1 Step_ID="1" Step_Type="4"><Record><Main><Time Value="30000"/></Main></Record>
+                <Limit><Main><Time Value="60000"/></Main></Limit></Step1>
+            <Step2 Step_ID="2" Step_Type="7"><Limit><Main><Curr Value="0.5"/><Volt Value="42000"/><Stop_Curr Value="0.05"/></Main></Limit></Step2>
+            <Step3 Step_ID="3" Step_Type="2"><Limit><Main><Curr Value="0.5"/><Stop_Volt Value="30000"/></Main></Limit></Step3>
+            <Step4 Step_ID="4" Step_Type="5"><Limit><Other>)" + loop + R"(</Other></Limit></Step4>
+            <Step5 Step_ID="5" Step_Type="6"/></Step_Info></config></root>)";
+    };
+    CyclerData run;
+    readSteps(steps(R"(<Start_Step Value="2"/><Cycle_Count Value="250"/>)"), &run);
+    QCOMPARE(run.plan.size(), 5);
+    QCOMPARE(run.plan[0].kind, CycStep::Rest);
+    QCOMPARE(run.plan[0].seconds, 60.0);   // the limit, not the recording interval
+    QCOMPARE(run.plan[1].kind, CycStep::CccvCharge);
+    QCOMPARE(run.plan[1].current, 0.5);
+    QVERIFY(run.plan[3].loop && run.plan[3].startStep == 2 && run.plan[3].count == 250);
+    QVERIFY(run.plan[4].end);
+    // no schedule rather than a wrong one: no number of times, a jump forwards, a jump not known, another first step
+    for (const QByteArray &x : {steps(R"(<Start_Step Value="2"/>)"), steps(R"(<Start_Step Value="5"/><Cycle_Count Value="2"/>)"),
+                                steps(R"(<Start_Step Value="2"/><Cycle_Count Value="2"/><Goto_Step Value="5"/>)"),
+                                steps(R"(<Start_Step Value="2"/><Cycle_Count Value="2"/>)", "3")}) {
+        readSteps(x, &run);
+        QVERIFY(run.plan.isEmpty());
+    }
+}
+
+void TestNeware::stepVoltageLimits() {
+    const QByteArray steps = R"(<root><config><Step_Info>
+        <Step1 Step_ID="1" Step_Type="7">
+            <Record><Main><Volt Value="100"/></Main></Record>
+            <Limit><Main><Volt Value="42000"/></Main></Limit>
+            <Protect><Main><Volt><Lower Value="25000"/><Upper Value="45000"/></Volt></Main></Protect>
+        </Step1>
+        <Step2 Step_ID="2" Step_Type="2">
+            <Limit><Main><Stop_Volt Value="30000"/></Main></Limit>
+            <Protect><Main><Volt><Lower Value="25000"/><Upper Value="45000"/></Volt></Main></Protect>
+        </Step2>
+        <Step3 Step_ID="3" Step_Type="1">
+            <Limit><Main><Stop_Volt Value="42000"/></Main></Limit>
+        </Step3>
+    </Step_Info></config></root>)";
+    CyclerData run;
+    readSteps(steps, &run);
+    QVERIFY(run.plan.isEmpty());   // no end
     QCOMPARE(run.voltageLimits.size(), 2);
     QCOMPARE(run.voltageLimits[1].lower, 2.5);
     QCOMPARE(run.voltageLimits[1].upper, 4.2);

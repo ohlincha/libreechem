@@ -51,6 +51,7 @@ bool writeCyclerCsv(const QString &path, const CyclerData &d, QString *error) {
     meta("cell", d.barcode);
     meta("instrument", d.instrument);
     meta("channel", d.channel);
+    meta("test", d.testId > 0 ? QString::number(d.testId) : QString());
     meta("started", d.started.isValid() ? d.started.toString(Qt::ISODate) : QString());
     meta("active mass (g)", d.activeMassG > 0 ? num(d.activeMassG) : QString());
     meta("nominal capacity (Ah)", d.nominalAh > 0 ? num(d.nominalAh) : QString());
@@ -98,6 +99,7 @@ bool readCyclerCsv(const QString &path, CyclerData *out, QString *error) {
             if (k == QLatin1String("cell")) d.barcode = v;
             else if (k == QLatin1String("instrument")) d.instrument = v;
             else if (k == QLatin1String("channel")) d.channel = v;
+            else if (k == QLatin1String("test")) d.testId = v.toLongLong();
             else if (k == QLatin1String("started")) d.started = QDateTime::fromString(v, Qt::ISODate);
             else if (k == QLatin1String("active mass (g)")) d.activeMassG = v.toDouble();
             else if (k == QLatin1String("nominal capacity (Ah)")) d.nominalAh = v.toDouble();
@@ -215,6 +217,7 @@ bool writeCyclerXlsx(const QString &path, const CyclerData &d, const CyclingDeta
     set(QStringLiteral("SOURCE"), QStringLiteral("File"), QFileInfo(d.path).fileName());
     set(QStringLiteral("INSTRUMENT"), QStringLiteral("Instrument"), d.instrument);
     if (!d.channel.isEmpty()) set(QStringLiteral("CHANNEL"), QStringLiteral("Channel"), d.channel);
+    if (d.testId > 0) set(QStringLiteral("TEST"), QStringLiteral("Test"), QString::number(d.testId));
     if (d.started.isValid()) set(QStringLiteral("STARTED"), QStringLiteral("Started"), d.started.toString(QStringLiteral("yyyy-MM-dd HH:mm:ss")));
     if (det.massG > 0) set(QStringLiteral("MASS"), QStringLiteral("Active mass (g)"), det.massG);
     set(QStringLiteral("REFCYCLE"), QStringLiteral("Retention relative to cycle"), double(det.referenceCycle));

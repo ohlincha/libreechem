@@ -20,7 +20,27 @@ can be found within a few seconds; otherwise choose the network card the cycler 
 <p>Tile fill shows voltage between the step cut-offs when available, or between the lowest and highest voltages
 observed for the current test. Charge is blue, CV charge is lighter blue, discharge is red, and rest is grey.
 Finished and stopped channels are dark. Protection has an amber border and a warning sign.
-Stale tiles are dimmed and show the minutes since the last data arrived.</p>
+Stale tiles are dimmed and show the time since the last data arrived.</p>
+<p>Channels are named as in BTS: <b>1-6</b> is sub-unit 1, channel 6; with more than one cycler unit the unit's number
+comes first (24-1-6). <b>216-2</b> is cycle 216, step 2 of the schedule. The test number is in small print, and in the
+tooltip of a tab.</p>
+
+<h3>Cell names</h3>
+<p>Right-click a tile, a row of the list or a tab and choose <b>Name cell…</b>. The name follows the channel's number
+("1-6 · A-3") and is used in the copied result, the LibreCycler record and the Excel file. It belongs to the test: a
+new test on the channel has no name. A barcode entered in BTS is used until a name is typed.</p>
+
+<h3>Cycles and time left</h3>
+<p>From the test's schedule and the duration of its last cycles; always an estimate. A cell that fades gets shorter
+cycles, and the estimate follows that trend. When less than about half of the test has run, or steps at a current not used yet are
+left, a range is given instead of one time. It shows</p>
+<ul>
+<li><b>nothing on the tile, "unknown" in the list and the run</b> when the schedule is not known. It is known when
+LibreCycler was listening while the test was started, or once the test's .ndax file (any export of it) has been opened with
+File ▸ Open; it is then kept for that test. BTS's own .ndc files do not hold it.</li>
+<li><b>cycles only</b> until a charge and a discharge have finished, and when the channel is paused, stopped or no longer heard.</li>
+<li><b>unknown</b> when the channel is not where the schedule says it can be (the schedule was changed during the test).</li>
+</ul>
 
 <h3>Records before listening and missed records</h3>
 <p>Only the records sent while LibreCycler listens are heard. The records made earlier (and any missed while the PC

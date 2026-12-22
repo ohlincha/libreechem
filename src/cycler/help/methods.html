@@ -51,6 +51,22 @@ flagged) are named. A fitted crossing whose uncertainty is more than a quarter o
 <p>Where a charge or discharge starts after a rest, ΔV/ΔI between the last rest record and the first record with
 current. It includes the polarisation built up until that first record; record at 0.1 s or faster at step starts for
 an ohmic value.</p>
+<h3>Charge at constant voltage</h3>
+<p>In a CCCV charge, the share of the charge passed after the current has fallen below 95 % of its set value. The
+constant-voltage part of the charge changes as a cell ages [7]. A cell with a high resistance reaches its upper voltage early and takes
+the rest of its charge at a falling current; its discharge likewise reaches the lower voltage early. When half or more of the
+charge goes in at constant voltage (the median of the last five cycles) and the discharge current is at least half the
+charge current, a warning says that capacity and retention may largely reflect resistance (polarisation), not lost active
+material. That is likely, not proven: a few slow cycles tell. If the capacity returns at a tenth of the current, the loss was
+resistance. The limit of one half lies between ordinary cells (1–11 % in the coin cells checked) and resistance-limited
+ones (87–100 %), and above what fast charging gives. A share that grows by 15 percentage points or more to at least 25 % is noted.</p>
+<h3>Cycles and time left</h3>
+<p>The cycler's cycle and step give the place in the schedule. Each step left is given the median duration of its last
+five runs, times a power of the cycle number fitted to its last twenty (shorter only), so that fading cells are followed. A
+rest takes its set time. A step not run yet takes the time of the same kind of step at the same current, or at the nearest
+current in inverse proportion to the current: too long for a faster step. Tried on 25 recorded tests cut
+short, the median error of the time left was 26 % after a quarter of the test, 9 % half way and 1–2 % from three quarters on;
+single tests that fade fast or change current were off by more, up to a factor of two half way.</p>
 <h3>dQ/dV peaks</h3>
 <p>Each branch is smoothed (Savitzky–Golay, 7 points [6]) and its peaks fitted as Gaussians (pseudo-Voigt when the Akaike
 criterion prefers it) on a linear background. Peaks are matched cycle to cycle within 20 mV, at one current only.
@@ -77,6 +93,8 @@ limiting rate performance in battery electrodes, <i>Nat. Commun.</i> 10 (2019) 1
 (1989) 297–307. doi:10.1093/biomet/76.2.297</li>
 <li>A. Savitzky, M. J. E. Golay, Smoothing and differentiation of data by simplified least squares procedures,
 <i>Anal. Chem.</i> 36 (1964) 1627–1639. doi:10.1021/ac60214a047</li>
+<li>A. Eddahech, O. Briat, J.-M. Vinassa, Determination of lithium-ion battery state-of-health based on constant-voltage
+charge phase, <i>J. Power Sources</i> 258 (2014) 218–227. doi:10.1016/j.jpowsour.2014.02.020</li>
 </ol>
 <p>Every source with what LibreCycler takes from it: <a href="references.html">References</a>.</p>
 <p>Neware file layout as worked out by the NewareNDA project (BSD-3-Clause, © SES AI, Daniel Cogswell).</p>

@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <functional>
 #include <cmath>
+#include <optional>
 
 namespace echem {
 
@@ -753,8 +754,9 @@ Result cycling(const CyclingInput &in, CyclingDetail *detail) {
                 for (int k = 1; k < det.models.size(); ++k)
                     if (det.models[k].dAic < 2) alt += (alt.isEmpty() ? QString() : QStringLiteral(", ")) + det.models[k].name;
                 r.findings << make(Finding::Note,
-                                   QStringLiteral("Fade follows a %1 shape best (%2)%3.").arg(b.name, b.formula)
-                                       .arg(alt.isEmpty() ? QString() : QStringLiteral("; %1 fits about as well").arg(alt)),
+                                   QStringLiteral("Fade follows %4 %1 shape best (%2)%3.").arg(b.name, b.formula)
+                                       .arg(alt.isEmpty() ? QString() : QStringLiteral("; %1 fits about as well").arg(alt))
+                                       .arg(b.name.startsWith(QLatin1Char('e')) ? QStringLiteral("an") : QStringLiteral("a")),
                                    b.name == QLatin1String("square root") ? QStringLiteral("A √n fade is typical of a growing surface layer (SEI).")
                                    : b.name == QLatin1String("power law") && b.fit.p.value(2) > 1.2
                                        ? QStringLiteral("The fade accelerates (z = %1): a knee may be coming; do not extrapolate far.").arg(b.fit.p[2], 0, 'f', 2)
@@ -864,6 +866,68 @@ Result cycling(const CyclingInput &in, CyclingDetail *detail) {
         }
     }
 
+    // ---- charge at constant voltage: a cell that reaches its upper voltage early takes the rest at a falling current.
+    // Half or more of the charge: resistance limits the cell, and the capacity at this current says little about how much
+    // active material is left. Ordinary CCCV cycling lies at a few per cent; fast
+    // or aged cells reach a few tens of per cent, so the line is drawn at half
+    std::optional<Quantity> cvShare;
+    {
+        QVector<const CycleRow *> cv;
+        for (int k : complete) {
+            const CycleRow &row = det.rows[k];
+            // (a charge at constant voltage only, without a constant-current part, is the schedule's choice)
+            if (row.cycle >= det.referenceCycle && atRefRate(row) && std::isfinite(row.cvShare) && row.iCharge > 0) cv << &row;
+        }
+        if (cv.size() >= 3) {
+            const auto m = std::min<qsizetype>(5, cv.size());
+            const auto over = [&](qsizetype from, qsizetype to, auto f) {
+                QVector<double> v;
+                for (auto k = from; k < to; ++k)
+                    if (std::isfinite(f(*cv[k]))) v << f(*cv[k]);
+                return median(v);
+            };
+            const auto share = [](const CycleRow &row) { return row.cvShare; };
+            const double now = over(cv.size() - m, cv.size(), share), then = over(0, std::min<qsizetype>(3, cv.size()), share);
+            const double iCh = over(cv.size() - m, cv.size(), [](const CycleRow &row) { return row.iCharge; });
+            const double iDis = over(cv.size() - m, cv.size(), [](const CycleRow &row) { return row.iDischarge; });
+            const double res = over(cv.size() - m, cv.size(), [](const CycleRow &row) { return std::isfinite(row.rDischarge) ? row.rDischarge : row.rCharge; });
+            const auto pc = [](double x) { return QString::number(x * 100, 'f', 0); };
+            const auto mA = [](double x) { return QString::number(x * 1e3, 'g', 3); };
+            const QString cycles = QStringLiteral("cycles %1–%2").arg(cv[cv.size() - m]->cycle).arg(cv.last()->cycle);
+            const QString slow = iDis > 0 ? QStringLiteral("Run a few slow cycles (a tenth of the current: %1 mA). If the capacity returns, the loss was "
+                                                           "resistance; if not, active material or lithium was lost.").arg(mA(iDis / 10))
+                                          : QString();
+            if (now >= 0.5 && iDis >= 0.5 * iCh) {
+                r.findings << make(Finding::Warning,
+                                   QStringLiteral("Capacity and retention at %1 mA may largely reflect resistance (polarisation), not lost active "
+                                                  "material: %2 % of the charge goes in at constant voltage (%3, %4), because the cell "
+                                                  "reaches its upper voltage %5.%6 The capacities hold for this current; they do not show how "
+                                                  "much active material is left.")
+                                       .arg(mA(iDis), pc(now), cycles,
+                                            (std::abs(now - then) < 0.05 ? QStringLiteral("as at cycle %1") : pc(then) + QStringLiteral(" % at cycle %1"))
+                                                .arg(cv.first()->cycle))
+                                       .arg(now >= 0.8 ? QStringLiteral("almost at once") : QStringLiteral("early in the charge"),
+                                            std::isfinite(res) ? QStringLiteral(" The DC resistance, %1 Ω, takes %2 V at this current.")
+                                                                     .arg(res, 0, 'g', 3).arg(res * iDis, 0, 'f', 2)
+                                                               : QString()),
+                                   slow);
+                cvShare = Quantity{QStringLiteral("Charge at constant voltage, %1").arg(cycles), QStringLiteral("%"), now * 100, 0};
+            } else if (now >= 0.5) {
+                r.findings << make(Finding::Note,
+                                   QStringLiteral("The discharge capacity at %1 mA stands, but the charge is limited by resistance: %2 % of it goes in "
+                                                  "at constant voltage (%3), so %4 mA is more than the cell takes.")
+                                       .arg(mA(iDis), pc(now), cycles, mA(iCh)),
+                                   QStringLiteral("Charge at a lower current to compare charge curves or dQ/dV between cycles."));
+            } else if (now >= 0.25 && now - then >= 0.15) {
+                r.findings << make(Finding::Note,
+                                   QStringLiteral("Part of the capacity loss may be resistance (polarisation), not lost active material: the share of the "
+                                                  "charge that goes in at constant voltage grows from %1 % (cycle %2) to %3 % (%4).")
+                                       .arg(pc(then)).arg(cv.first()->cycle).arg(pc(now), cycles),
+                                   slow);
+            }
+        }
+    }
+
     // ---- data quality: what in the records themselves makes numbers less trustworthy
     {
         // time running backwards or repeated records
@@ -956,7 +1020,9 @@ Result cycling(const CyclingInput &in, CyclingDetail *detail) {
         if (!shortC.isEmpty()) {
             QStringList c;
             for (int x : shortC) c << QString::number(x);
-            r.findings << make(Finding::Warning, QStringLiteral("Cycle %1 delivered less than half its neighbours' capacity.").arg(c.join(QStringLiteral(", "))),
+            r.findings << make(Finding::Warning, (c.size() == 1 ? QStringLiteral("Cycle %1 delivered less than half its neighbours' capacity.")
+                                                                         : QStringLiteral("Cycles %1 delivered less than half their neighbours' capacity."))
+                                                       .arg(c.join(QStringLiteral(", "))),
                                QStringLiteral("Usually a contact problem or a cut-off reached at once (high resistance); not the material."));
         }
         // the cut-off voltage reached at the end of constant-current steps: should repeat from cycle to cycle
@@ -1044,6 +1110,7 @@ Result cycling(const CyclingInput &in, CyclingDetail *detail) {
         const double rl = std::isfinite(last.rDischarge) ? last.rDischarge : last.rCharge;
         if (std::isfinite(rl)) r.values << Quantity{QStringLiteral("DC resistance, cycle %1").arg(last.cycle), QStringLiteral("Ω"), rl, 0};
     }
+    if (cvShare) r.values << *cvShare;
     if (std::isfinite(first.ce) && first.ce <= 1.05) r.values << Quantity{QStringLiteral("First-cycle coulombic efficiency"), QStringLiteral("%"), first.ce * 100, 0};
     if (std::isfinite(last.ee) && !(last.ce > 1.05)) r.values << Quantity{QStringLiteral("Energy efficiency, cycle %1").arg(last.cycle), QStringLiteral("%"), last.ee * 100, 0};
     if (std::isfinite(last.vCharge) && std::isfinite(last.vDischarge))

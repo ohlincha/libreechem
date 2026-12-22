@@ -67,9 +67,10 @@ if(LIBREECHEM_GUI)
   qt_add_executable(librecycler WIN32 MACOSX_BUNDLE ${CYCLER_SOURCES} src/app/instrumentmenu.h src/app/plot.cpp src/app/plot.h src/app/sispinbox.cpp src/app/sispinbox.h src/app/theme.cpp
                     src/app/theme.h src/app/format.cpp src/app/format.h)
   qt_add_resources(librecycler cyclericon PREFIX "/" BASE resources/cycler FILES resources/cycler/icon.png)
-  qt_add_resources(librecycler cyclertheme PREFIX "/" BASE resources FILES resources/theme.qss resources/chevron.png
-                   resources/fonts/Inter-Regular.ttf resources/fonts/Inter-Medium.ttf resources/fonts/Inter-SemiBold.ttf
-                   resources/fonts/Inter-Bold.ttf resources/fonts/JetBrainsMono-Regular.ttf resources/fonts/JetBrainsMono-SemiBold.ttf)
+  set(CYCLER_THEME resources/theme.qss resources/chevron.png
+      resources/fonts/Inter-Regular.ttf resources/fonts/Inter-Medium.ttf resources/fonts/Inter-SemiBold.ttf
+      resources/fonts/Inter-Bold.ttf resources/fonts/JetBrainsMono-Regular.ttf resources/fonts/JetBrainsMono-SemiBold.ttf)
+  qt_add_resources(librecycler cyclertheme PREFIX "/" BASE resources FILES ${CYCLER_THEME})
   file(GLOB CYCLER_HELP CONFIGURE_DEPENDS src/cycler/help/*.html)
   qt_add_resources(librecycler cyclerhelp PREFIX "/help" BASE src/cycler/help FILES ${CYCLER_HELP})
   target_link_libraries(librecycler PRIVATE echem_core Qt6::Widgets)
@@ -101,6 +102,8 @@ if(LIBREECHEM_GUI)   # the windows themselves (without a screen)
   add_executable(test_cyclerwindow tests/gui/test_cyclerwindow.cpp ${CYCLER_WINDOW} src/app/instrumentmenu.h src/app/plot.cpp src/app/plot.h
                  src/app/sispinbox.cpp src/app/sispinbox.h src/app/theme.cpp src/app/theme.h src/app/format.cpp src/app/format.h)
   target_link_libraries(test_cyclerwindow PRIVATE echem_core Qt6::Widgets Qt6::Test)
+  qt_add_resources(test_cyclerwindow testcyclericon PREFIX "/" BASE resources/cycler FILES resources/cycler/icon.png)
+  qt_add_resources(test_cyclerwindow testcyclertheme PREFIX "/" BASE resources FILES ${CYCLER_THEME})
   foreach(name test_echemwindow test_cyclerwindow)
     target_compile_definitions(${name} PRIVATE TEST_DATA="${CMAKE_CURRENT_SOURCE_DIR}/tests/data")
     if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")

@@ -3,6 +3,7 @@
 #include "core/cycling.h"
 #include "core/cycpeaks.h"
 #include <QWidget>
+#include <optional>
 
 class Plot;
 class CycleRuler;
@@ -25,6 +26,12 @@ public:
     void setData(echem::CyclerData data, const QStringList &files, bool unfinished = false,
                  const QVector<echem::Finding> &liveFindings = {});
     void showView(int view);
+    // the cell's name: typed, else the barcode; used in every copy and export
+    void setCellName(const QString &name) { cellName_ = name; }
+    QString cell() const { return cellName_.value_or(data_.barcode); }
+    const echem::CyclerData &data() const { return data_; }
+    echem::CyclerData exportData() const;   // the data with the cell's name
+    void setTimeLeft(const QString &text, const QString &tip);
     void renderFindings();
     QString summaryHtml() const { return summary_; }   // for the Summary box at the right
     void saveNative();
@@ -48,7 +55,10 @@ private:
     void updateCycleRange();
     bool inRange(int cycle) const;
 
+    QString exportName() const;             // for a file without a path of its own
     QString name_;
+    std::optional<QString> cellName_;
+    QLabel *timeLeft_ = nullptr;
     echem::CyclerData data_;
     echem::CyclerData treeData_;
     double treeMassG_ = 0;

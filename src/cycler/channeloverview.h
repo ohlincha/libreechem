@@ -18,13 +18,16 @@ public:
     void setChannels(const QVector<echem::BtsChannelInfo> &channels, double now, const QString &empty);
     bool openChannel(const QString &name);
 
+
 signals:
+    void nameRequested(echem::BtsTestKey key, QString barcode);
     void runRequested(echem::BtsTestKey key);
 
 protected:
     void resizeEvent(QResizeEvent *event) override;
 
 private:
+    void contextMenu(int row, const QPoint &at);
     void select(int row);
     void openSelected();
     void rebuildTiles();
@@ -40,4 +43,5 @@ private:
     int selected_ = -1;
     int columns_ = 4;
     double captureTime_ = 0;
+    bool withUnit_ = false;
 };

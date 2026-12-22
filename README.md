@@ -130,6 +130,10 @@ verdict, the values and the findings.
   On the BTS PC, BTS's own files fill in each test's history from before listening began, automatically and
   read-only; elsewhere, open a matching .ndax to add step limits and fill missing records by record number. File ▸ Replay a capture
   plays recorded pcapng files. [Neware BTS message format](protocols/neware-bts.md)
+- Channels are named as in BTS (1-6; cycle-step 216-2). Right-click a tile or tab ▸ Name cell… gives the cell of that test
+  a name, used in every export. Cycles and time left are estimated from the test's schedule (from its .ndax, or heard when
+  the test is started while listening) and the duration of its last cycles.
+- A warning when most of the charge goes in at constant voltage: retention may then be resistance, not lost material.
 - The menu at the top left chooses Files only, the cycler or the Simulator (one cell, or an eight- or 24-channel cycler).
 
 ![LibreCycler overview of an eight-channel simulated unit](docs/librecycler-listen.png)

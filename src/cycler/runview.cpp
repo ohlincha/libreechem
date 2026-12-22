@@ -271,6 +271,11 @@ RunView::RunView(const QString &name, bool live, QWidget *parent) : QWidget(pare
     verdict_ = new QLabel(this);
     verdict_->setTextFormat(Qt::RichText);
     summary->addWidget(verdict_, 1);
+    timeLeft_ = new QLabel(this);
+    timeLeft_->setObjectName(QStringLiteral("timeLeft"));
+    timeLeft_->setTextFormat(Qt::PlainText);
+    summary->addWidget(timeLeft_);
+    summary->addSpacing(12);
     copy_ = new QPushButton(QStringLiteral("Copy result"), this);
     copy_->setProperty("chip", true);
     copy_->setProperty("small", true);
@@ -417,9 +422,10 @@ void RunView::renderFindings() {
                     .arg(t.muted.name(), q.name.toHtmlEscaped(), formatQuantity(q).toHtmlEscaped());
     }
     if (!keys.isEmpty()) sum += QStringLiteral("<table style='margin-top:6px'>%1</table>").arg(keys.join(QString()));
-    // the whole test's warnings, and poor coulombic efficiency (it is about the cell, not one plot)
+    // the whole test's warnings, poor coulombic efficiency and a resistance-limited cell (about the cell, not one plot)
     const QString wholeOnly = block([&](const Finding &f) {
-        return f.level != Finding::Note && (tabsOf(f).isEmpty() || f.text.startsWith(QLatin1String("Coulombic efficiency is poor")));
+        return f.level != Finding::Note && (tabsOf(f).isEmpty() || f.text.startsWith(QLatin1String("Coulombic efficiency is poor")) ||
+                                              f.text.startsWith(QLatin1String("Capacity and retention at")));
     });
     sum += wholeOnly.isEmpty() ? QStringLiteral("<p style='color:%1'>No warnings about the measurement as a whole.</p>").arg(t.muted.name())
                                : wholeOnly;
@@ -986,7 +992,10 @@ void RunView::redraw() {
 void RunView::copyResult() {
     if (!result_.reportable()) return;
     QStringList l;
-    l << (!data_.barcode.isEmpty() ? data_.barcode : name_.isEmpty() ? QStringLiteral("Cell") : name_);
+    QStringList who{!cell().isEmpty() ? cell() : name_.isEmpty() ? QStringLiteral("Cell") : name_};
+    if (!data_.channel.isEmpty()) who << data_.channel;
+    if (data_.testId > 0) who << QStringLiteral("test %1").arg(data_.testId);
+    l << who.join(QStringLiteral(" · "));
     for (const Quantity &q : result_.values) l << QStringLiteral("%1 = %2").arg(q.name, formatQuantity(q));
     for (const Finding &f : result_.findings)
         if (f.level == Finding::Warning) l << QStringLiteral("Warning: %1").arg(f.text);
@@ -994,18 +1003,34 @@ void RunView::copyResult() {
     emit message(QStringLiteral("Result copied"));
 }
 
+CyclerData RunView::exportData() const {
+    CyclerData d = data_;
+    d.barcode = cell().isEmpty() ? name_ : cell();
+    return d;
+}
+
+QString RunView::exportName() const {
+    QString n = name_.isEmpty() ? QStringLiteral("cell") : name_;
+    if (!cell().isEmpty() && cell() != name_) n += QStringLiteral(" · ") + cell();
+    return n.replace(QRegularExpression(QStringLiteral("[/\\\\:*?\"<>|]")), QStringLiteral("-"));
+}
+
+void RunView::setTimeLeft(const QString &text, const QString &tip) {
+    if (timeLeft_->text() != text) timeLeft_->setText(text);
+    if (timeLeft_->toolTip() != tip) timeLeft_->setToolTip(tip);
+}
+
 // LibreCycler's own record (every point, with the cell and channel in its header): opens again with File ▸ Open
 void RunView::saveNative() {
     if (data_.isEmpty()) return;
-    const QString base = files_.isEmpty() ? (name_.isEmpty() ? QStringLiteral("cell") : name_) : QFileInfo(files_.first()).completeBaseName();
+    const QString base = files_.isEmpty() ? exportName() : QFileInfo(files_.first()).completeBaseName();
     const QString dir = files_.isEmpty() ? QSettings().value(QStringLiteral("lastDir")).toString() : QFileInfo(files_.first()).absolutePath();
     QString safe = base;
     safe.replace(QRegularExpression(QStringLiteral("[/\\\\:*?\"<>|]")), QStringLiteral("-"));
     const QString path = QFileDialog::getSaveFileName(this, QStringLiteral("Save as"), QDir(dir).filePath(safe + QStringLiteral(".csv")),
                                                       QStringLiteral("LibreCycler record (*.csv)"));
     if (path.isEmpty()) return;
-    CyclerData d = data_;
-    if (d.barcode.isEmpty()) d.barcode = name_;
+    const CyclerData d = exportData();
     QString err;
     if (writeCyclerCsv(path, d, &err)) emit message(QStringLiteral("Saved: %1").arg(path));
     else QMessageBox::warning(this, QStringLiteral("Save as"), err);
@@ -1015,7 +1040,7 @@ void RunView::saveNative() {
 // levels and fit, every result and finding with how it was found; not the raw points. Saved and put on the clipboard
 QString RunView::aiSummary() const {
     QStringList o;
-    const QString cell = !data_.barcode.isEmpty() ? data_.barcode : name_.isEmpty() ? QStringLiteral("Cell") : name_;
+    const QString cell = !this->cell().isEmpty() ? this->cell() : name_.isEmpty() ? QStringLiteral("Cell") : name_;
     o << QStringLiteral("# Battery cycling test: %1").arg(cell) << QString();
     o << QStringLiteral("Exported by LibreCycler %1 on %2. Capacities in mAh%3; currents in mA; potentials in V.")
              .arg(QCoreApplication::applicationVersion(), QDate::currentDate().toString(Qt::ISODate),
@@ -1055,15 +1080,15 @@ QString RunView::aiSummary() const {
                                      .arg(det_.rateFit.n, 0, 'f', 2).arg(det_.rateFit.nErr, 0, 'f', 2).arg(det_.rateFit.rms * 100, 0, 'f', 1);
     }
     o << QString() << QStringLiteral("## Cycles") << QString()
-      << QStringLiteral("| Cycle | Charge (mAh) | Discharge (mAh) | CE (%) | EE (%) | V charge | V discharge | I charge (mA) | I discharge (mA) | R (Ω) | Retention (%) | Flagged |")
-      << QStringLiteral("|---|---|---|---|---|---|---|---|---|---|---|---|");
+      << QStringLiteral("| Cycle | Charge (mAh) | Discharge (mAh) | CE (%) | EE (%) | V charge | V discharge | I charge (mA) | I discharge (mA) | Charge at constant voltage (%) | R (Ω) | Retention (%) | Flagged |")
+      << QStringLiteral("|---|---|---|---|---|---|---|---|---|---|---|---|---|");
     auto f = [](double x, double sc, int d) { return std::isfinite(x) ? QString::number(x * sc, 'f', d) : QStringLiteral("–"); };
     for (const CycleRow &r : det_.rows) {
         const double res = std::isfinite(r.rDischarge) ? r.rDischarge : r.rCharge;
-        o << QStringLiteral("| %1 | %2 | %3 | %4 | %5 | %6 | %7 | %8 | %9 | %10 | %11 | %12 |")
+        o << QStringLiteral("| %1 | %2 | %3 | %4 | %5 | %6 | %7 | %8 | %9 | %10 | %11 | %12 | %13 |")
                  .arg(r.cycle).arg(f(r.qCharge, 1e3, 4), f(r.qDischarge, 1e3, 4), f(r.ce, 100, 1), f(r.ee, 100, 1), f(r.vCharge, 1, 3),
                       f(r.vDischarge, 1, 3), f(r.iCharge, 1e3, 3), f(r.iDischarge, 1e3, 3))
-                 .arg(f(res, 1, 1), f(r.retention, 100, 1), r.flagged ? QStringLiteral("yes") : QString());
+                 .arg(f(r.cvShare, 100, 0), f(res, 1, 1), f(r.retention, 100, 1), r.flagged ? QStringLiteral("yes") : QString());
     }
     o << QString() << QStringLiteral("Methods: Help ▸ Methods and Help ▸ References in LibreCycler. Raw points are not included; "
                                      "the LibreCycler record (File ▸ Save as) holds them.");
@@ -1072,7 +1097,7 @@ QString RunView::aiSummary() const {
 
 void RunView::exportForAi() {
     if (data_.isEmpty()) return;
-    const QString base = files_.isEmpty() ? (name_.isEmpty() ? QStringLiteral("cell") : name_) : QFileInfo(files_.first()).completeBaseName();
+    const QString base = files_.isEmpty() ? exportName() : QFileInfo(files_.first()).completeBaseName();
     const QString dir = files_.isEmpty() ? QSettings().value(QStringLiteral("lastDir")).toString() : QFileInfo(files_.first()).absolutePath();
     QString safe = base;
     safe.replace(QRegularExpression(QStringLiteral("[/\\\\:*?\"<>|]")), QStringLiteral("-"));
@@ -1091,13 +1116,12 @@ void RunView::exportForAi() {
 
 void RunView::exportExcel() {
     if (data_.isEmpty()) return;
-    const QString base = files_.isEmpty() ? name_ : QFileInfo(files_.first()).completeBaseName();
+    const QString base = files_.isEmpty() ? exportName() : QFileInfo(files_.first()).completeBaseName();
     const QString dir = files_.isEmpty() ? QSettings().value(QStringLiteral("lastDir")).toString() : QFileInfo(files_.first()).absolutePath();
     const QString path = QFileDialog::getSaveFileName(this, QStringLiteral("Export to Excel"), QDir(dir).filePath(base + QStringLiteral(".xlsx")),
                                                       QStringLiteral("Excel workbook (*.xlsx)"));
     if (path.isEmpty()) return;
-    CyclerData d = data_;
-    if (d.barcode.isEmpty()) d.barcode = name_;
+    const CyclerData d = exportData();
     QString err;
     if (writeCyclerXlsx(path, d, det_, &err)) emit message(QStringLiteral("Exported: %1").arg(path));
     else QMessageBox::warning(this, QStringLiteral("Export"), err);
