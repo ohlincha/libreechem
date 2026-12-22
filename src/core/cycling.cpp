@@ -211,6 +211,70 @@ CyclingDetail::RateFit fitRateCapability(const QVector<CyclingDetail::RateLevel>
     return out;
 }
 
+// The cycles that lie off the trend of the cycles around them (not off one global curve: a steep start is no outlier).
+// Each cycle is set against the median of its three nearest neighbours on either side, so a low neighbour does not make
+// it look high, and it is off only if both sides (carried on to it) say so in the same direction: at a step in the capacity (or in a steep
+// stretch) a cycle agrees with one of its sides. Cycles found are left out as neighbours and the rest judged again, so
+// two or three low cycles in a row are found together. Four or more in a row are a step, not single cycles.
+// In a strongly bent stretch that straight-line reading is a little off, so each cycle found is checked once more
+// against a parabola through its six nearest neighbours that were not found (least squares).
+// Off: more than four robust standard deviations of the scatter, and more than 0.5 % of the reference capacity.
+static QVector<int> offTrend(const QVector<double> &x, const QVector<double> &y) {
+    const int n = int(x.size());
+    QVector<bool> off(n, false);
+    for (bool more = true; more;) {
+        more = false;
+        struct Judged { int k; double joint; bool bothSides; };
+        QVector<Judged> judged;
+        QVector<double> scatter;
+        for (int k = 0; k < n; ++k) {
+            if (off[k]) continue;
+            QVector<double> lx, ly, rx, ry;
+            for (int q = k - 1; q >= 0 && lx.size() < 3; --q) if (!off[q]) lx << x[q], ly << y[q];
+            for (int q = k + 1; q < n && rx.size() < 3; ++q) if (!off[q]) rx << x[q], ry << y[q];
+            if (lx.size() < 2 || rx.size() < 2) continue;   // the ends of the stretch: no trend on both sides to judge by
+            const double xl = median(lx), yl = median(ly), xr = median(rx), yr = median(ry);
+            const double joint = y[k] - (yl + (yr - yl) * (x[k] - xl) / (xr - xl));
+            QVector<double> slopes;   // the trend within the two sides, not across the cycle judged (or a step there)
+            for (int q = 1; q < lx.size(); ++q) slopes << (ly[q] - ly[q - 1]) / (lx[q] - lx[q - 1]);
+            for (int q = 1; q < rx.size(); ++q) slopes << (ry[q] - ry[q - 1]) / (rx[q] - rx[q - 1]);
+            const double slope = median(slopes);
+            const auto agrees = [&](double side) { return joint * side > 0 && std::abs(side) > std::abs(joint) / 2; };
+            judged << Judged{k, joint, agrees(y[k] - yl - slope * (x[k] - xl)) && agrees(y[k] - yr - slope * (x[k] - xr))};
+            scatter << std::abs(joint);
+        }
+        if (scatter.isEmpty()) break;
+        const double limit = std::max(4 * 1.4826 * median(scatter), 0.005);
+        for (const Judged &j : judged)
+            if (j.bothSides && std::abs(j.joint) > limit) off[j.k] = more = true;
+    }
+    const auto fromParabola = [&](int k) {   // how far y[k] lies from the parabola through its neighbours; NaN: too few
+        QVector<double> nx, ny;
+        for (int q = k - 1, m = 0; q >= 0 && m < 3; --q) if (!off[q]) nx << x[q] - x[k], ny << y[q], ++m;
+        const int left = int(nx.size());
+        for (int q = k + 1, m = 0; q < n && m < 3; ++q) if (!off[q]) nx << x[q] - x[k], ny << y[q], ++m;
+        if (left < 2 || nx.size() - left < 2) return kNaN;
+        double s1 = 0, s2 = 0, s3 = 0, s4 = 0, t0 = 0, t1 = 0, t2 = 0;
+        const double s0 = double(nx.size());
+        for (int q = 0; q < nx.size(); ++q) {
+            const double d = nx[q], d2 = d * d;
+            s1 += d, s2 += d2, s3 += d2 * d, s4 += d2 * d2, t0 += ny[q], t1 += d * ny[q], t2 += d2 * ny[q];
+        }
+        const double det = s0 * (s2 * s4 - s3 * s3) - s1 * (s1 * s4 - s2 * s3) + s2 * (s1 * s3 - s2 * s2);
+        const double at0 = t0 * (s2 * s4 - s3 * s3) - s1 * (t1 * s4 - t2 * s3) + s2 * (t1 * s3 - t2 * s2);
+        return y[k] - at0 / det;   // its value at the cycle itself (Cramer's rule)
+    };
+    QVector<double> scatter, from(n);
+    for (int k = 0; k < n; ++k) {
+        from[k] = fromParabola(k);
+        if (!off[k] && std::isfinite(from[k])) scatter << std::abs(from[k]);
+    }
+    const double limit = std::max(scatter.isEmpty() ? 0.0 : 4 * 1.4826 * median(scatter), 0.005);
+    QVector<int> cycles;
+    for (int k = 0; k < n; ++k) if (off[k] && std::abs(from[k]) > limit) cycles << int(x[k]);
+    return cycles;
+}
+
 Result cycling(const CyclingInput &in, CyclingDetail *detail) {
     Result r;
     CyclingDetail det;
@@ -417,7 +481,7 @@ Result cycling(const CyclingInput &in, CyclingDetail *detail) {
                                        QStringLiteral("Retention is relative to cycle %1, the first complete cycle after formation (%2: "
                                                       "coulombic efficiency %3, the test's typical %4 % at this current).")
                                            .arg(det.rows[ref].cycle).arg(before, range).arg(typical * 100, 0, 'f', 1),
-                                       QStringLiteral("To measure against another cycle: Fade tab, \"Retention vs cycle\" next to the cycle range."));
+                                       QStringLiteral("To measure against another cycle: set Reference below the plot."));
                 else
                     r.findings << make(Finding::Note,
                                        QStringLiteral("Retention is relative to cycle %1 (%2: coulombic efficiency above 105 %, the cell "
@@ -432,7 +496,7 @@ Result cycling(const CyclingInput &in, CyclingDetail *detail) {
                                    QStringLiteral("The coulombic efficiency stays far below the test's typical %1 % up to cycle %2 (at "
                                                   "most %3 %): formation is not over before the current changes, so no cycle is a clean "
                                                   "reference.").arg(typical * 100, 0, 'f', 1).arg(last).arg(hi * 100, 0, 'f', 0),
-                                   QStringLiteral("Read retention with care, or pick a later reference: Fade tab, \"Retention vs cycle\" next to the cycle range."));
+                                   QStringLiteral("Read retention with care, or set a later Reference below the plot."));
             }
         }
     }
@@ -462,7 +526,7 @@ Result cycling(const CyclingInput &in, CyclingDetail *detail) {
                                    QStringLiteral("Activation: the capacity rises by %1 % from cycle %2 to cycle %3, then fades. Retention "
                                                   "and fade are relative to cycle %3, the top of the rise.")
                                        .arg(rise * 100, 0, 'f', 1).arg(before).arg(det.rows[ref].cycle),
-                                   QStringLiteral("To measure against another cycle: Fade tab, \"Retention vs cycle\"."));
+                                   QStringLiteral("To measure against another cycle: set Reference below the plot."));
             }
         }
     }
@@ -714,44 +778,7 @@ Result cycling(const CyclingInput &in, CyclingDetail *detail) {
             det.fitCycles = x, det.fitRetention = y;
             if (!det.models.isEmpty()) {
                 const FadeModel &b = det.models.first();
-                // outliers: off the local trend, not the global curve (a steep start is no outlier): each cycle against a
-                // quadratic through up to three neighbours on each side (itself left out), beyond 4 robust SDs
-                QVector<double> res;
-                for (int k = 0; k < x.size(); ++k) {
-                    QVector<double> nx, ny;
-                    for (int q = std::max(0, k - 3); q <= std::min(int(x.size()) - 1, k + 3); ++q)
-                        if (q != k) nx << x[q] - x[k], ny << y[q];
-                    double pred = b.eval(x[k]);
-                    const int left = std::min(k, 3), right = std::min(int(x.size()) - 1 - k, 3);
-                    if (left < 2 || right < 2) { res << 0.0; continue; }   // the ends of the stretch: no local trend to judge by
-                    if (nx.size() >= 4) {   // least squares a + b·t + c·t², t = cycle offset; prediction = a
-                        double S[3][4] = {};
-                        for (int q = 0; q < nx.size(); ++q) {
-                            const double t[3] = {1, nx[q], nx[q] * nx[q]};
-                            for (int a = 0; a < 3; ++a) {
-                                for (int c = 0; c < 3; ++c) S[a][c] += t[a] * t[c];
-                                S[a][3] += t[a] * ny[q];
-                            }
-                        }
-                        bool ok = true;
-                        for (int c = 0; c < 3 && ok; ++c) {
-                            int pv = c;
-                            for (int r2 = c + 1; r2 < 3; ++r2) if (std::abs(S[r2][c]) > std::abs(S[pv][c])) pv = r2;
-                            if (std::abs(S[pv][c]) < 1e-12) { ok = false; break; }
-                            std::swap(S[c], S[pv]);
-                            for (int r2 = 0; r2 < 3; ++r2) {
-                                if (r2 == c) continue;
-                                const double f = S[r2][c] / S[c][c];
-                                for (int c2 = c; c2 < 4; ++c2) S[r2][c2] -= f * S[c][c2];
-                            }
-                        }
-                        if (ok) pred = S[0][3] / S[0][0];
-                    }
-                    res << std::abs(y[k] - pred);
-                }
-                const double mad = median(res) * 1.4826;
-                for (int k = 0; k < x.size(); ++k)
-                    if (mad > 0 && res[k] > 4 * mad && res[k] > 0.005) det.outliers << int(x[k]);
+                det.outliers = offTrend(x, y);
                 QString alt;
                 for (int k = 1; k < det.models.size(); ++k)
                     if (det.models[k].dAic < 2) alt += (alt.isEmpty() ? QString() : QStringLiteral(", ")) + det.models[k].name;
@@ -788,7 +815,7 @@ Result cycling(const CyclingInput &in, CyclingDetail *detail) {
             r.findings << make(Finding::Warning,
                                QStringLiteral("Retention reaches %1 % (cycle %2): the capacity rises far above the reference cycle's, so "
                                               "cycles to 80 % is not given.").arg(hi * 100, 0, 'f', 0).arg(at),
-                               QStringLiteral("A rising capacity means activation or wetting (pick a later reference on the Fade tab, \"Retention vs cycle\") or an "
+                               QStringLiteral("A rising capacity means activation or wetting (set a later Reference below the plot) or an "
                                               "erratic cell (look at the voltage curves)."));
         }
     }

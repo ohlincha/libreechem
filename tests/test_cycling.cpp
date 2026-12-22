@@ -7,6 +7,8 @@
 #include <QRandomGenerator>
 #include <QTemporaryDir>
 #include <QtTest>
+#include <functional>
+#include <random>
 
 using namespace echem;
 
@@ -168,6 +170,70 @@ private slots:
         QVERIFY(has(run({20, 30}, 0.992), "Cycles 21 and 31 lie far off", Finding::Warning));
         QVERIFY(has(run({30}, 0.4), "Cycle 31 delivered less than half its", Finding::Warning));
         QVERIFY(has(run({20, 30}, 0.4), "Cycles 21, 31 delivered less than half their", Finding::Warning));
+    }
+
+    // only the cycles that are off, not their neighbours; a step or noise is no single cycle off the trend
+    void offTheFadeTrend() {
+        const auto outliers = [](const QVector<double> &retention) {
+            QVector<Cyc> cs;
+            for (double q : retention) cs << Cyc{2e-3 * q, 1.99e-3 * q, 1e-3};
+            CyclingInput in;
+            in.data = cells(cs);
+            CyclingDetail det;
+            const Result r = cycling(in, &det);
+            [&] { QCOMPARE(has(r, "off the fade trend", Finding::Warning), !det.outliers.isEmpty()); }();
+            return det.outliers;
+        };
+        const auto fade = [](int n, double noise, const std::function<double(int)> &shape) {
+            QVector<double> y;
+            for (int c = 1; c <= n; ++c) y << shape(c) + noise * std::sin(3.0 * c) * std::cos(1.7 * c * c);
+            return y;
+        };
+        using Cycles = QVector<int>;
+        const auto linear = [](int c) { return 1 - 0.002 * c; };
+        const auto steep = [](int c) { return 1 - 0.05 * std::sqrt(double(c)); };
+        const auto knee = [](int c) { return 1 - 0.001 * c - 0.3 * std::pow(c / 40.0, 8); };
+        for (const auto &shape : {std::function<double(int)>(linear), std::function<double(int)>(steep), std::function<double(int)>(knee)})
+            for (double noise : {0.0, 0.0004, 0.002}) {
+                const QVector<double> good = fade(40, noise, shape);
+                QCOMPARE(outliers(good), Cycles{});
+                for (double by : {0.3, 0.7, 0.95, 1.05}) {   // one cycle, two and three in a row, two apart
+                    for (const Cycles &at : {Cycles{20}, Cycles{20, 21}, Cycles{20, 21, 22}, Cycles{20, 22}, Cycles{12, 25}}) {
+                        if (by > 1 && at.size() > 2) continue;   // three high in a row read as activation: the reference moves
+                        auto y = good;
+                        for (int c : at) y[c - 1] *= by;
+                        const Cycles found = outliers(y);
+                        if (found != at) qWarning() << "noise" << noise << "by" << by << "at" << at << "found" << found;
+                        QCOMPARE(found, at);
+                    }
+                }
+                {   // two unequal ones
+                    auto y = good;
+                    y[19] *= 0.4, y[20] *= 0.9;
+                    QCOMPARE(outliers(y), (Cycles{20, 21}));
+                }
+                for (double by : {0.97, 0.9, 0.7, 1.05}) {   // a step to another level is no outlier
+                    auto y = good;
+                    for (int c = 21; c <= 40; ++c) y[c - 1] *= by;
+                    QCOMPARE(outliers(y), Cycles{});
+                }
+            }
+        // random scatter of 0.5 %: a false alarm is rare
+        std::mt19937 rng(20261222);
+        const auto normal = [&] {   // the same on every platform (std::normal_distribution is not)
+            const double u = (rng() + 1.0) / 4294967297.0, v = rng() / 4294967296.0;
+            return std::sqrt(-2 * std::log(u)) * std::cos(2 * M_PI * v);
+        };
+        for (int n : {12, 40, 100}) {
+            int alarms = 0;
+            for (int run = 0; run < 200; ++run) {
+                QVector<double> y;
+                for (int c = 1; c <= n; ++c) y << 1 - 0.002 * c + 0.005 * normal();
+                alarms += !outliers(y).isEmpty();
+            }
+            qInfo() << n << "cycles:" << alarms << "of 200 with a false alarm";
+            QVERIFY(alarms <= 10);
+        }
     }
 
     // Tian et al.'s rate equation: the fit recovers Qm, tau and n from capacities at six rates (Ah, A)
@@ -481,7 +547,7 @@ private slots:
         CyclingDetail det;
         Result r = cycling(in, &det);
         QCOMPARE(det.referenceCycle, 2);
-        QVERIFY(det.outliers.isEmpty());                       // the steep start is the trend, not an outlier
+        QCOMPARE(det.outliers, QVector<int>{});                // the steep start is the trend, not an outlier
         QVERIFY(!has(r, "off the fade trend", Finding::Warning));
         // the average loss since cycle 2: (1 − 0.769) / 75 ≈ 0.31 %, reported as a negative change with its range
         QVERIFY(hasValue(r, "Capacity change per cycle, cycles 2–77"));
@@ -492,7 +558,7 @@ private slots:
         cs[49].qd *= 0.95;
         in.data = cells(cs);
         r = cycling(in, &det);
-        QVERIFY(det.outliers.contains(50));
+        QCOMPARE(det.outliers, QVector<int>{50});
     }
     void rateTestFade() {
         // ten cycles each at 0.11, 0.2, 0.4, 0.8, 1.5, 3 mA, then 0.11 mA again, recovering: fade only within one
