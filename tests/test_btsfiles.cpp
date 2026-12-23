@@ -516,7 +516,7 @@ private slots:
         }
     }
 
-    // BTS_NDAX=a.ndax,b.ndax (private, beryllium (private)): each .ndax's parts laid out as BTSServer keeps
+    // BTS_NDAX=a.ndax,b.ndax (private): each .ndax's parts laid out as BTSServer keeps
     // them (X.ndc beside X_runInfo.ndc, X_step.ndc), read on their own; the last records "heard" bring the rest in
     void realNdax() {
         const QStringList files = qEnvironmentVariable("BTS_NDAX").split(QLatin1Char(','), Qt::SkipEmptyParts);

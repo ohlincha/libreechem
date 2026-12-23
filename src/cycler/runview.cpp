@@ -237,7 +237,7 @@ RunView::RunView(const QString &name, bool live, QWidget *parent) : QWidget(pare
     auto *ref = new QHBoxLayout(refSettings_);
     ref->setContentsMargins(8, 0, 0, 0);
     ref->addWidget(new QLabel(QStringLiteral("Reference"), this));
-    // the reference: chosen, or a cycle number typed in (12-20)
+    // the reference: chosen, or a cycle number typed in 
     refCycle_ = new QComboBox(this);
     refCycle_->setEditable(true);
     refCycle_->setInsertPolicy(QComboBox::NoInsert);

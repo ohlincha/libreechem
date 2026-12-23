@@ -49,7 +49,7 @@ private:
 };
 
 // How far the estimate from `done` runs of a step lies off over the next `left` runs (ln of the
-// ratio): set so that most of the lab's tests, cut at 10, 25, 50, 75 and 90 % of their length, end within it.
+// ratio): set so that most tests, cut at 10, 25, 50, 75 and 90 % of their length, end within it.
 double spread(double done, double left) {
     static const double x[] = {0, 0.1, 0.25, 0.5, 0.75, 0.9, 1}, y[] = {0.9, 0.7, 0.35, 0.12, 0.05, 0.04, 0.04};
     const double f = done / std::max(1.0, done + left);

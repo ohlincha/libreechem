@@ -1003,8 +1003,7 @@ Result cycling(const CyclingInput &in, CyclingDetail *detail) {
 
     // ---- charge at constant voltage: a cell that reaches its upper voltage early takes the rest at a falling current.
     // Half or more of the charge: resistance limits the cell, and the capacity at this current says little about how much
-    // active material is left. Ordinary CCCV cycling lies at a few per cent; fast
-    // or aged cells reach a few tens of per cent, so the line is drawn at half
+    // active material is left. Ordinary CCCV cycling lies at a few per cent, fast charging at a few tens of per cent, so the line is drawn at half
     std::optional<Quantity> cvShare;
     {
         QVector<const CycleRow *> cv;

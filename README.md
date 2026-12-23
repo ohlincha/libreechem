@@ -195,8 +195,8 @@ chronopotentiometry, LSV, charge/discharge), public sample files and the simulat
 and identifies it; open circuit, constant potential, impedance, cyclic voltammetry and constant current send the
 same messages as the vendor software did on the instrument (checked against a recording; our own runs on the
 instrument are still to come). Linear sweeps and pulse methods are not available on it yet.
-LibreCycler: tested with public Neware sample files (BTS 7.6, 8.0, 9.0, 9.1), Neware files and its simulator.
-Listen: decoder checked on captures of Neware units (8 and 24 channels) and against the BTS screen; live
+LibreCycler: tested with public Neware sample files (BTS 7.6, 8.0, 9.0, 9.1) and its simulator.
+Listen: decoder checked on captures of Neware units with 8 and 24 channels and against the BTS screen; live
 capture tested on Linux (loopback), not yet on the BTS PCs (Windows, Npcap).
 
 C. André Ohlin, Umeå University. MIT licence.

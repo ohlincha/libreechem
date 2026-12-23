@@ -3,7 +3,7 @@
 // the steps took so far.
 //
 // The cycler's cycle counter goes up by one each time a loop step sends the test back, not when a loop is left (seen in
-// the lab's records of tests with six and seven blocks). So (cycle, step) names one place in the schedule, also when
+// records of tests with six and seven blocks). So (cycle, step) names one place in the schedule, also when
 // LibreCycler heard nothing of the test before.
 #include "core/cycler.h"
 

@@ -7,7 +7,7 @@
 // against log |Dγ| (Hansen, SIAM Rev. 34, 561, 1992); generalised cross-validation (Golub, Heath and Wahba,
 // Technometrics 21, 215, 1979; for DRT: Saccoccio et al., Electrochim. Acta 147, 470, 2014) is the alternative and the
 // fallback when the curve has no corner. Both are worked out for the unconstrained ridge problem; the final γ is then
-// fitted with γ ≥ 0 (non-negative least squares). On the lab's spectra cross-validation mostly chose the weakest
+// fitted with γ ≥ 0 (non-negative least squares). Cross-validation mostly chose the weakest
 // regularisation searched and split arcs into many small peaks, hence the L-curve by default.
 #pragma once
 
