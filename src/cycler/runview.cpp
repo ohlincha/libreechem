@@ -5,6 +5,7 @@
 #include "app/theme.h"
 #include "core/cycfile.h"
 
+#include <QRegularExpressionValidator>
 #include <QAbstractItemView>
 #include <QApplication>
 #include <QTimer>
@@ -47,7 +48,7 @@
 using namespace echem;
 
 namespace {
-enum View { VCapacity, VEfficiency, VFade, VResistance, VProfiles, VDqdv, VPeaks, VTime, VCycles, VRate };
+enum View { VCapacity, VEfficiency, VFade, VResistance, VProfiles, VDqdv, VPeaks, VTime, VCycles, VRate, VTemperature };
 enum ItemRole { CycleNumber = Qt::UserRole, StepNumber, StepKind, RecordFirst, RecordLast, RecordId,
                 FirstRecordId, LastRecordId };
 
@@ -146,6 +147,39 @@ private:
     int first_ = 0, last_ = 0, from_ = 0, to_ = 0;
 };
 
+// the settings common to all tabs and the tab's own beside them; the latter on a line of their own where one line is too
+// narrow. By the width alone, so that nothing moves from tab to tab
+class SettingsRow : public QWidget {
+public:
+    using QWidget::QWidget;
+    void setParts(QWidget *common, QWidget *own) { common_ = common, own_ = own, place(); }
+    QSize minimumSizeHint() const override {
+        return {std::max(common_->minimumSizeHint().width(), own_->minimumSizeHint().width()), height()};
+    }
+    QSize sizeHint() const override { return {common_->sizeHint().width() + own_->sizeHint().width(), height()}; }
+
+protected:
+    void resizeEvent(QResizeEvent *) override { place(); }
+    bool event(QEvent *e) override {
+        const bool done = QWidget::event(e);
+        if (e->type() == QEvent::LayoutRequest) place(), updateGeometry();   // a field became wider
+        return done;
+    }
+
+private:
+    void place() {
+        if (!common_) return;
+        const int a = common_->minimumSizeHint().width(), b = own_->minimumSizeHint().width();
+        const int h = std::max(common_->sizeHint().height(), own_->sizeHint().height());
+        const bool one = width() >= a + kGap + b;
+        setFixedHeight(one ? h : 2 * h + kGap);
+        common_->setGeometry(0, 0, one ? a : width(), h);
+        own_->setGeometry(one ? a + kGap : 0, one ? 0 : h + kGap, one ? width() - a - kGap : width(), h);
+    }
+    static constexpr int kGap = 6;
+    QWidget *common_ = nullptr, *own_ = nullptr;
+};
+
 RunView::RunView(const QString &name, bool live, QWidget *parent) : QWidget(parent), name_(name) {
     auto *layout = new QVBoxLayout(this);
     layout->setContentsMargins(10, 8, 10, 8);
@@ -158,8 +192,9 @@ RunView::RunView(const QString &name, bool live, QWidget *parent) : QWidget(pare
     views_->setDrawBase(false);
     for (const auto &[title, view] : {std::pair{"Voltage profiles", VProfiles}, {"Capacity", VCapacity}, {"Fade", VFade}, {"Rate", VRate},
                                       {"Current and voltage", VTime}, {"Efficiency", VEfficiency}, {"Resistance", VResistance},
-                                      {"dQ/dV", VDqdv}, {"dQ/dV peaks", VPeaks}})
+                                      {"dQ/dV", VDqdv}, {"dQ/dV peaks", VPeaks}, {"Temperature", VTemperature}})
         views_->setTabData(views_->addTab(QString::fromUtf8(title)), view);
+    views_->setTabVisible(views_->count() - 1, false);   // with temperatures only: analyse()
     bar->addWidget(views_, 1);
     export_ = new QPushButton(QStringLiteral("Save / export…"), this);
     {
@@ -204,10 +239,11 @@ RunView::RunView(const QString &name, bool live, QWidget *parent) : QWidget(pare
     split->setSizes({427, 765});
     layout->addWidget(split, 4);
 
-    // compact fields (#runSettings in the style sheet): the whole row fits a 1536-pixel screen beside the right panel
-    auto *settings = new QWidget(this);
+    // compact fields (#runSettings in the style sheet): one line on a 1536-pixel screen beside the right panel
+    auto *settings = new SettingsRow(this);
     settings->setObjectName(QStringLiteral("runSettings"));
-    auto *controls = new QHBoxLayout(settings);
+    auto *common = new QWidget(settings);
+    auto *controls = new QHBoxLayout(common);
     controls->setContentsMargins(0, 0, 0, 0);
     controls->addWidget(new QLabel(QStringLiteral("Cycles"), this));
     first_ = cycleBox(this, QStringLiteral("First plotted cycle"));
@@ -253,12 +289,12 @@ RunView::RunView(const QString &name, bool live, QWidget *parent) : QWidget(pare
     ref->addWidget(refCycle_);
     // retention, fade and cycles to 80 % in every tab use it: shown on every tab, with the cycles and the mass (12-20)
     controls->addWidget(refSettings_);
-    // the tab's own settings share one slot at the end of the row, so the row never moves (12-19): the cycle ruler, or
+    controls->addStretch(1);
+    // the tab's own settings share one slot at the end of the row (SettingsRow), so the row never moves (12-19): the cycle ruler, or
     // on dQ/dV, which shows one cycle and has no range, its cycle and voltage step
-    tabSettings_ = new QStackedWidget(this);
+    tabSettings_ = new QStackedWidget(settings);
     ruler_ = new CycleRuler(this);
     tabSettings_->addWidget(ruler_);
-    controls->addWidget(tabSettings_, 1);
     dqSettings_ = new QWidget(this);
     auto *dq = new QHBoxLayout(dqSettings_);
     dq->setContentsMargins(8, 0, 0, 0);
@@ -273,15 +309,48 @@ RunView::RunView(const QString &name, bool live, QWidget *parent) : QWidget(pare
     dq->addWidget(dqBin_);
     dq->addStretch(1);
     tabSettings_->addWidget(dqSettings_);
+    tempSettings_ = new QWidget(this);
+    auto *temp = new QHBoxLayout(tempSettings_);
+    temp->setContentsMargins(8, 0, 0, 0);
+    temp->addWidget(new QLabel(QStringLiteral("Show"), this));
+    tempAgainst_ = new QComboBox(this);
+    tempAgainst_->setObjectName(QStringLiteral("temperatureAgainst"));
+    tempAgainst_->setAccessibleName(QStringLiteral("Temperature against"));
+    tempAgainst_->addItems({QStringLiteral("Against time"), QStringLiteral("Per cycle")});
+    temp->addWidget(tempAgainst_);
+    temp->addStretch(1);
+    tabSettings_->addWidget(tempSettings_);
+    connect(tempAgainst_, &QComboBox::activated, this, [this] {
+        plot_->resetView();
+        updateCycleRange();
+        redraw();
+    });
+    settings->setParts(common, tabSettings_);
     layout->addWidget(settings);
 
     auto *summary = new QHBoxLayout;
     verdict_ = new QLabel(this);
     verdict_->setTextFormat(Qt::RichText);
     summary->addWidget(verdict_, 1);
+    totalLabel_ = new QLabel(QStringLiteral("Cycles in total"), this);
+    total_ = new QLineEdit(this);
+    total_->setObjectName(QStringLiteral("cyclesInTotal"));
+    total_->setAccessibleName(QStringLiteral("Cycles in total"));
+    total_->setValidator(new QRegularExpressionValidator(QRegularExpression(QStringLiteral("\\d{0,5}")), total_));
+    total_->setFixedWidth(64);
+    totalLabel_->hide();
+    total_->hide();
+    connect(total_, &QLineEdit::editingFinished, this, [this] {
+        if (total_->isModified()) total_->setModified(false), emit cyclesInTotalTyped(total_->text().toInt());
+    });
+    summary->addWidget(totalLabel_);
+    summary->addWidget(total_);
+    summary->addSpacing(12);
     timeLeft_ = new QLabel(this);
     timeLeft_->setObjectName(QStringLiteral("timeLeft"));
     timeLeft_->setTextFormat(Qt::PlainText);
+    timeLeft_->setFont(Theme::ui(12, QFont::Normal));
+    timeLeft_->setFixedHeight(2 * QFontMetrics(timeLeft_->font()).lineSpacing());   // two lines, also while empty: the row does not move
     summary->addWidget(timeLeft_);
     summary->addSpacing(12);
     copy_ = new QPushButton(QStringLiteral("Copy result"), this);
@@ -292,7 +361,7 @@ RunView::RunView(const QString &name, bool live, QWidget *parent) : QWidget(pare
     layout->addLayout(summary);
 
     auto *result = new QSplitter(this);
-    result->setMinimumHeight(190);
+    result->setMinimumHeight(170);
     values_ = new QTableWidget(0, 2, result);
     values_->setHorizontalHeaderLabels({QStringLiteral("Quantity"), QStringLiteral("Value")});
     values_->verticalHeader()->hide();
@@ -307,7 +376,7 @@ RunView::RunView(const QString &name, bool live, QWidget *parent) : QWidget(pare
 
     connect(views_, &QTabBar::currentChanged, this, [this](int i) {
         const int view = views_->tabData(i).toInt();
-        tabSettings_->setCurrentWidget(view == VDqdv ? dqSettings_ : ruler_);
+        tabSettings_->setCurrentWidget(view == VDqdv ? dqSettings_ : view == VTemperature ? tempSettings_ : static_cast<QWidget *>(ruler_));
         updateCycleRange();
         plot_->resetView();
         redraw();
@@ -455,7 +524,7 @@ bool RunView::inRange(int cycle) const { return cycle >= first_->value() && cycl
 void RunView::updateCycleControls() {
     const int view = views_->tabData(views_->currentIndex()).toInt();
     const bool range = hasCycles_ && view != VDqdv;
-    const bool profilesOrTime = view == VProfiles || view == VTime;
+    const bool profilesOrTime = view == VProfiles || view == VTime || (view == VTemperature && tempAgainst_->currentIndex() == 0);
     first_->setEnabled(range);
     last_->setEnabled(range);
     follow_->setEnabled(range && profilesOrTime);
@@ -660,6 +729,12 @@ void RunView::analyse() {
     in.running = unfinished_;
     det_ = {};
     tracks_.clear();
+    {   // offered with temperatures only
+        const int tab = views_->count() - 1;
+        const bool has = data_.hasTemperatures() && std::any_of(data_.temp.cbegin(), data_.temp.cend(), [](double x) { return std::isfinite(x); });
+        if (!has && views_->currentIndex() == tab) views_->setCurrentIndex(0);
+        views_->setTabVisible(tab, has);
+    }
     hasCycles_ = false;
     if (data_.isEmpty()) {
         result_ = {};
@@ -762,7 +837,7 @@ void RunView::redraw() {
     if (data_.isEmpty()) {
         plot_->clear();
         plot_->setPlaceholder(unfinished_ ? QStringLiteral("Waiting for records.")
-                                          : QStringLiteral("No records. Open the test's .ndax file."));
+                                          : QStringLiteral("No records."));
         return;
     }
     if (!hasCycles_) {
@@ -770,6 +845,7 @@ void RunView::redraw() {
         return;
     }
     plot_->setLog(false, false);   // only the rate plot uses a log scale
+    plot_->setMinYSpan(v == VTemperature ? 1 : 0);   // a sensor's last digit stays small
     if (v == VCapacity) {
         Plot::Series ch{{}, t.series(1), false, true, QStringLiteral("Charge")}, dis{{}, t.series(0), false, true, QStringLiteral("Discharge")};
         for (const CycleRow &r : det_.rows) {
@@ -995,6 +1071,50 @@ void RunView::redraw() {
         plot_->setLabels(QStringLiteral("Time (h)"), QStringLiteral("Current (mA)"));
         plot_->setRightLabel(QStringLiteral("Voltage (V)"));
     }
+    if (v == VTemperature && data_.hasTemperatures()) {
+        QString place = data_.tempPlace == QLatin1String("cell") ? QStringLiteral("At the cell")
+                        : data_.tempPlace == QLatin1String("room") ? QStringLiteral("Room") : QString();
+        if (!data_.tempSensor.isEmpty() && !place.isEmpty()) place = data_.tempSensor + QStringLiteral(", ") + place.toLower();
+        double lowest = INFINITY, highest = -INFINITY;
+        QVector<double> shown;
+        qsizetype records = 0;
+        for (int k = 0; k < data_.size(); ++k) {
+            if (!inRange(data_.cycle[k])) continue;
+            ++records;
+            if (std::isfinite(data_.temp[k])) shown << data_.temp[k];
+        }
+        const QString part = coverageText(shown.size(), records, QStringLiteral("records")).mid(2);
+        QStringList notes;   // legend lines of their own: the plot may be narrow
+        if (tempAgainst_->currentIndex() == 0) {
+            const TemperatureMean m = temperatureMean(shown);
+            lowest = m.lowest, highest = m.highest;
+            Plot::Series x{{}, t.series(0), true, false, place.isEmpty() ? temperatureText(m) : place};
+            const qsizetype stride = std::max<qsizetype>(1, (shown.size() + 19999) / 20000);
+            qsizetype n = 0;
+            for (int k = 0; k < data_.size(); ++k)
+                if (inRange(data_.cycle[k]) && std::isfinite(data_.temp[k]) && n++ % stride == 0) x.pts << QPointF(data_.t[k] / 3600, data_.temp[k]);
+            if (!x.pts.isEmpty()) s << x;
+            if (!place.isEmpty()) notes << temperatureText(m);
+        } else {
+            Plot::Series mean{{}, t.series(0), false, true, place.isEmpty() ? QStringLiteral("Mean") : place + QStringLiteral(", mean")};
+            Plot::Series lo{{}, t.faint, true, false, QStringLiteral("Lowest and highest")}, hi{{}, t.faint, true, false, QString()};
+            for (const CycleTemperature &c : cycleTemperatures(data_)) {
+                if (!inRange(c.cycle)) continue;
+                mean.pts << QPointF(c.cycle, c.t.mean);
+                lo.pts << QPointF(c.cycle, c.t.lowest);
+                hi.pts << QPointF(c.cycle, c.t.highest);
+                lowest = std::min(lowest, c.t.lowest), highest = std::max(highest, c.t.highest);
+            }
+            if (!mean.pts.isEmpty()) s << lo << hi << mean;
+        }
+        if (!part.isEmpty()) notes << part;
+        if (!s.isEmpty()) {   // room above the curves for the legend: not drawn
+            const QPointF top(s.first().pts.first().x(), highest + (0.3 + 0.15 * notes.size()) * std::max(highest - lowest, 1.0));
+            s << Plot::Series{{top}, QColor(), false, false, QString(), {}, {}};
+            for (const QString &n : std::as_const(notes)) s << Plot::Series{{}, QColor(Qt::transparent), false, false, n, {}, {}};
+        }
+        plot_->setLabels(tempAgainst_->currentIndex() == 0 ? QStringLiteral("Time (h)") : QStringLiteral("Cycle"), QStringLiteral("Temperature (°C)"));
+    }
     plot_->setSeries(s);
 }
 
@@ -1029,7 +1149,22 @@ void RunView::setTimeLeft(const QString &text, const QString &tip) {
     if (timeLeft_->toolTip() != tip) timeLeft_->setToolTip(tip);
 }
 
+void RunView::setCyclesInTotal(bool shown, int cycles) {
+    totalLabel_->setVisible(shown);
+    total_->setVisible(shown);
+    if (!total_->hasFocus()) total_->setText(cycles > 0 ? QString::number(cycles) : QString());
+}
+
 // LibreCycler's own record (every point, with the cell and channel in its header): opens again with File ▸ Open
+bool RunView::writeTo(const QString &path, QString *error, FileKind kind) const {
+    if (kind == Record) return writeCyclerCsv(path, exportData(), error);
+    if (kind == Workbook) return writeCyclerXlsx(path, exportData(), det_, error);
+    const QByteArray text = aiSummary().toUtf8();
+    QFile out(path);
+    if (out.open(QIODevice::WriteOnly | QIODevice::Truncate) && out.write(text) == text.size() && out.flush()) return true;
+    *error = QStringLiteral("Could not write %1.").arg(path);
+    return false;
+}
 void RunView::saveNative() {
     if (data_.isEmpty()) return;
     const QString base = files_.isEmpty() ? exportName() : QFileInfo(files_.first()).completeBaseName();
@@ -1039,9 +1174,8 @@ void RunView::saveNative() {
     const QString path = QFileDialog::getSaveFileName(this, QStringLiteral("Save as"), QDir(dir).filePath(safe + QStringLiteral(".csv")),
                                                       QStringLiteral("LibreCycler record (*.csv)"));
     if (path.isEmpty()) return;
-    const CyclerData d = exportData();
     QString err;
-    if (writeCyclerCsv(path, d, &err)) emit message(QStringLiteral("Saved: %1").arg(path));
+    if (writeTo(path, &err, Record)) emit message(QStringLiteral("Saved: %1").arg(path));
     else QMessageBox::warning(this, QStringLiteral("Save as"), err);
 }
 
@@ -1113,13 +1247,12 @@ void RunView::exportForAi() {
     const QString path = QFileDialog::getSaveFileName(this, QStringLiteral("Export for AI"), QDir(dir).filePath(safe + QStringLiteral(" summary.md")),
                                                       QStringLiteral("Markdown (*.md)"));
     if (path.isEmpty()) return;
-    const QString text = aiSummary();
-    QFile out(path);
-    if (!out.open(QIODevice::WriteOnly | QIODevice::Truncate) || out.write(text.toUtf8()) < 0) {
-        QMessageBox::warning(this, QStringLiteral("Export for AI"), QStringLiteral("Could not write %1.").arg(path));
+    QString err;
+    if (!writeTo(path, &err, Summary)) {
+        QMessageBox::warning(this, QStringLiteral("Export for AI"), err);
         return;
     }
-    QApplication::clipboard()->setText(text);
+    QApplication::clipboard()->setText(aiSummary());
     emit message(QStringLiteral("Saved %1 and copied it: paste it into an AI assistant").arg(path));
 }
 
@@ -1130,8 +1263,7 @@ void RunView::exportExcel() {
     const QString path = QFileDialog::getSaveFileName(this, QStringLiteral("Export to Excel"), QDir(dir).filePath(base + QStringLiteral(".xlsx")),
                                                       QStringLiteral("Excel workbook (*.xlsx)"));
     if (path.isEmpty()) return;
-    const CyclerData d = exportData();
     QString err;
-    if (writeCyclerXlsx(path, d, det_, &err)) emit message(QStringLiteral("Exported: %1").arg(path));
+    if (writeTo(path, &err, Workbook)) emit message(QStringLiteral("Exported: %1").arg(path));
     else QMessageBox::warning(this, QStringLiteral("Export"), err);
 }

@@ -1,5 +1,5 @@
 // Acquisition: the techniques a method runs, the instrument they run on (the 1010E, or the simulator), and the files
-// they are saved in (Gamry's .DTA text format, so that every program that reads the lab's files reads ours).
+// they are saved in (Gamry's .DTA text format, so that every program that reads those files reads ours).
 #pragma once
 
 #include "core/measure.h"
@@ -22,6 +22,20 @@ enum class Technique {
     Sweep      // linear sweep or cyclic voltammetry
 };
 QString techniqueName(Technique t);
+
+// a point without a reading, in the .DTA tables: always a number, for readers that take nothing else
+inline constexpr double kNoTemp = -328;    // Temp: as the vendor's files without a sensor; isTemperature() refuses it
+inline constexpr double kNoHumidity = -1;  // Humidity: no reading at this point
+inline constexpr int kNoProbe = -99999;    // Probe1, ...: outside the 16 bits a reader sends
+
+struct TempSensor {                // a thermometer read during the step
+    QString key, name;
+    bool atCell = false;           // in the chamber, else in the room
+    double celsius = kNaN;         // (a reading now)
+    QVector<int> probes = {};      // a thermocouple reader's inputs as sent (thermometer.h), else empty
+    bool internal = false;         // inside a thermocouple reader's own box: neither the cell's temperature nor the room's
+    double humidity = kNaN;        // %RH, of a sensor that has it
+};
 
 struct Step {
     Technique kind = Technique::Ocp;
@@ -69,7 +83,8 @@ struct Step {
     // GITT (a Current with pulses > 0): `pulses` pulses of value for duration, each followed by restS at open circuit
     int pulses = 0;
     double restS = 0;
-    double tempC = kNaN;           // Eis: the cell's temperature (written to the file; the simulator's cell follows it)
+    double tempC = kNaN;           // Eis: the cell's set temperature (written to the file; the simulator's cell follows it)
+    QVector<TempSensor> sensors;   // the thermometers of Point::temps
     double conc = kNaN;            // the solution's analyte concentration in concUnit (written to the file; the
     QString concUnit = QStringLiteral("µM");   // simulator's redox cell follows it); NaN: none stated
 };
@@ -82,6 +97,9 @@ struct Point {
     int cycle = 1;
     bool overload = false;
     double q = kNaN;                       // C (chronocoulometry)
+    QVector<double> temps;                 // °C, one per Step::sensors (USB thermometers; may be shorter)
+    QVector<QVector<int>> probes;          // TempSensor::probes, likewise
+    QVector<double> humidity;              // %RH, likewise
     double vf = kNaN, vr = kNaN, iF = kNaN, iR = kNaN;   // pulse voltammetry: forward and reverse potential and current;
                                            // v is the staircase potential, i the difference current
 };
@@ -109,6 +127,22 @@ public:
     // *error set on a fault, or when stopped (then *error is empty).
     virtual bool run(const Step &s, double ocp, const std::function<void(const Point &)> &onPoint, const std::atomic_bool &stop,
                      QString *error) = 0;
+};
+
+// the same instrument, with the thermometers' readings put to each point as it arrives
+class WithTemperature : public Instrument {
+public:
+    // now: the readings at this moment (called for every point: must not wait)
+    WithTemperature(Instrument &inner, std::function<QVector<TempSensor>()> now) : in_(inner), now_(std::move(now)) {}
+    QString name() const override { return in_.name(); }
+    bool simulated() const override { return in_.simulated(); }
+    bool run(const Step &s, double ocp, const std::function<void(const Point &)> &onPoint, const std::atomic_bool &stop,
+             QString *error) override;
+    const QVector<TempSensor> &sensors() const { return seen_; }   // those that gave a value, in the order seen
+private:
+    Instrument &in_;
+    std::function<QVector<TempSensor>()> now_;
+    QVector<TempSensor> seen_;
 };
 
 // the scan rates a sweep runs (V/s), in order: rates, else rate

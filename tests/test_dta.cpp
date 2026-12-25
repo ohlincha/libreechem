@@ -1,4 +1,4 @@
-// Reading Gamry .DTA files and writing Excel/CSV. Public samples in tests/data (see its README); the lab's own files
+// Reading Gamry .DTA files and writing Excel/CSV. Public samples in tests/data (see its README); own files
 // when LIBREECHEM_DTA_DIR points at them (private, never in the repository).
 #include "core/convert.h"
 #include "core/zipwriter.h"
@@ -316,10 +316,10 @@ private slots:
         QCOMPARE(xmlText(QStringLiteral("a_x0041_b\x01<")), QStringLiteral("a_x005F_x0041_b_x0001_&lt;"));
     }
 
-    // ------------------------------------------------------------ the lab's own files (private)
+    // ------------------------------------------------------------ own files, not in the repository
     void labFiles() {
         const QString dir = qEnvironmentVariable("LIBREECHEM_DTA_DIR");
-        if (dir.isEmpty()) QSKIP("LIBREECHEM_DTA_DIR not set (the lab's own files)");
+        if (dir.isEmpty()) QSKIP("LIBREECHEM_DTA_DIR not set (a folder of own files)");
         const QStringList files = expand({dir});
         QVERIFY(!files.isEmpty());
         QTemporaryDir out;

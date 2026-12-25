@@ -15,12 +15,14 @@
 #include <QFrame>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QScrollBar>
 #include <QLineEdit>
 #include <QListWidget>
 #include <QMenu>
 #include <QPlainTextEdit>
 #include <QProgressBar>
 #include <QPushButton>
+#include <QResizeEvent>
 #include <QRegularExpression>
 #include <QSettings>
 #include <QSplitter>
@@ -90,6 +92,53 @@ QLabel *section(const QString &t, QWidget *parent) {
     l->setProperty("role", "section");
     return l;
 }
+// buttons and labels in a row; those with no place left go into the next one, so that no text is cut
+class WrapRow : public QWidget {
+public:
+    using QWidget::QWidget;
+    void setLast(QWidget *w) { last_ = w; }   // at the right end, where there is room
+    QSize minimumSizeHint() const override {
+        int w = 0;
+        for (auto *c : findChildren<QPushButton *>()) w = std::max(w, c->sizeHint().width());
+        return {w, 0};
+    }
+
+protected:
+    void resizeEvent(QResizeEvent *) override { place(); }
+    bool event(QEvent *e) override {
+        const bool r = QWidget::event(e);
+        if (e->type() == QEvent::LayoutRequest || e->type() == QEvent::Show) place();
+        return r;
+    }
+
+private:
+    void place() {
+        int x = 0, y = 0, h = 0;
+        for (auto *c : findChildren<QWidget *>(QString(), Qt::FindDirectChildrenOnly)) {
+            if (c->isHidden() || c->isWindow()) continue;
+            QSize s = c->sizeHint();
+            if (s.width() > width()) s = QSize(width(), std::max(s.height(), c->heightForWidth(width())));
+            if (x && x + s.width() > width()) x = 0, y += h + 6, h = 0;
+            c->setGeometry(c == last_ ? std::max(x, width() - s.width()) : x, y, s.width(), s.height());
+            x += s.width() + 6, h = std::max(h, s.height());
+        }
+        if (y + h != height()) setFixedHeight(y + h);
+    }
+    QWidget *last_ = nullptr;
+};
+// each step of a list as high as its text needs at the list's width
+void fitItems(QListWidget *list, int least) {
+    const int width = list->viewport()->width() - 2 * list->spacing() - 6;   // a little less: the style's own margins
+    for (int k = 0; k < list->count(); ++k)
+        if (auto *w = list->itemWidget(list->item(k))) {
+            w->ensurePolished();
+            if (w->layout()) w->layout()->activate();
+            const QMargins m = w->contentsMargins();   // the card's border
+            const QSize s(100, std::max(least, w->layout() ? w->layout()->totalHeightForWidth(width - m.left() - m.right()) + m.top() + m.bottom() + 2
+                                                           : w->heightForWidth(width)));
+            if (list->item(k)->sizeHint() != s) list->item(k)->setSizeHint(s);
+        }
+}
 QFrame *sidePanel(const char *side, int width, QWidget *parent) {
     auto *f = new QFrame(parent);
     f->setObjectName(QStringLiteral("sidePanel"));
@@ -148,7 +197,7 @@ SetupView::SetupView(QWidget *parent) : QWidget(parent) {
     // type to narrow the list: names, abbreviations and other names of the methods
     auto *search = new QLineEdit(left);
     search->setObjectName(QStringLiteral("methodSearch"));
-    search->setPlaceholderText(QStringLiteral("Search: CV, EIS, GITT, transference…"));
+    search->setPlaceholderText(QStringLiteral("Search: CV, EIS, GITT"));
     search->setClearButtonEnabled(true);
     lv->addWidget(search);
     methods_ = new QListWidget(left);
@@ -252,8 +301,12 @@ SetupView::SetupView(QWidget *parent) : QWidget(parent) {
     QFrame *seqCard = card(centre);
     auto *sv = new QVBoxLayout(seqCard);
     sv->setContentsMargins(18, 14, 18, 14);
-    auto *top = new QHBoxLayout;
+    seqCard_ = seqCard;
+    seqCard->installEventFilter(this);   // arrangeSequence()
+    auto *top = seqTop_ = new QHBoxLayout;
     seqTitle_ = new QLabel(seqCard);
+    seqTitle_->setWordWrap(true);
+    seqTitle_->setObjectName(QStringLiteral("sequenceTitle"));
     seqTitle_->setProperty("role", "title");
     seqInfo_ = new QLabel(seqCard);
     seqInfo_->setProperty("role", "mono");
@@ -263,9 +316,11 @@ SetupView::SetupView(QWidget *parent) : QWidget(parent) {
     steps_ = new QListWidget(seqCard);
     steps_->setObjectName(QStringLiteral("stepList"));
     steps_->setSpacing(3);
+    steps_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    steps_->viewport()->installEventFilter(this);   // arrangeSequence()
     sv->addWidget(steps_, 1);
-    auto *edit = new QHBoxLayout;
-    auto *add = new QPushButton(QStringLiteral("Add step"), seqCard);
+    auto *edit = new WrapRow(seqCard);
+    auto *add = new QPushButton(QStringLiteral("Add step"), edit);
     auto *menu = new QMenu(add);
     for (Technique t : {Technique::Ocp, Technique::Eis, Technique::Hold, Technique::Current, Technique::Sweep})
         menu->addAction(techniqueName(t), this, [this, t] {
@@ -324,12 +379,10 @@ SetupView::SetupView(QWidget *parent) : QWidget(parent) {
         });
     });
     add->setMenu(menu);
-    remove_ = new QPushButton(QStringLiteral("Remove"), seqCard);
-    up_ = new QPushButton(QStringLiteral("Move up"), seqCard);
-    down_ = new QPushButton(QStringLiteral("Move down"), seqCard);
-    for (QPushButton *b : {add, remove_, up_, down_}) edit->addWidget(b);
-    edit->addStretch(1);
-    sv->addLayout(edit);
+    remove_ = new QPushButton(QStringLiteral("Remove"), edit);
+    up_ = new QPushButton(QStringLiteral("Move up"), edit);
+    down_ = new QPushButton(QStringLiteral("Move down"), edit);
+    sv->addWidget(edit);
     checks_ = new QLabel(seqCard);
     checks_->setWordWrap(true);
     checks_->setTextFormat(Qt::RichText);
@@ -369,7 +422,7 @@ SetupView::SetupView(QWidget *parent) : QWidget(parent) {
     area_->setRange(0.001, 1000);
     area_->setDecimals(3);
     area_->setSuffix(QStringLiteral(" cm²"));
-    electrodes_->lineEdit()->setPlaceholderText(QStringLiteral("e.g. Working | counter | reference"));
+    electrodes_->lineEdit()->setPlaceholderText(QStringLiteral("e.g. Pt | Pt | Ag/AgCl"));
     // a cell's details belong to it: a name used before brings its own back, a new name starts empty (12-19: details
     // of an earlier cell showed on a fresh run)
     auto loadCell = [this](const QString &name) {
@@ -389,7 +442,7 @@ SetupView::SetupView(QWidget *parent) : QWidget(parent) {
     cf->addRow(QStringLiteral("Electrodes"), electrodes_);
     cf->addRow(QStringLiteral("Electrolyte"), electrolyte_);
     cf->addRow(QStringLiteral("Separator"), separator_);
-    cf->addRow(QStringLiteral("Area"), area_);
+    cf->addRow(QStringLiteral("Electrode area"), area_);
     rv->addLayout(cf);
     rv->addSpacing(6);
     stepTitle_ = section(QString(), right);
@@ -479,6 +532,7 @@ bool SetupView::eventFilter(QObject *o, QEvent *e) {
                 return true;
             }
     }
+    if (e->type() == QEvent::Resize && (o == seqCard_ || o == steps_->viewport())) QTimer::singleShot(0, this, [this] { arrangeSequence(); });
     return QWidget::eventFilter(o, e);
 }
 
@@ -554,6 +608,7 @@ void SetupView::rebuildSteps() {
                                     .arg(q.step.name.toHtmlEscaped(), stepSummary(q).toHtmlEscaped(), Theme::current().muted.name()),
                                 w);
         text->setTextFormat(Qt::RichText);
+        text->setWordWrap(true);
         hl->addWidget(n);
         hl->addWidget(tag);
         hl->addWidget(text, 1);
@@ -571,9 +626,25 @@ void SetupView::rebuildSteps() {
     if (keep >= 0 && keep < seq_.steps.size()) steps_->setCurrentRow(keep);
     const int files = int(seq_.steps.size());
     seqTitle_->setText(QStringLiteral("%1 · sequence").arg(seq_.name));
-    seqInfo_->setText(QStringLiteral("%1 %2 · %3 steps").arg(timeWord(seq_), duration(seq_.expectedSeconds())).arg(files));
+    seqInfo_->setText(QStringLiteral("%1 %2, %3 step%4").arg(timeWord(seq_), duration(seq_.expectedSeconds())).arg(files).arg(files == 1 ? QString() : QStringLiteral("s")));
     remove_->setEnabled(seq_.steps.size() > 1);
     updateChecks();
+    arrangeSequence();
+}
+
+// a narrow window: the duration under the title, each step as high as its text needs
+void SetupView::arrangeSequence() {
+    const QMargins m = seqCard_->layout()->contentsMargins();
+    const int room = seqCard_->width() - m.left() - m.right();
+    const int title = seqTitle_->fontMetrics().horizontalAdvance(seqTitle_->text()) + 4;
+    const int info = seqInfo_->fontMetrics().horizontalAdvance(seqInfo_->text()) + 4;
+    seqInfo_->setWordWrap(info > room);   // a narrow window: on two lines, not cut
+    seqTop_->setDirection(title + seqTop_->spacing() + info > room ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight);
+    fitItems(steps_, 54);
+    // the list as wide as its longest name (the scroll bar beside it)
+    methods_->ensurePolished();
+    const int need = methods_->sizeHintForColumn(0) + methods_->verticalScrollBar()->sizeHint().width() + 2 * methods_->frameWidth() + 2;
+    if (methods_->minimumWidth() != need) methods_->setMinimumWidth(need);
 }
 
 void SetupView::rebuildSettings() {
@@ -596,6 +667,7 @@ void SetupView::rebuildSettings() {
     form_->setContentsMargins(0, 0, 0, 0);
     form_->setHorizontalSpacing(10);
     form_->setVerticalSpacing(5);
+    form_->setRowWrapPolicy(QFormLayout::WrapLongRows);   // a narrow panel: the field under its name, not cut
     auto changed = [this, k] {
         // refresh the step's card without losing the form
         const SequenceStep &q = seq_.steps[k];
@@ -605,7 +677,8 @@ void SetupView::rebuildSettings() {
                     if (l->textFormat() == Qt::RichText)
                         l->setText(QStringLiteral("%1<br><span style='color:%3;font-size:12px'>%2</span>")
                                        .arg(q.step.name.toHtmlEscaped(), stepSummary(q).toHtmlEscaped(), Theme::current().muted.name()));
-        seqInfo_->setText(QStringLiteral("%1 %2 · %3 steps").arg(timeWord(seq_), duration(seq_.expectedSeconds())).arg(seq_.steps.size()));
+        QTimer::singleShot(0, this, [this] { arrangeSequence(); });
+        seqInfo_->setText(QStringLiteral("%1 %2, %3 step%4").arg(timeWord(seq_), duration(seq_.expectedSeconds())).arg(seq_.steps.size()).arg(seq_.steps.size() == 1 ? QString() : QStringLiteral("s")));
         updateChecks();
     };
     // each field writes through the step's index, looked up when it changes (never a pointer kept into the sequence)
@@ -627,13 +700,13 @@ void SetupView::rebuildSettings() {
     };
     auto vsBox = [&](bool vsOcp) {
         auto *c = new QComboBox(settings_);
-        c->addItems({QStringLiteral("vs open circuit"), QStringLiteral("vs reference")});
+        c->addItems({QStringLiteral("open circuit"), QStringLiteral("reference")});
         c->setCurrentIndex(vsOcp ? 0 : 1);
         connect(c, &QComboBox::currentIndexChanged, this, [this, k, changed](int i) {
             seq_.steps[k].step.vsOcp = i == 0;
             changed();
         });
-        form_->addRow(QString(), c);
+        form_->addRow(QStringLiteral("Potential against"), c);
     };
     auto plausible = [](QDoubleSpinBox *b, double lo, double hi) {
         if (auto *si = qobject_cast<SiSpinBox *>(b)) si->setPlausible(lo, hi);
@@ -641,15 +714,18 @@ void SetupView::rebuildSettings() {
     const Step *s = &q.step;   // for reading the current values only
     switch (s->kind) {
     case Technique::Ocp:
-        num(QStringLiteral("At most"), s->duration / 60, 0.1, 10000, 1, QStringLiteral(" min"), [](SequenceStep &q_, double x) { q_.step.duration = x * 60; });
+        num(s->settleMvPerMin > 0 ? QStringLiteral("Rest at most") : QStringLiteral("Rest"), s->duration / 60, 0.1, 10000, 1, QStringLiteral(" min"), [](SequenceStep &q_, double x) { q_.step.duration = x * 60; });
         num(QStringLiteral("Point every"), s->interval, 0.01, 3600, 2, QStringLiteral(" s"), [](SequenceStep &q_, double x) { q_.step.interval = x; });
-        num(QStringLiteral("Stable below"), s->settleMvPerMin, 0, 100, 2, QStringLiteral(" mV/min"), [](SequenceStep &q_, double x) { q_.step.settleMvPerMin = x; });
+        num(QStringLiteral("Stable when drift is below"), s->settleMvPerMin, 0, 100, 2, QStringLiteral(" mV/min"), [this](SequenceStep &q_, double x) {
+            if ((x > 0) != (q_.step.settleMvPerMin > 0)) QTimer::singleShot(0, this, [this] { rebuildSettings(); });   // "at most" or the whole time
+            q_.step.settleMvPerMin = x;
+        })->setSpecialValueText(QStringLiteral("not used"));
         break;
     case Technique::Eis:
         // usual ranges (outside them the field warns, e.g. a typed m for M): spectra 1 mHz to 100 kHz, 1-50 mV rms
-        plausible(num(QStringLiteral("From"), s->fStart, 1e-4, 1e5, 4, QStringLiteral(" Hz"), [](SequenceStep &q_, double x) { q_.step.fStart = x; }), 1e-3, 1e5);
-        plausible(num(QStringLiteral("To"), s->fEnd, 1e-4, 1e5, 4, QStringLiteral(" Hz"), [](SequenceStep &q_, double x) { q_.step.fEnd = x; }), 1e-3, 1e5);
-        num(QStringLiteral("Points/decade"), s->perDecade, 1, 100, 0, QString(), [](SequenceStep &q_, double x) { q_.step.perDecade = x; });
+        plausible(num(QStringLiteral("Start frequency"), s->fStart, 1e-4, 1e5, 4, QStringLiteral(" Hz"), [](SequenceStep &q_, double x) { q_.step.fStart = x; }), 1e-3, 1e5);
+        plausible(num(QStringLiteral("End frequency"), s->fEnd, 1e-4, 1e5, 4, QStringLiteral(" Hz"), [](SequenceStep &q_, double x) { q_.step.fEnd = x; }), 1e-3, 1e5);
+        num(QStringLiteral("Points per decade"), s->perDecade, 1, 100, 0, QString(), [](SequenceStep &q_, double x) { q_.step.perDecade = x; });
         plausible(num(QStringLiteral("Amplitude"), s->vacMv, 0.1, 1000, 1, QStringLiteral(" mV rms"), [](SequenceStep &q_, double x) { q_.step.vacMv = x; }), 1, 50);
         num(QStringLiteral("DC potential"), s->vdc * 1e3, -10000, 10000, 1, QStringLiteral(" mV"), [](SequenceStep &q_, double x) { q_.step.vdc = x / 1e3; });
         if (std::isfinite(s->msTo)) {   // Mott-Schottky: the DC potential steps to here
@@ -657,24 +733,35 @@ void SetupView::rebuildSettings() {
             num(QStringLiteral("Potential step"), s->msStep * 1e3, 1, 1000, 1, QStringLiteral(" mV"), [](SequenceStep &q_, double x) { q_.step.msStep = x / 1e3; });
         }
         vsBox(s->vsOcp);
-        num(QStringLiteral("Temperature"), std::isfinite(s->tempC) ? s->tempC : -100, -100, 300, 1, QStringLiteral(" °C"),
+        num(QStringLiteral("Cell temperature"), std::isfinite(s->tempC) ? s->tempC : -100, -100, 300, 1, QStringLiteral(" °C"),
             [](SequenceStep &q_, double x) { q_.step.tempC = x <= -100 ? kNaN : x; })
             ->setSpecialValueText(QStringLiteral("not stated"));
+        {   // what a thermometer measures now, under the field (beside it there is no room): only shown, never filled in
+            auto *now = new QLabel(settings_);
+            now->setObjectName(QStringLiteral("temperatureNow"));
+            now->setProperty("role", "muted");
+            form_->addRow(QString(), now);
+            auto *timer = new QTimer(now);
+            const auto show = [this, now] { now->setText(temperatureNow_ ? temperatureNow_() : QString()); };
+            connect(timer, &QTimer::timeout, now, show);
+            timer->start(1000);
+            show();
+        }
         break;
     case Technique::Hold:
         if (s->coulometry || s->steps > 0) {   // chronocoulometry (a double step) or PITT (potential steps)
-            num(s->steps > 0 ? QStringLiteral("Start") : QStringLiteral("Step 1"), s->value * 1e3, -10000, 10000, 1, QStringLiteral(" mV"),
+            num(s->steps > 0 ? QStringLiteral("Start potential") : QStringLiteral("Potential 1"), s->value * 1e3, -10000, 10000, 1, QStringLiteral(" mV"),
                 [](SequenceStep &q_, double x) { q_.step.value = x / 1e3; });
             vsBox(s->vsOcp);
             if (s->steps > 0) {
-                num(QStringLiteral("Steps"), s->steps, 1, 1000, 0, QString(), [](SequenceStep &q_, double x) { q_.step.steps = int(x); });
-                num(QStringLiteral("Step size"), s->stepV * 1e3, -1000, 1000, 1, QStringLiteral(" mV"), [](SequenceStep &q_, double x) { q_.step.stepV = x / 1e3; });
-                num(QStringLiteral("Each step"), s->duration / 60, 0.1, 10000, 1, QStringLiteral(" min"), [](SequenceStep &q_, double x) { q_.step.duration = x * 60; });
+                num(QStringLiteral("Potential steps"), s->steps, 1, 1000, 0, QString(), [](SequenceStep &q_, double x) { q_.step.steps = int(x); });
+                num(QStringLiteral("Size of each step"), s->stepV * 1e3, -1000, 1000, 1, QStringLiteral(" mV"), [](SequenceStep &q_, double x) { q_.step.stepV = x / 1e3; });
+                num(QStringLiteral("Time at each step"), s->duration / 60, 0.1, 10000, 1, QStringLiteral(" min"), [](SequenceStep &q_, double x) { q_.step.duration = x * 60; });
                 num(QStringLiteral("Point every"), s->interval, 0.01, 3600, 2, QStringLiteral(" s"), [](SequenceStep &q_, double x) { q_.step.interval = x; });
             } else {
-                num(QStringLiteral("Step 1 time"), s->duration, 0.01, 100000, 3, QStringLiteral(" s"), [](SequenceStep &q_, double x) { q_.step.duration = x; });
-                num(QStringLiteral("Step 2"), s->step2V * 1e3, -10000, 10000, 1, QStringLiteral(" mV"), [](SequenceStep &q_, double x) { q_.step.step2V = x / 1e3; });
-                num(QStringLiteral("Step 2 time"), s->step2S, 0, 100000, 3, QStringLiteral(" s"), [](SequenceStep &q_, double x) { q_.step.step2S = x; })
+                num(QStringLiteral("Time at potential 1"), s->duration, 0.01, 100000, 3, QStringLiteral(" s"), [](SequenceStep &q_, double x) { q_.step.duration = x; });
+                num(QStringLiteral("Potential 2"), s->step2V * 1e3, -10000, 10000, 1, QStringLiteral(" mV"), [](SequenceStep &q_, double x) { q_.step.step2V = x / 1e3; });
+                num(QStringLiteral("Time at potential 2"), s->step2S, 0, 100000, 3, QStringLiteral(" s"), [](SequenceStep &q_, double x) { q_.step.step2S = x; })
                     ->setSpecialValueText(QStringLiteral("none"));
                 num(QStringLiteral("Point every"), s->interval * 1e3, 0.1, 1e6, 1, QStringLiteral(" ms"), [](SequenceStep &q_, double x) { q_.step.interval = x / 1e3; });
             }
@@ -684,7 +771,7 @@ void SetupView::rebuildSettings() {
         vsBox(s->vsOcp);
         num(QStringLiteral("Duration"), s->duration / 60, 0.1, 60000, 1, QStringLiteral(" min"), [](SequenceStep &q_, double x) { q_.step.duration = x * 60; });
         num(QStringLiteral("Point every"), s->interval, 0.01, 3600, 2, QStringLiteral(" s"), [](SequenceStep &q_, double x) { q_.step.interval = x; });
-        num(QStringLiteral("Spectra during"), q.eisEveryS / 60, 0, 10000, 0, QStringLiteral(" min"), [](SequenceStep &q_, double x) { q_.eisEveryS = x * 60; })
+        num(QStringLiteral("Spectrum every"), q.eisEveryS / 60, 0, 10000, 0, QStringLiteral(" min"), [](SequenceStep &q_, double x) { q_.eisEveryS = x * 60; })
             ->setSpecialValueText(QStringLiteral("none"));
         if (seq_.page == PageTransference) {   // t₊ is the transference number's
             auto *c = new QCheckBox(QStringLiteral("Stop when t₊ is steady"), settings_);
@@ -696,15 +783,15 @@ void SetupView::rebuildSettings() {
                 seq_.steps[k].untilSteady = on;
                 changed();
             });
-            form_->addRow(QString(), c);
+            form_->addRow(c);
         }
         break;
     case Technique::Current:
         num(QStringLiteral("Current"), s->value * 1e6, -1e6, 1e6, 3, QStringLiteral(" µA"), [](SequenceStep &q_, double x) { q_.step.value = x / 1e6; });
         if (s->pulses > 0) {   // GITT
-            num(QStringLiteral("Pulses"), s->pulses, 1, 10000, 0, QString(), [](SequenceStep &q_, double x) { q_.step.pulses = int(x); });
-            num(QStringLiteral("Pulse"), s->duration / 60, 0.01, 10000, 2, QStringLiteral(" min"), [](SequenceStep &q_, double x) { q_.step.duration = x * 60; });
-            num(QStringLiteral("Rest"), s->restS / 60, 0, 100000, 1, QStringLiteral(" min"), [](SequenceStep &q_, double x) { q_.step.restS = x * 60; });
+            num(QStringLiteral("Number of pulses"), s->pulses, 1, 10000, 0, QString(), [](SequenceStep &q_, double x) { q_.step.pulses = int(x); });
+            num(QStringLiteral("Pulse length"), s->duration / 60, 0.01, 10000, 2, QStringLiteral(" min"), [](SequenceStep &q_, double x) { q_.step.duration = x * 60; });
+            num(QStringLiteral("Rest after each pulse"), s->restS / 60, 0, 100000, 1, QStringLiteral(" min"), [](SequenceStep &q_, double x) { q_.step.restS = x * 60; });
             num(QStringLiteral("Point every"), s->interval, 0.01, 3600, 2, QStringLiteral(" s"), [](SequenceStep &q_, double x) { q_.step.interval = x; });
             break;
         }
@@ -718,9 +805,9 @@ void SetupView::rebuildSettings() {
         if (s->reverseS > 0)
             num(QStringLiteral("Cycles"), s->cycles, 1, 1000, 0, QString(), [](SequenceStep &q_, double x) { q_.step.cycles = int(x); });
         if (s->reverseS > 0 && (seq_.page == PageTransference || q.stableIfPct > 0)) {   // conditioning in rounds
-            num(QStringLiteral("Repeat until R"), q.stableIfPct, 0, 100, 1, QStringLiteral(" % steady"), [](SequenceStep &q_, double x) { q_.stableIfPct = x; })
+            num(QStringLiteral("Repeat until R is steady within"), q.stableIfPct, 0, 100, 1, QStringLiteral(" %"), [](SequenceStep &q_, double x) { q_.stableIfPct = x; })
                 ->setSpecialValueText(QStringLiteral("once"));
-            num(QStringLiteral("At most"), q.maxRounds, 1, 100, 0, QStringLiteral(" rounds"), [](SequenceStep &q_, double x) { q_.maxRounds = int(x); });
+            num(QStringLiteral("Repeat at most"), q.maxRounds, 1, 100, 0, QStringLiteral(" rounds"), [](SequenceStep &q_, double x) { q_.maxRounds = int(x); });
         } else if (s->reverseS <= 0) {
             num(QStringLiteral("Duration"), s->duration / 3600, 0.01, 1000, 2, QStringLiteral(" h"), [](SequenceStep &q_, double x) { q_.step.duration = x * 3600; });
         }
@@ -729,10 +816,10 @@ void SetupView::rebuildSettings() {
     case Technique::Sweep:
         if (s->pulse != Step::NoPulse) {   // differential pulse or square wave
             const bool dpv = s->pulse == Step::Dpv;
-            num(QStringLiteral("Start"), s->vInit, -10, 10, 3, QStringLiteral(" V"), [](SequenceStep &q_, double x) { q_.step.vInit = x; });
-            num(QStringLiteral("End"), s->v1, -10, 10, 3, QStringLiteral(" V"), [](SequenceStep &q_, double x) { q_.step.v1 = x; });
+            num(QStringLiteral("Start potential"), s->vInit, -10, 10, 3, QStringLiteral(" V"), [](SequenceStep &q_, double x) { q_.step.vInit = x; });
+            num(QStringLiteral("End potential"), s->v1, -10, 10, 3, QStringLiteral(" V"), [](SequenceStep &q_, double x) { q_.step.v1 = x; });
             vsBox(s->vsOcp);
-            num(QStringLiteral("Step"), s->vStep * 1e3, 0.1, 100, 1, QStringLiteral(" mV"), [](SequenceStep &q_, double x) { q_.step.vStep = x / 1e3; });
+            num(QStringLiteral("Potential step"), s->vStep * 1e3, 0.1, 100, 1, QStringLiteral(" mV"), [](SequenceStep &q_, double x) { q_.step.vStep = x / 1e3; });
             num(dpv ? QStringLiteral("Pulse height") : QStringLiteral("Amplitude"), s->pulseMv, 0.1, 1000, 1, QStringLiteral(" mV"),
                 [](SequenceStep &q_, double x) { q_.step.pulseMv = x; });
             if (dpv) {
@@ -746,11 +833,11 @@ void SetupView::rebuildSettings() {
                 ->setSpecialValueText(QStringLiteral("not stated"));
             break;
         }
-        num(QStringLiteral("Start"), s->vInit, -10, 10, 3, QStringLiteral(" V"), [](SequenceStep &q_, double x) { q_.step.vInit = x; });
-        num(s->lsv ? QStringLiteral("End") : QStringLiteral("Limit 1"), s->v1, -10, 10, 3, QStringLiteral(" V"), [](SequenceStep &q_, double x) { q_.step.v1 = x; });
+        num(QStringLiteral("Start potential"), s->vInit, -10, 10, 3, QStringLiteral(" V"), [](SequenceStep &q_, double x) { q_.step.vInit = x; });
+        num(s->lsv ? QStringLiteral("End potential") : QStringLiteral("Potential limit 1"), s->v1, -10, 10, 3, QStringLiteral(" V"), [](SequenceStep &q_, double x) { q_.step.v1 = x; });
         if (!s->lsv) {
-            num(QStringLiteral("Limit 2"), s->v2, -10, 10, 3, QStringLiteral(" V"), [](SequenceStep &q_, double x) { q_.step.v2 = x; });
-            num(QStringLiteral("Cycles"), s->cycles, 1, 1000, 0, QString(), [](SequenceStep &q_, double x) { q_.step.cycles = int(x); });
+            num(QStringLiteral("Potential limit 2"), s->v2, -10, 10, 3, QStringLiteral(" V"), [](SequenceStep &q_, double x) { q_.step.v2 = x; });
+            num(s->rates.size() > 1 ? QStringLiteral("Cycles per scan rate") : QStringLiteral("Cycles"), s->cycles, 1, 1000, 0, QString(), [](SequenceStep &q_, double x) { q_.step.cycles = int(x); });
         }
         vsBox(s->vsOcp);
         if (s->lsv) {
@@ -760,6 +847,8 @@ void SetupView::rebuildSettings() {
             QStringList cur;
             for (double r : sweepRates(*s)) cur << QString::number(r * 1e3, 'g', 6);
             auto *e = new QLineEdit(cur.join(QStringLiteral(", ")), settings_);
+            e->ensurePolished();
+            e->setMinimumWidth(e->fontMetrics().horizontalAdvance(e->text()) + 22);
             e->setToolTip(QStringLiteral("One or more scan rates in mV/s, run in turn (each for all cycles) and saved in one file"));
             connect(e, &QLineEdit::editingFinished, this, [this, k, e, changed] {
                 if (k >= seq_.steps.size()) return;
@@ -771,6 +860,7 @@ void SetupView::rebuildSettings() {
                 }
                 Step &st = seq_.steps[k].step;
                 if (rs.isEmpty()) rs = {st.rate};
+                if ((rs.size() > 1) != (st.rates.size() > 1)) QTimer::singleShot(0, this, [this] { rebuildSettings(); });   // "per scan rate"
                 st.rate = rs.first();
                 st.rates = rs.size() > 1 ? rs : QVector<double>{};
                 QStringList l;
@@ -782,13 +872,13 @@ void SetupView::rebuildSettings() {
             e->setCursorPosition(0);
             form_->addRow(QStringLiteral("Scan rates (mV/s)"), e);
         }
-        num(QStringLiteral("Step"), s->vStep * 1e3, 0.01, 100, 2, QStringLiteral(" mV"), [](SequenceStep &q_, double x) { q_.step.vStep = x / 1e3; });
+        num(QStringLiteral("Potential step"), s->vStep * 1e3, 0.01, 100, 2, QStringLiteral(" mV"), [](SequenceStep &q_, double x) { q_.step.vStep = x / 1e3; });
         if (s->rpm > 0 || seq_.topic == QLatin1String("rde"))   // rotating disc electrode
             num(QStringLiteral("Rotation"), s->rpm, 0, 10000, 0, QStringLiteral(" rpm"), [](SequenceStep &q_, double x) { q_.step.rpm = x; })
                 ->setSpecialValueText(QStringLiteral("none"));
         if (s->apexI > 0 || s->tag == QLatin1String("CYCPOL"))   // cyclic polarisation: reverse at this current
-            num(QStringLiteral("Reverse at"), s->apexI * 1e3, 0, 1000, 2, QStringLiteral(" mA"), [](SequenceStep &q_, double x) { q_.step.apexI = x / 1e3; })
-                ->setSpecialValueText(QStringLiteral("limit 1 only"));
+            num(QStringLiteral("Reverse at current"), s->apexI * 1e3, 0, 1000, 2, QStringLiteral(" mA"), [](SequenceStep &q_, double x) { q_.step.apexI = x / 1e3; })
+                ->setSpecialValueText(QStringLiteral("potential limit 1 only"));
         break;
     }
 }
@@ -812,7 +902,8 @@ void SetupView::updateChecks() {
             if (dv <= 0.0257) ok << QStringLiteral("ΔV %1 mV is below RT/F (25.7 mV).").arg(dv * 1e3, 0, 'f', 0);
             else warn << QStringLiteral("ΔV %1 mV is above RT/F (25.7 mV): the method assumes a small polarisation.").arg(dv * 1e3, 0, 'f', 0);
             if (hold->step.duration < 3600) warn << QStringLiteral("A polarisation under 1 h rarely reaches steady state.");
-            else ok << QStringLiteral("%1 of polarisation; the program checks for steady state as it runs.").arg(duration(hold->step.duration));
+            else ok << (hold->untilSteady ? QStringLiteral("At most %1 of polarisation; the program checks for steady state as it runs.")
+                                    : QStringLiteral("%1 of polarisation; the program checks for steady state as it runs.")).arg(duration(hold->step.duration));
             if (hold->eisEveryS > 0) ok << QStringLiteral("Spectra during the polarisation show whether the interface changes.");
         }
         if (eis && eis->step.fEnd > 1) warn << QStringLiteral("Spectra ending above 1 Hz may miss the interface arc.");
@@ -853,10 +944,10 @@ void SetupView::updateChecks() {
 }
 
 // "up to" when a step ends by itself (a rest until stable, conditioning or a polarisation until t₊ is steady)
-QString timeWord(const Sequence &s) {
+QString timeWord(const Sequence &s) {   // whose time it is, and that it is the longest
     for (const SequenceStep &q : s.steps)
-        if (q.untilSteady || q.inRounds() || q.step.settleMvPerMin > 0) return QStringLiteral("up to");
-    return QStringLiteral("about");
+        if (q.untilSteady || q.inRounds() || q.step.settleMvPerMin > 0) return QStringLiteral("Whole sequence: up to");
+    return QStringLiteral("Whole sequence: about");
 }
 
 // ------------------------------------------------------------------------------------------------------- Measure
@@ -924,30 +1015,44 @@ MeasureView::MeasureView(QWidget *parent) : QWidget(parent) {
     QFrame *pc = card(centre);
     auto *pv = new QVBoxLayout(pc);
     pv->setContentsMargins(18, 12, 18, 12);
-    auto *pt = new QHBoxLayout;
-    plotTitle_ = new QLabel(pc);
+    auto *pt = new WrapRow(pc);
+    plotTitle_ = new QLabel(pt);
     plotTitle_->setProperty("role", "title");
     plotInfo_ = new QLabel(pc);
     plotInfo_->setProperty("role", "mono");
-    pt->addWidget(plotTitle_, 1);
     // impedance: Nyquist or Bode (a resistor's spectrum is one spot in Nyquist)
-    nyquistBtn_ = new QPushButton(QStringLiteral("Nyquist"), pc);
-    bodeBtn_ = new QPushButton(QStringLiteral("Bode"), pc);
+    nyquistBtn_ = new QPushButton(QStringLiteral("Nyquist"), pt);
+    bodeBtn_ = new QPushButton(QStringLiteral("Bode"), pt);
     for (auto [b, v] : {std::pair{nyquistBtn_, 1}, std::pair{bodeBtn_, 2}}) {
         b->setCheckable(true);
         b->setVisible(false);
         b->setProperty("seg", true);
         b->setProperty("small", true);
-        pt->addWidget(b);
         connect(b, &QPushButton::clicked, this, [this, v = v] {
             eisView_ = v;
+            tempView_ = false;
             plot_->resetView();
             redraw();
         });
     }
-    pt->addSpacing(12);
-    pt->addWidget(plotInfo_);
-    pv->addLayout(pt);
+    // with a thermometer: the step's temperatures instead (the spectrum's own two buttons lead back; other steps: Signal)
+    signalBtn_ = new QPushButton(QStringLiteral("Signal"), pt);
+    tempBtn_ = new QPushButton(QStringLiteral("Temperature"), pt);
+    tempBtn_->setObjectName(QStringLiteral("liveTemperature"));
+    for (auto [b, on] : {std::pair{signalBtn_, false}, std::pair{tempBtn_, true}}) {
+        b->setCheckable(true);
+        b->setVisible(false);
+        b->setProperty("seg", true);
+        b->setProperty("small", true);
+        connect(b, &QPushButton::clicked, this, [this, on = on] {
+            tempView_ = on;
+            plot_->resetView();
+            redraw();
+        });
+    }
+    plotInfo_->setParent(pt);   // after the buttons
+    pt->setLast(plotInfo_);
+    pv->addWidget(pt);
     plot_ = new Plot(pc);
     pv->addWidget(plot_, 1);
     cv->addWidget(pc, 3);
@@ -972,9 +1077,11 @@ MeasureView::MeasureView(QWidget *parent) : QWidget(parent) {
     stepList_->setObjectName(QStringLiteral("runSteps"));
     stepList_->setSelectionMode(QAbstractItemView::NoSelection);
     stepList_->setFocusPolicy(Qt::NoFocus);
+    stepList_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    stepList_->viewport()->installEventFilter(this);
     rv->addWidget(stepList_, 1);
     // the run block, as in Set up: Start, then Finish step now | Stop; Show results under it
-    measureStart_ = new QPushButton(QStringLiteral("Start"), right);
+    measureStart_ = new QPushButton(QStringLiteral("Start potential"), right);
     measureStart_->setObjectName(QStringLiteral("measure"));
     measureStart_->setEnabled(false);
     rv->insertWidget(rv->indexOf(cellInfo_) + 1, measureStart_);
@@ -1015,6 +1122,8 @@ void MeasureView::begin(const Sequence &seq, const CellRecord &cell, const QStri
     readings_.clear();
     running_ = true;
     eisView_ = 0;
+    tempView_ = false;
+    sensors_.clear();
     stoppedAt_ = -1;
     stopReason_.clear();
     totalPoints_ = 0;
@@ -1031,6 +1140,7 @@ void MeasureView::begin(const Sequence &seq, const CellRecord &cell, const QStri
     parts << QStringLiteral("%1 cm²").arg(cell.areaCm2);
     info << parts.join(QStringLiteral(" · "));
     info << QStringLiteral("Started %1 · estimated finish %2").arg(hhmm(0), hhmm(expected_ / speed_));
+    runBar_->setFormat(QStringLiteral("%p % of the time"));
     cellInfo_->setText(info.join('\n'));
     log_->clear();
     log(QStringLiteral("%1 on %2").arg(seq.name, instrument));
@@ -1042,6 +1152,7 @@ void MeasureView::begin(const Sequence &seq, const CellRecord &cell, const QStri
 
 void MeasureView::attach(Runner *r) {
     connect(r, &Runner::stepStarted, this, &MeasureView::onStep);
+    connect(r, &Runner::sensorsSeen, this, [this](const QVector<TempSensor> &s) { sensors_ = s; });
     connect(r, &Runner::point, this, &MeasureView::onPoint);
     connect(r, &Runner::logLine, this, &MeasureView::log);
     connect(r, &Runner::stepDone, this, [this](int k, const QString &file) {
@@ -1062,6 +1173,10 @@ void MeasureView::end(bool completed, const QString &error) {
     }
     step_ = int(seq_.steps.size());
     markSteps();
+    QStringList info = cellInfo_->text().split('\n');
+    info.last() = info.last().section(QStringLiteral(" · estimated"), 0, 0) + (completed ? QStringLiteral(" · finished %1") : QStringLiteral(" · stopped %1")).arg(hhmm(0));
+    cellInfo_->setText(info.join('\n'));
+    if (!instrument_->text().isEmpty()) instrument_->setText(QStringLiteral("Last point\n") + instrument_->text());
     runBar_->setValue(completed ? 1000 : runBar_->value());
     runStep_->setText(completed ? QStringLiteral("Finished") : QStringLiteral("Stopped: ") + stopReason_);
     log(completed ? QStringLiteral("Finished") : error.isEmpty() ? QStringLiteral("Stopped") : QStringLiteral("Stopped: ") + error);
@@ -1171,7 +1286,7 @@ void MeasureView::onPoint(int k, const Point &p) {
         const int e = p.range - 12, group = int(std::floor(e / 3.0));
         const int mant = int(std::lround(std::pow(10.0, e - 3 * group)));
         if (group >= -4 && group <= 0)
-            r << QStringLiteral("Range %1 %2A").arg(mant).arg(QString::fromUtf8(prefix[group + 4]));
+            r << QStringLiteral("Current range %1 %2A").arg(mant).arg(QString::fromUtf8(prefix[group + 4]));
     }
     instrument_->setText(r.join('\n'));
     showSettle();
@@ -1184,6 +1299,11 @@ void MeasureView::onPoint(int k, const Point &p) {
     } else if (!drawLater_->isActive()) {
         drawLater_->start();
     }
+}
+
+bool MeasureView::eventFilter(QObject *o, QEvent *e) {
+    if (e->type() == QEvent::Resize && o == stepList_->viewport()) QTimer::singleShot(0, this, [this] { fitItems(stepList_, 56); });
+    return QWidget::eventFilter(o, e);
 }
 
 void MeasureView::markSteps() {
@@ -1207,8 +1327,43 @@ void MeasureView::markSteps() {
         it->setSizeHint(QSize(100, 56));
         stepList_->setItemWidget(it, w);
     }
+    fitItems(stepList_, 56);
     if (step_ >= 0 && step_ < seq_.steps.size())
         runStep_->setText(QStringLiteral("Step %1 of %2: %3").arg(step_ + 1).arg(seq_.steps.size()).arg(stepTitle_));
+}
+
+void MeasureView::drawTemperatures() {
+    const Theme &t = Theme::current();
+    double tMax = 0, lowest = INFINITY, highest = -INFINITY;
+    for (const Point &p : pts_) tMax = std::max(tMax, p.t);
+    const bool hours = tMax > 2 * 3600;
+    QVector<Plot::Series> all;
+    QVector<int> order;   // those at the cell first
+    for (bool cell : {true, false})
+        for (int k = 0; k < sensors_.size(); ++k)
+            if (sensors_[k].atCell == cell) order << k;
+    for (int k : order) {
+        Plot::Series s{{}, t.series(int(all.size())), true, false,
+                       sensors_[k].internal ? sensors_[k].name : QStringLiteral("%1, %2").arg(sensors_[k].name, sensors_[k].atCell ? QStringLiteral("at the cell") : QStringLiteral("room"))};
+        for (const Point &p : pts_)
+            if (const double c = p.temps.value(k, kNaN); std::isfinite(c)) {
+                s.pts << QPointF(p.t / (hours ? 3600 : 60), c);
+                lowest = std::min(lowest, c), highest = std::max(highest, c);
+            }
+        if (!s.pts.isEmpty()) all << s;
+    }
+    if (!all.isEmpty())   // room above the curves for the legend: not drawn
+        all << Plot::Series{{QPointF(all.first().pts.first().x(), highest + 0.3 * std::max(highest - lowest, 1.0))}, QColor(), false, false, QString(), {}, {}};
+    plot_->setEqualScale(false);
+    plot_->setLog(false, false);
+    plot_->setRightLinear(false);
+    plot_->setRightLabel({});
+    plot_->setYBand(false);
+    plot_->setMinYSpan(1);   // a sensor's last digit stays small
+    plot_->setLabels(hours ? QStringLiteral("Time (h)") : QStringLiteral("Time (min)"), QStringLiteral("Temperature (°C)"));
+    plot_->setSeries(all);
+    plot_->setLatest(running_ && !all.isEmpty(), all.isEmpty() ? QPointF() : all.first().pts.last());
+    if (all.isEmpty() && !pts_.isEmpty()) plot_->setPlaceholder(QStringLiteral("No temperature"));
 }
 
 void MeasureView::redraw() {
@@ -1256,8 +1411,8 @@ void MeasureView::redraw() {
             }
             bode = zmax > 0 && std::max(rhi - rlo, ihi - ilo) < 0.05 * zmax;
         }
-        nyquistBtn_->setChecked(!bode);
-        bodeBtn_->setChecked(bode);
+        nyquistBtn_->setChecked(!bode && !tempView_);
+        bodeBtn_->setChecked(bode && !tempView_);
         if (!bode) {
             for (const Point &p : pts_) s.pts << QPointF(p.z.real(), -p.z.imag());
             plot_->setLabels(QStringLiteral("Z′ (Ω)"), QStringLiteral("−Z″ (Ω)"));
@@ -1321,6 +1476,10 @@ void MeasureView::redraw() {
     }
     nyquistBtn_->setVisible(kind_ == Technique::Eis);
     bodeBtn_->setVisible(kind_ == Technique::Eis);
+    signalBtn_->setVisible(kind_ != Technique::Eis && !sensors_.isEmpty());
+    signalBtn_->setChecked(!tempView_);
+    tempBtn_->setVisible(!sensors_.isEmpty());
+    tempBtn_->setChecked(tempView_);
     plot_->setEqualScale(kind_ == Technique::Eis && !bodeNow);
     plot_->setLog(bodeNow, bodeNow);
     plot_->setRightLinear(bodeNow);
@@ -1332,6 +1491,7 @@ void MeasureView::redraw() {
     plot_->setPlaceholder(!pts_.isEmpty() ? QString()
                           : stoppedAt_ >= 0 ? QStringLiteral("Stopped: ") + stopReason_
                                             : QStringLiteral("Waiting for the first point"));
+    if (tempView_) drawTemperatures();
     plotTitle_->setText(stepTitle_);
     if (!pts_.isEmpty() && kind_ == Technique::Sweep && step_ >= 0 && step_ < seq_.steps.size()) {
         // a sweep: the scan rate and cycle now (several rates run in turn, the cycles numbered on across them)
@@ -1344,10 +1504,11 @@ void MeasureView::redraw() {
         if (per > 1) t += QStringLiteral(" · cycle %1 of %2").arg((c - 1) % per + 1).arg(per);
         plotTitle_->setText(t);
     }
+    if (step_ >= seq_.steps.size()) return;   // over: "FINISHED 14:05" and the full bar stay
     if (!pts_.isEmpty()) {
         const Point &p = pts_.last();
-        plotInfo_->setText(kind_ == Technique::Eis ? QStringLiteral("%1 points · %2").arg(pts_.size()).arg(engineering(p.f, QStringLiteral("Hz")))
-                                                   : QStringLiteral("%1 · %2").arg(engineering(kind_ == Technique::Hold ? p.i : p.v,
+        plotInfo_->setText(kind_ == Technique::Eis ? QStringLiteral("%1 points, now at %2").arg(pts_.size()).arg(engineering(p.f, QStringLiteral("Hz")))
+                                                   : QStringLiteral("%1 %2, after %3").arg(kind_ == Technique::Hold ? QStringLiteral("I") : QStringLiteral("E"), engineering(kind_ == Technique::Hold ? p.i : p.v,
                                                                                                kind_ == Technique::Hold ? QStringLiteral("A") : QStringLiteral("V")),
                                                                                    duration(p.t)));
     } else {

@@ -48,7 +48,7 @@ bool has(const Findings &f, Finding::Level l, const QString &part) {
     return false;
 }
 
-// a Gamry CV file as the lab's look: VINIT inside the window, CURVE1 VINIT -> low -> high, CURVE2.. full cycles
+// a Gamry CV file: VINIT inside the window, CURVE1 VINIT -> low -> high, CURVE2.. full cycles
 // starting at the high limit (down, then up), the last CURVE the return from the high limit to VINIT (short of the
 // low limit). i(E, anodic, curve) in A; autoranging current ranges with Gamry's flags at each range switch.
 struct GamryCv {
@@ -723,7 +723,7 @@ private slots:
         QCOMPARE(rr.pts.last().cycle, 6);  // cycles run on across rates
         QVERIFY(rr.pts[100].t > rr.pts[99].t);
     }
-    // ---- CV on Gamry-like files (the lab's layout): bugs found by the independent check of 2026-12-17
+    // ---- CV on Gamry-like files: bugs found by the independent check of 2026-12-17
     void cvRenamedGamryFile() {
         // users rename Gamry files ("NAME.DTA 0.5 mV"): read by content, not taken for CSV
         QTemporaryDir dir;

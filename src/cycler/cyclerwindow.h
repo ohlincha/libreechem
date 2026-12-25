@@ -24,6 +24,7 @@ class QSpinBox;
 class QTabWidget;
 class QTimer;
 class RunView;
+class CyclerRemote;
 
 class CyclerWindow : public QMainWindow {
     Q_OBJECT
@@ -37,11 +38,18 @@ public:
     void startSimulatedCycler(int channels, double speed);
     void startReplay(const QString &path, double speed);
     void startSession(const LiveSession::Options &options);
+    CyclerRemote *remote() const { return remote_; }   // LibreCycler --remote
 
 protected:
     void closeEvent(QCloseEvent *event) override;
 
 private:
+    friend class CyclerRemote;
+    CyclerRemote *remote_ = nullptr;
+    QString *said_ = nullptr;   // a command runs: warnings are its answer, not a dialog
+    bool quitYes_ = false;      // "quit --yes": no question
+    void warn(const QString &title, const QString &text);
+    class ThermoLabel *thermo_ = nullptr;
     enum class RunSource { File, Live, Replay, Simulator };
     struct LiveTab {
         RunView *view = nullptr;
@@ -54,7 +62,7 @@ private:
     void clearOverview();
     void pollRun();
     void updateButtons();
-    void showHelp(const QString &page);
+    class QTextBrowser *showHelp(const QString &page);
     void pollLive();
     bool liveRunning() const { return session_ && session_->running(); }
     void openLiveRun(const echem::BtsTestKey &key);

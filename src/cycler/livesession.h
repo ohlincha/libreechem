@@ -26,6 +26,7 @@ public:
         double speed = 60;           // Replay, Simulated: × real time (0: as fast as possible)
         QString recordDir;           // Network: where the recording goes
         echem::BtsSimOptions sim;    // Simulated
+        std::shared_ptr<echem::TemperatureLog> temperatures;   // readings beside the cells, by the capture's clock
         QString btsDir;              // BTS's folder on this PC: its files fill in each test's history (empty: none)
         bool btsAllFiles = false;    // look at every file there, not only those changed in the last hours (tests)
     };
@@ -63,6 +64,7 @@ public:
     echem::BtsStats stats() const;
     bool merge(const echem::CyclerData &file, echem::BtsTestKey *matched);
     // a test's schedule: set (one kept from an earlier session gives way to one heard or read here), and the one in use
+    void setCyclesInTotal(const echem::BtsTestKey &k, int cycles);
     void setPlan(const echem::BtsTestKey &k, const echem::CyclePlan &plan, bool replace = false);
     echem::CyclePlan plan(const echem::BtsTestKey &k) const;
     double progress() const { return progress_; }   // replay: fraction of the file done

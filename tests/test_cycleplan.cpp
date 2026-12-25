@@ -119,6 +119,77 @@ private slots:
         QVERIFY(2 * flat * (n - now + 1) / left > 1.1);   // what assuming the last cycle's length would give
     }
 
+    // no schedule: the running step and the end of the test from the last cycles; begun to listen in cycle 40
+    void lastCyclesOnly_data() {
+        QTest::addColumn<double>("fade");
+        QTest::newRow("equal") << 0.0;
+        QTest::newRow("fading") << 0.1;
+        QTest::newRow("strongly fading") << 0.3;
+    }
+    void lastCyclesOnly() {
+        QFETCH(double, fade);
+        const int n = 200;
+        const auto lasts = [&](int c, int s) { return s % 2 ? 600.0 : (s == 2 ? 7600 : 7200) * std::pow(c, -fade); };
+        const auto kind = [](int s) { return s % 2 ? CycStep::Rest : s == 2 ? CycStep::CccvCharge : CycStep::CcDischarge; };
+        double worstStep = 0, worstEnd = 0, early = 0;
+        int inside = 0, all = 0;
+        QVector<StepRun> runs;
+        for (int c = 40; c <= n; ++c)
+            for (int s = 1; s <= 4; ++s) {
+                const double d = lasts(c, s), gone = 0.4 * d;
+                const StepLeft l = stepLeft(s, kind(s), gone, runs);
+                const TimeLeft t = timeLeftFromCycles(n, c, s, kind(s), gone, runs);
+                QCOMPARE(t.cycles, n - c);
+                QCOMPARE(l.known, c > 40);
+                if (c == 40) QCOMPARE(t.state, TimeLeft::CyclesOnly);
+                if (c > 42) {
+                    double left = d - gone;
+                    for (int s2 = s + 1; s2 <= 4; ++s2) left += lasts(c, s2);
+                    for (int c2 = c + 1; c2 <= n; ++c2) for (int s2 = 1; s2 <= 4; ++s2) left += lasts(c2, s2);
+                    QCOMPARE(t.state, TimeLeft::Estimated);
+                    QVERIFY(t.fromCycles);
+                    worstStep = std::max(worstStep, std::abs((l.low + l.high) / 2 / (d - gone) - 1));
+                    if (n - c > 5) {
+                        double &w = c < 50 ? early : worstEnd;   // after 3 to 9 cycles heard; after 10 and more
+                        w = std::max(w, std::abs(t.seconds / left - 1));
+                    }
+                    ++all;
+                    inside += left >= t.low - 1 && left <= t.high + 1;
+                }
+                runs << StepRun{s, kind(s), d, true, s % 2 ? 0 : 1e-3};
+            }
+        qInfo("step within %.1f %%, end within %.1f %% (first 10 cycles heard: %.1f %%), inside the range %d of %d", 100 * worstStep, 100 * worstEnd, 100 * early, inside, all);
+        QVERIFY(worstStep < 0.03);
+        QVERIFY(worstEnd < 0.12);
+        QVERIFY(inside > 0.9 * all);
+        QCOMPARE(timeLeftFromCycles(0, 50, 2, CycStep::CccvCharge, 0, runs).state, TimeLeft::NoPlan);
+        QCOMPARE(timeLeftFromCycles(49, 50, 2, CycStep::CccvCharge, 0, runs).state, TimeLeft::NoPlan);   // the number is wrong
+        QCOMPARE(cyclesLeftText(timeLeftFromCycles(50, 50, 2, CycStep::CccvCharge, 0, runs)), QStringLiteral("last cycle"));
+    }
+
+    void changedSchedule() {
+        QVector<StepRun> runs;
+        for (int c = 0; c < 10; ++c) runs << StepRun{1, CycStep::CcCharge, 7200, true, 1e-3} << StepRun{2, CycStep::CcDischarge, 7200, true, 1e-3};
+        // twice the current: nothing until it has run once, then the new length
+        QVERIFY(!stepLeft(1, CycStep::CcCharge, 600, runs + QVector<StepRun>{{1, CycStep::CcCharge, 600, false, 2e-3}}).known);
+        runs << StepRun{1, CycStep::CcCharge, 3500, true, 2e-3} << StepRun{2, CycStep::CcDischarge, 3500, true, 2e-3};
+        QCOMPARE(remainingText(stepLeft(1, CycStep::CcCharge, 500, runs).low, stepLeft(1, CycStep::CcCharge, 500, runs).high), QStringLiteral("50 min"));
+        QVERIFY(!stepLeft(1, CycStep::CcDischarge, 500, runs).known);   // another kind of step in its place
+        QVERIFY(!stepLeft(1, CycStep::CcCharge, 3600, runs).known);     // longer than ever: nothing to go by
+        const TimeLeft t = timeLeftFromCycles(21, 12, 1, CycStep::CcCharge, 0, runs);
+        QVERIFY(std::abs(t.seconds / 70000 - 1) < 0.02);
+        QVERIFY(!stepLeft(1, CycStep::CcCharge, 10, {}).known);         // the first cycle
+        QCOMPARE(remainingText(2.45 * 3600, 2.5 * 3600), QStringLiteral("2 h 30 min"));
+        QCOMPARE(remainingText(2.1 * 3600, 2.6 * 3600), QStringLiteral("2 h 20 min"));
+        QCOMPARE(remainingText(1370, 1390), QStringLiteral("23 min"));
+        QCOMPARE(remainingText(5000, 5080), QStringLiteral("1 h 25 min"));
+        QCOMPARE(remainingText(190000, 191600), QStringLiteral("2 d 5 h"));
+        QCOMPARE(remainingText(39 * 86400.0, 43 * 86400.0), QStringLiteral("41 d"));
+        QCOMPARE(remainingText(2 * 86400.0, 7 * 86400.0), QStringLiteral("2 to 7 d"));
+        QCOMPARE(remainingText(10, 40), QStringLiteral("< 1 min"));
+        QCOMPARE(remainingText(0, 300), QStringLiteral("< 5 min"));
+    }
+
     void wrongPlace() {
         const CyclePlan p = twoBlocks(20);
         QCOMPARE(timeLeft(p, 1, 5, CycStep::CccvCharge, 0, {}).state, TimeLeft::NoMatch);   // the second block starts at cycle 3
@@ -154,10 +225,10 @@ private slots:
         TimeLeft t;
         QCOMPARE(timeLeftText(t), QString());
         t = {TimeLeft::Estimated, 34, 12 * 86400., 11 * 86400., 13 * 86400., false};
-        QCOMPARE(timeLeftText(t), QStringLiteral("≈ 12 days"));
-        QCOMPARE(cyclesLeftText(t), QStringLiteral("34 cycles left"));
+        QCOMPARE(timeLeftText(t), QStringLiteral("12 d"));
+        QCOMPARE(cyclesLeftText(t), QStringLiteral("34 cycles"));
         t.low = 8 * 86400., t.high = 16 * 86400.;
-        QCOMPARE(timeLeftText(t), QStringLiteral("≈ 8–16 days"));
+        QCOMPARE(timeLeftText(t), QStringLiteral("12 d"));
     }
 };
 

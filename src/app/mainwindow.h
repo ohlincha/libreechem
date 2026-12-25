@@ -13,6 +13,7 @@ class InstrumentMenu;
 class QFrame;
 class Runner;
 class SetupView;
+#include "core/arrhenius.h"
 namespace echem { class Instrument; }
 class Plot;
 class QLabel;
@@ -48,12 +49,17 @@ protected:
     void closeEvent(QCloseEvent *e) override;
 
 private:
+    class ThermoLabel *thermo_ = nullptr;
     class RemoteControl *remote_ = nullptr;
     void showPage(int i);
     void refresh();
     Page *page() const;
     QString report() const;
     bool writePdf(const QString &path) const;
+    QVector<echem::TemperatureCurve> temperatures() const;   // logged in the shown method's files
+    QVector<QPair<QString, QString>> temperatureRows() const;   // their numbers beside the result
+    QVector<View> methodViews() const;
+    // methodViews() and, with temperatures in the files, their plot
     QVector<View> allViews() const;   // the page's views and, for analyses, the comparison of samples
     void saveReport();
     void openDialog();
@@ -77,6 +83,7 @@ private:
     QPushButton *compare_, *copy_, *save_, *clear_;
 
     // acquisition
+    void changeEvent(QEvent *e) override;   // the theme changed: the drawn dot of the button
     void updateHeader();
     void runFinished(bool completed, const QString &error);
     QString dataRoot() const;
@@ -88,7 +95,7 @@ private:
     bool usbFound_ = false;
     int usbMissing_ = 0;      // connected, but not on USB at this many checks in a row
     std::function<void()> check_;   // looks for the 1010E (sets usbFound_)   // the 1010E plugged in and on (checked every 3 s while not connected)
-    QPushButton *connect_;
+    QPushButton *connect_ = nullptr;
     QLabel *pill_, *sim_, *commLeft_, *commRight_;
     std::shared_ptr<echem::Instrument> inst_;
     Runner *runner_ = nullptr;

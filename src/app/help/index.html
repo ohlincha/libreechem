@@ -6,7 +6,7 @@ Gamry .DTA files or CSV) and checks, step by step, whether the result can be rep
 <li><b>Set up</b>: pick a method (its steps are filled in) or a single technique, check the steps' settings and
 enter the cell.</li>
 <li>At the top left choose the instrument and press <b>Connect</b>, or choose <b>Simulator</b> to practise every
-method without one; then <b>Start</b>. <b>Files only</b> is for opening and analysing saved data. The last choice is selected again at the next start.</li>
+method without one; then <b>Start</b>. Files open always. The last choice is selected again at the next start.</li>
 <li><b>Measure</b> shows the run. <b>Finish step now</b> ends the current step and goes on; <b>Stop</b> ends the
 run. The data are saved as they come in, one folder per run.</li>
 <li>When the run ends, <b>Results</b> opens its method with the files filled in.</li>
@@ -40,10 +40,17 @@ numbers). Keep it with the raw data.</p>
 <h3>Files</h3>
 <p><b>File → Open…</b> opens a run saved by LibreEchem (its cell.json, or the file it analysed) in its method as if
 just measured; another file opens in the method shown if that method takes it, otherwise in the method for its
-kind. Gamry .DTA files are read directly. CSV files need a header row; columns are recognised by name (frequency,
+kind. Gamry .DTA files are read directly. The text export of Gamry's analysis program (.txt with "XY" panels) is read, too: what it leaves out, such as the scan rate, is asked when it is opened, and a spectrum exported without its Bode panel has no frequencies, so only resistances are read from it. CSV files need a header row; columns are recognised by name (frequency,
 Z', Z'' or −Z'', time, potential, current) and units in the header (Hz, kHz; Ω, kΩ; A, mA, µA; s, min, h; V, mV).
 Decimal commas are accepted.</p>
 <h3>References</h3>
 <p>[1] JCGM 100:2008, <i>Evaluation of measurement data — Guide to the expression of uncertainty in measurement</i>
 (GUM), BIPM, 2008.</p>
 <p class="see">What each source is used for: <a href="references.html#index">References</a>.</p>
+<h3>USB thermometer</h3>
+<p>A USB thermometer (USB 0c45:7401, 7402 or 7403) is found by itself, its reading shown in the bar at the bottom and logged with the measurement. It measures the air beside the cell, not the cell. A sensor inside the stick warms itself by a few degrees: use a short USB extension cable; the offset corrects the rest. A thermocouple reader's probe (7403) is a sensor of its own, at the cell unless set otherwise. It reads above 0 °C only and is not yet checked against known temperatures: compare it with a thermometer, set the offset. The reader's own temperature never counts as the cell's. Name, place (in the room, or at the cell in its chamber) and offset: Instrument ▸ USB thermometer. The cell's temperature is the mean of a thermometer at the cell; with one in the room, the value set, or the room's if none is set.</p>
+<p>Set up: a duration is written "8 h 0 min" and can be typed so, as "90 s", or as a plain number in minutes, hours or seconds (the reading
+stands under the box while you type). Under a spectrum's Cell temperature stands what is measured now; the field itself is never filled in. Measure:
+the button Temperature above the plot shows the step's readings. Results: the tab Temperature shows them against time
+with mean, lowest and highest, for our files and for the vendor's with a sensor. Each appears only when there are
+readings. The mean is that of the readings at the measured points.</p>

@@ -58,15 +58,20 @@ the rest of its charge at a falling current; its discharge likewise reaches the 
 charge goes in at constant voltage (the median of the last five cycles) and the discharge current is at least half the
 charge current, a warning says that capacity and retention may largely reflect resistance (polarisation), not lost active
 material. That is likely, not proven: a few slow cycles tell. If most of the capacity returns at a tenth of the current, the loss was mostly
-resistance. Shares are compared between cycles charged at the same current. The limit of one half lies between ordinary cells (1–11 % in the coin cells checked) and resistance-limited
-ones (87–100 %), and above what fast charging gives. A share that grows by 15 percentage points or more to at least 25 % is noted.</p>
-<h3>Cycles and time left</h3>
+resistance. Shares are compared between cycles charged at the same current. The limit of one half lies between ordinary cells (a few to about 10 %) and resistance-limited
+ones (most of it), and above what fast charging gives. A share that grows by 15 percentage points or more to at least 25 % is noted.</p>
+<h3>Cycles and time remaining</h3>
 <p>The cycler's cycle and step give the place in the schedule. Each step left is given the median duration of its last
 five runs, times a power of the cycle number fitted to its last twenty (shorter only), so that fading cells are followed. A
 rest takes its set time. A step not run yet takes the time of the same kind of step at the same current, or at the nearest
-current in inverse proportion to the current: too long for a faster step. Tried on 25 recorded tests cut
-short, the median error of the time left was 26 % after a quarter of the test, 9 % half way and 1–2 % from three quarters on;
-single tests that fade fast or change current were off by more, up to a factor of two half way.</p>
+current in inverse proportion to the current: too long for a faster step. The estimate gets better as the
+test goes on: early it can be off by a quarter, half way by a tenth, near the end by a few per cent; more for cells that fade fast
+or when the current is changed.</p>
+<h3>Temperature</h3>
+<p>The tab is there when the data hold temperatures: a USB thermometer's, or those in the cycler's file. Against time:
+every reading, with mean, lowest and highest of the cycles shown. Per cycle: the mean of the cycle's records with the
+lowest and highest. "At the cell" or "Room" is where the USB thermometer is; a cycler's file does not say. A file's
+column that no sensor wrote (always 0, or an impossible value) is not shown.</p>
 <h3>dQ/dV peaks</h3>
 <p>Each branch is smoothed (Savitzky–Golay, 7 points [6]) and its peaks fitted as Gaussians (pseudo-Voigt when the Akaike
 criterion prefers it) on a linear background. Peaks are matched cycle to cycle within 20 mV, at one current only.

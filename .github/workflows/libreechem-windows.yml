@@ -47,7 +47,7 @@ jobs:
           $v = (Get-Item "$($crt.FullName)\msvcp140.dll").VersionInfo.FileVersion
           "VC++ runtime $v from $($crt.FullName)"
           if ("${{ matrix.win7 }}" -eq "true" -and [version]$v -ge [version]"14.50") { throw "VC++ runtime $v no longer supports Windows 7" }
-          foreach ($pair in @(@("LibreEchem", @("LibreEchem.exe", "echemcheck.exe")), @("LibreCycler", @("LibreCycler.exe")))) {
+          foreach ($pair in @(@("LibreEchem", @("LibreEchem.exe", "echemcheck.exe")), @("LibreCycler", @("LibreCycler.exe", "librecycler-cli.exe")))) {
             $d = "dist\$($pair[0])"
             New-Item -ItemType Directory -Force $d | Out-Null
             Copy-Item LICENSE "$d\LICENSE.txt"

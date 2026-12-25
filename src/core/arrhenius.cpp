@@ -3,7 +3,9 @@
 #include "core/lsq.h"
 #include "core/regress.h"
 
+#include <QDateTime>
 #include <QFileInfo>
+#include <QHash>
 #include <QRegularExpression>
 #include <algorithm>
 #include <cmath>
@@ -14,7 +16,8 @@ namespace {
 Finding make(Finding::Level l, const QString &t, const QString &a = {}) { return Finding{l, t, a}; }
 }  // namespace
 
-double temperatureOf(const Meta &m) {
+namespace {
+double setTemperature(const Meta &m) {
     const double t = m.setting(QStringLiteral("TEMP"));
     if (std::isfinite(t)) return t;
     static const QRegularExpression c(QStringLiteral("(?<![\\d.])(-?\\d{1,3}(?:[.,]\\d+)?)\\s*(?:°\\s*C|deg\\s*C|C)(?![a-zA-Z])"));
@@ -27,6 +30,34 @@ double temperatureOf(const Meta &m) {
     }
     return kNaN;
 }
+}  // namespace
+
+CellTemperature cellTemperature(const Meta &m) {
+    CellTemperature c;
+    c.set = setTemperature(m);
+    c.mean = m.setting(QStringLiteral("TEMPMEAN"));
+    c.lowest = m.setting(QStringLiteral("TEMPMIN"));
+    c.highest = m.setting(QStringLiteral("TEMPMAX"));
+    const QString n = m.settings.value(QStringLiteral("TEMPCOVERAGE"));
+    c.with = n.section('/', 0, 0).toInt(), c.of = n.section('/', 1, 1).toInt();
+    const QString place = m.settings.value(QStringLiteral("TEMPPLACE")).trimmed();
+    const bool measured = std::isfinite(c.mean) && place != QLatin1String("reader"), cell = place == QLatin1String("cell");   // (reader: inside its own box)
+    c.source = measured && cell ? CellTemperature::Cell : std::isfinite(c.set) ? CellTemperature::Set
+             : measured ? CellTemperature::Room : CellTemperature::None;
+    c.celsius = c.source == CellTemperature::Set ? c.set : c.source == CellTemperature::None ? kNaN : c.mean;
+    return c;
+}
+
+QString CellTemperature::text(bool used) const {
+    const QString part = coverageText(with, of);
+    if (source == Cell && std::abs(set - mean) > 2)
+        return QStringLiteral("Set %1 °C, measured %2 at the cell%3.").arg(QString::number(set, 'g', 4), temperatureText(mean), part) +
+               (used ? QStringLiteral(" Measured value used.") : QString());
+    return source == Cell ? QStringLiteral("measured at the cell") + part : source == Room ? QStringLiteral("room") + part
+         : source == Set ? QStringLiteral("set") : QString();
+}
+
+double temperatureOf(const Meta &m) { return cellTemperature(m).celsius; }
 
 Result conductivityTemperature(const ArrheniusInput &in, ArrheniusDetail *detail) {
     Result r;
@@ -76,6 +107,11 @@ Result conductivityTemperature(const ArrheniusInput &in, ArrheniusDetail *detail
             r.findings << make(Finding::Stop, QStringLiteral("%1: temperature must be above 0 K.").arg(name));
         if (ok) x << 1 / (tc + 273.15), y << std::log(sigma);
     }
+    for (int k = 0; k < n; ++k)
+        if (!std::isfinite(in.tempC.value(k, kNaN)) && cellTemperature(in.spectra[k].meta).source == CellTemperature::Room) {
+            r.findings << make(Finding::Warning, QStringLiteral("Room temperature used, not the cell's."), QStringLiteral("Set the cell temperature."));
+            break;
+        }
     if (blocks(r.findings)) return done();
     QVector<double> unique = x;
     std::sort(unique.begin(), unique.end());
@@ -177,5 +213,71 @@ Result conductivityTemperature(const ArrheniusInput &in, ArrheniusDetail *detail
                            QStringLiteral("Enter thickness and area for the conductivities."));
     return done();
 }
+
+QString TemperatureCurve::name() const {
+    const QString where = place == QLatin1String("cell") ? QStringLiteral("at the cell") : place == QLatin1String("room") ? QStringLiteral("room") : QString();
+    return sensor.isEmpty() || where.isEmpty() ? sensor + where : QStringLiteral("%1, %2").arg(sensor, where);
+}
+QString TemperatureCurve::numbers() const {
+    return temperatureText(TemperatureMean{mean, lowest, highest}) + coverageText(points.size(), total);
+}
+
+QVector<TemperatureCurve> temperatureCurves(const DtaFile &d) {
+    QVector<TemperatureCurve> v;
+    for (const char *n : {"TEMP", "TEMP2"}) {
+        TemperatureCurve c;
+        auto text = [&](const char *what) {
+            const Setting *x = d.setting(QLatin1String(n) + QLatin1String(what));
+            return x && !x->values.isEmpty() ? x->values.first().toString() : QString();
+        };
+        c.sensor = text("SENSOR"), c.place = text("PLACE");
+        const QString column = n[4] ? QStringLiteral("Temp2") : QStringLiteral("Temp");
+        c.key = QLatin1String(n);
+        QVector<double> all;
+        for (const Table &t : d.tables) {
+            const int y = int(t.columns.indexOf(column));
+            const int x = int(std::max(t.columns.indexOf(QStringLiteral("T")), t.columns.indexOf(QStringLiteral("Time"))));
+            if (x < 0 || y < 0 || (d.tables.size() > 1 && t.name == QLatin1String("OCVCURVE"))) continue;   // (the rest before)
+            c.total += int(t.rows.size());
+            for (const Row &r : t.rows) {
+                if (x >= r.size() || y >= r.size() || !r[x].isNum || !r[y].isNum) continue;
+                const double celsius = r[y].num;
+                if (!std::isfinite(r[x].num) || !isTemperature(celsius)) continue;
+                c.points << QPointF(r[x].num, celsius);
+                all << celsius;
+            }
+        }
+        if (c.points.isEmpty()) continue;
+        const TemperatureMean m = temperatureMean(all);
+        c.mean = m.mean, c.lowest = m.lowest, c.highest = m.highest;
+        if (c.place.isEmpty() && noSensor(m)) continue;   // no sensor connected
+        c.path = d.path;
+        c.file = QFileInfo(d.path).fileName();
+        v << c;
+    }
+    return v;
+}
+namespace {
+struct Kept { QDateTime at; qint64 size = -1; QVector<TemperatureCurve> v; CellTemperature cell; };
+const Kept &keptOf(const QString &path) {   // each file is read once, until it changes
+    static QHash<QString, Kept> kept;   // (used by the window's thread only)
+    const QFileInfo i(path);
+    Kept &k = kept[path];
+    if (k.at != i.lastModified() || k.size != i.size()) {
+        k = {i.lastModified(), i.size(), {}, {}};
+        try {
+            if (i.exists() && isDta(path)) {
+                const DtaFile d = read(path);
+                k.v = temperatureCurves(d);
+                if (!k.v.isEmpty()) k.cell = cellTemperature(metaOf(d));
+            }
+        } catch (const DtaError &) {
+        }
+    }
+    return k;
+}
+}  // namespace
+QVector<TemperatureCurve> temperatureCurves(const QString &path) { return keptOf(path).v; }
+CellTemperature cellTemperature(const QString &path) { return keptOf(path).cell; }
 
 }  // namespace echem

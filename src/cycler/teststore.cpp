@@ -7,6 +7,7 @@
 #include <QLineEdit>
 #include <QLocale>
 #include <QRegularExpression>
+#include <QRegularExpressionValidator>
 #include <QSettings>
 #include <cmath>
 
@@ -60,14 +61,27 @@ void setPlan(const QString &id, const CyclePlan &p) {
     if (id.isEmpty() || !usablePlan(p)) return;
     QSettings s;
     s.setValue(key(id, "schedule"), planToText(p));
-    s.remove(key(id, "no_schedule"));
 }
 
-void setNoPlan(const QString &id) {
-    if (!id.isEmpty() && plan(id).isEmpty()) QSettings().setValue(key(id, "no_schedule"), true);
+int cyclesInTotal(const QString &id) { return id.isEmpty() ? 0 : std::max(0, QSettings().value(key(id, "cycles")).toInt()); }
+
+void setCyclesInTotal(const QString &id, int cycles) {
+    if (id.isEmpty()) return;
+    if (cycles > 0) QSettings().setValue(key(id, "cycles"), cycles);
+    else QSettings().remove(key(id, "cycles"));
 }
 
-bool noPlan(const QString &id) { return !id.isEmpty() && QSettings().value(key(id, "no_schedule")).toBool(); }
+bool askCycles(QWidget *parent, const QString &id, const QString &where) {
+    if (id.isEmpty()) return false;
+    QInputDialog d(parent);
+    d.setWindowTitle(QStringLiteral("Cycles in total"));
+    d.setLabelText(QStringLiteral("%1 (empty: unknown)").arg(where));
+    if (const int n = cyclesInTotal(id)) d.setTextValue(QString::number(n));
+    if (auto *edit = d.findChild<QLineEdit *>()) edit->setValidator(new QRegularExpressionValidator(QRegularExpression(QStringLiteral("\\d{0,5}")), edit));
+    if (d.exec() != QDialog::Accepted) return false;
+    setCyclesInTotal(id, d.textValue().toInt());
+    return true;
+}
 
 bool ask(QWidget *parent, const QString &id, const QString &where, const QString &barcode) {
     if (id.isEmpty()) return false;
@@ -81,57 +95,58 @@ bool ask(QWidget *parent, const QString &id, const QString &where, const QString
 LeftText::LeftText(const BtsChannelInfo &c, double now) {
     const TimeLeft &t = c.left;
     const BtsTile tile = btsTile(c);
-    if (tile == BtsTile::Idle || tile == BtsTile::NoData || tile == BtsTile::Finished) return;   // nothing runs
-    halted = t.state == TimeLeft::NotRunning || t.state == TimeLeft::Paused;
-    cycles = cyclesLeftText(t);
-    if (!cycles.isEmpty()) count = QString::number(t.cycles);
-    const bool runs = tile != BtsTile::Stopped && tile != BtsTile::Protected && !btsStale(c, now);
-    switch (t.state) {
-    case TimeLeft::NoPlan:
-        if (!c.testId) return;
-        if (TestStore::noPlan(TestStore::id(BtsTestKey{c.key, c.testId}))) {
-            tip = QStringLiteral("Time left unknown: the file opened has no schedule. Export the test from BTS as .ndax and open that (File ▸ Open).");
-            if (runs) missing = QStringLiteral("Time left: no schedule in the file");
-        } else {
-            tip = QStringLiteral("Time left unknown: no schedule. Open this channel's .ndax file (File ▸ Open).");
-            if (runs) missing = QStringLiteral("Time left: open the .ndax file");
-        }
-        return;
-    case TimeLeft::NoMatch:
-        if (runs) missing = QStringLiteral("Time left: open a new .ndax file");
-        tip = QStringLiteral("Time left unknown: the schedule was changed during the test. Open a new .ndax export of it (File ▸ Open).");
-        return;
-    case TimeLeft::Finished: return;
-    case TimeLeft::NotRunning:
-        cycles = t.cycles == 0 ? QStringLiteral("in the last cycle") : t.cycles == 1 ? QStringLiteral("1 cycle not run")
-                                                                       : QStringLiteral("%1 cycles not run").arg(t.cycles);
-        tip = QStringLiteral("The test is stopped: no finishing time.");
-        return;
-    case TimeLeft::Paused: tip = QStringLiteral("The test is paused: no finishing time."); return;
-    case TimeLeft::CyclesOnly:
-        tip = QStringLiteral("Time left unknown until each kind of step has run once.");
-        return;
-    case TimeLeft::Estimated: break;
-    }
+    const BtsStatus *s = btsReading(c);
+    if (!s || tile == BtsTile::Idle || tile == BtsTile::NoData) return;
     if (btsStale(c, now)) {
-        tip = QStringLiteral("Time left unknown: no data from the channel.");
+        stale = QStringLiteral("not heard for %1").arg(elapsedText(now - btsLastHeard(c)));
         return;
     }
-    time = timeLeftText(t);
-    tip = QStringLiteral("Estimate from the schedule and the duration of the last cycles");
+    testElapsed = elapsedText(btsTestSeconds(c));
+    if (s->step > 0 && s->stepCode != kNewareEndStep) stepElapsed = elapsedText(s->stepTime);
+    runs = tile == BtsTile::Charge || tile == BtsTile::Discharge || tile == BtsTile::Cv || tile == BtsTile::Rest;
+    if (!runs || t.state == TimeLeft::NotRunning || t.state == TimeLeft::Paused) return;
+    if (c.stepLeft.known) {
+        stepRemaining = remainingText(c.stepLeft.low, c.stepLeft.high);
+        tip = QStringLiteral("Step: estimate from the last cycles, %1 to %2.").arg(durationText(c.stepLeft.low), durationText(c.stepLeft.high));
+    }
+    if (!cyclesLeftText(t).isEmpty()) cycles = QString::number(t.cycles);
+    if (t.state != TimeLeft::Estimated) return;
+    testRemaining = timeLeftText(t);
+    if (!tip.isEmpty()) tip += QLatin1Char('\n');
+    tip += t.fromCycles ? QStringLiteral("Test: estimate from the last cycles") : QStringLiteral("Test: estimate from the schedule and the duration of the last cycles");
+    tip += QStringLiteral(", %1 to %2").arg(durationText(t.low), durationText(t.high));
+    if (t.fromCycles) {
+        tip += QLatin1Char('.');
+        return;
+    }
     if (t.certain()) {
         const double grid = t.seconds < 6 * 3600 ? 600 : 3600;   // no more precise than the estimate
         const QDateTime at = QDateTime::fromMSecsSinceEpoch(qint64(std::round((c.leftFrom + t.seconds) / grid) * grid * 1000));
-        const QLocale en = QLocale::c();
-        time += QStringLiteral(" · ") + en.toString(at, t.seconds < 2 * 86400     ? QStringLiteral("d MMM HH:mm")
-                                                        : t.seconds < 180.0 * 86400 ? QStringLiteral("d MMM") : QStringLiteral("d MMM yyyy"));
-        tip += QStringLiteral(": %1–%2").arg(durationText(t.low), durationText(t.high));
+        end = QLocale::c().toString(at, t.seconds < 2 * 86400     ? QStringLiteral("d MMM HH:mm")
+                                        : t.seconds < 180.0 * 86400 ? QStringLiteral("d MMM") : QStringLiteral("d MMM yyyy"));
+        tip += QStringLiteral(". End: %1").arg(end);
     }
     if (t.newCurrents) tip += QStringLiteral(". Some steps left run at a current not used yet");
     tip += QLatin1Char('.');
 }
 
-QString LeftText::line() const { return time.isEmpty() ? cycles : QStringLiteral("%1 · %2").arg(cycles, time); }
+QString labelled(const char *label, const QString &value) {
+    return value.isEmpty() ? QString() : QStringLiteral("%1: %2").arg(QLatin1String(label), value);
+}
+QStringList LeftText::lines() const {
+    QStringList step{labelled("Step remaining", stepRemaining), labelled("Step elapsed", stepElapsed)};
+    QStringList test{labelled("Test remaining", testRemaining), labelled("Test elapsed", testElapsed), labelled("Cycles remaining", cycles),
+                     labelled("End", end), stale};
+    step.removeAll(QString());
+    test.removeAll(QString());
+    QStringList l{step.join(QStringLiteral(" · ")), test.join(QStringLiteral(" · "))};
+    l.removeAll(QString());
+    return l;
+}
+QString tightUnits(const QString &text) {
+    static const QRegularExpression unit(QStringLiteral("(\\d) (d|h|min)\\b"));
+    return QString(text).replace(unit, QStringLiteral("\\1\\2"));
+}
 
 QString plainTip(const QStringList &lines) {
     QStringList o;

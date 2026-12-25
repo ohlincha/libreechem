@@ -1,12 +1,38 @@
 #include "core/measure.h"
 
+#include "core/arrhenius.h"
+
 #include "core/dta.h"
+#include "core/xytext.h"
 
 #include <QFile>
 #include <QRegularExpression>
 #include <algorithm>
 
 namespace echem {
+
+TemperatureMean temperatureMean(const QVector<double> &celsius) {
+    TemperatureMean r;
+    double sum = 0;
+    int n = 0;
+    for (double v : celsius) {
+        if (!std::isfinite(v)) continue;
+        v = std::round(v * 100) / 100;
+        sum += v, ++n;
+        r.lowest = n == 1 ? v : std::min(r.lowest, v);
+        r.highest = n == 1 ? v : std::max(r.highest, v);
+    }
+    if (n) r.mean = std::round(sum / n * 1000) / 1000;   // (the same number again after writing and reading)
+    return r;
+}
+QString temperatureText(const TemperatureMean &m) {
+    return QStringLiteral("%1 (%2 to %3)").arg(temperatureText(m.mean)).arg(m.lowest, 0, 'f', 1).arg(m.highest, 0, 'f', 1);
+}
+QString coverageText(qsizetype with, qsizetype of, const QString &what) {
+    return with * 10 >= of * 9 ? QString() : QStringLiteral(", readings at %1 of %2 %3").arg(with).arg(of).arg(what);
+}
+QString temperatureText(double celsius) { return QStringLiteral("%1 °C").arg(celsius, 0, 'f', 1); }
+
 
 double Meta::setting(const QString &name) const {
     const QString t = settings.value(name).trimmed();
@@ -44,6 +70,7 @@ DtaFile readDta(const QString &path) {
     }
 }
 
+}  // namespace
 Meta metaOf(const DtaFile &d) {
     Meta m;
     m.path = d.path;
@@ -54,10 +81,19 @@ Meta metaOf(const DtaFile &d) {
     m.gamry = true;
     m.aborted = d.aborted;
     for (const Setting &s : d.settings) m.settings.insert(s.name, s.text());
+    // our header's numbers are made again from the column the plot shows
+    for (const TemperatureCurve &c : temperatureCurves(d))
+        if (!c.place.isEmpty()) {
+            m.settings.insert(c.key + QStringLiteral("MEAN"), QString::number(c.mean, 'g', 12));
+            m.settings.insert(c.key + QStringLiteral("COVERAGE"), QStringLiteral("%1/%2").arg(c.points.size()).arg(c.total));
+            m.settings.insert(c.key + QStringLiteral("MIN"), QString::number(c.lowest, 'g', 12));
+            m.settings.insert(c.key + QStringLiteral("MAX"), QString::number(c.highest, 'g', 12));
+        }
     const double a = m.setting(QStringLiteral("AREA"));
     if (a > 0) m.areaCm2 = a;
     return m;
 }
+namespace {
 
 int col(const Table &t, const QString &name) { return int(t.columns.indexOf(name)); }
 double num(const Row &r, int k) { return k >= 0 && k < r.size() && r[k].isNum ? r[k].num : kNaN; }
@@ -215,6 +251,7 @@ Kind kindOf(const QString &path) {
         }
         return Kind::Unknown;
     }
+    if (isXyText(path)) return xyKind(path);
     try {
         const Csv c = readCsv(path);
         QStringList names;
@@ -225,13 +262,19 @@ Kind kindOf(const QString &path) {
         }
         for (const QString &n : names)
             if (n.startsWith(QStringLiteral("freq")) || n == QLatin1String("f")) return Kind::Impedance;
+        // three columns without names, the first falling evenly on a log scale: frequency, Z', Z''
+        if (names.isEmpty() && c.rows.size() >= 8 && c.rows[0].size() == 3) {
+            QVector<double> f;
+            for (const QVector<double> &r : c.rows) f << r[0];
+            if (looksLikeFrequencies(f)) return Kind::Impedance;
+        }
         return Kind::Curve;
     } catch (const LoadError &) {
         return Kind::Unknown;
     }
 }
 
-EisData loadImpedance(const QString &path) {
+EisData loadImpedance(const QString &path, Frequencies need) {
     EisData e;
     if (isDta(path)) {
         const DtaFile d = readDta(path);
@@ -277,6 +320,12 @@ EisData loadImpedance(const QString &path) {
             }
         }
         if (e.s.isEmpty()) throw LoadError(QStringLiteral("%1: the spectrum has no points").arg(path));
+        return e;
+    }
+    if (isXyText(path)) {
+        e = loadXyImpedance(path);
+        if (e.noFrequency && need == Frequencies::Needed)
+            throw LoadError(QStringLiteral("No frequencies in the export. Open the .DTA file or export the Bode panel, too."));
         return e;
     }
     const Csv c = readCsv(path);
@@ -375,6 +424,7 @@ Curve loadCurve(const QString &path) {
         if (c.t.isEmpty()) throw LoadError(QStringLiteral("%1: no points").arg(path));
         return c;
     }
+    if (isXyText(path)) return loadXyCurve(path);
     const Csv csv = readCsv(path);
     c.meta.path = path;
     c.meta.experiment = QStringLiteral("CSV");

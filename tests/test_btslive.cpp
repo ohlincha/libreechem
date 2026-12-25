@@ -74,6 +74,49 @@ void feed(BtsListener &l, const QByteArray &bytes, int segSize, quint32 seq0 = 1
 class TestBtsLive : public QObject {
     Q_OBJECT
 private slots:
+    // the simulated cycler, begun in the middle of its tests, no schedule: each estimate of the running step against its true end
+    void stepLeftAgainstTheSimulator() {
+        BtsSimOptions o;
+        o.channels = 8, o.cycles = 20, o.sameTestChannel = 3, o.start = 1.8e9;
+        PcapReader rd;
+        QString error;
+        QVERIFY2(rd.openData(simulatedBtsCapture(o), &error), qPrintable(error));
+        BtsListener l;
+        struct Said { BtsTestKey key; double start, low, high, gone; };
+        QVector<Said> said;
+        int silent = 0, polls = 0;
+        double next = 0;
+        CapturedPacket p;
+        while (rd.next(&p)) {
+            l.add(p);
+            if (p.time < next) continue;
+            next = p.time + 900;
+            for (const BtsChannelInfo &c : l.channels()) {
+                const BtsStatus *s = btsReading(c);
+                if (!s || btsTile(c) == BtsTile::Stopped || btsTile(c) == BtsTile::Finished || !s->step) continue;
+                ++polls;
+                if (!c.stepLeft.known) { ++silent; continue; }
+                said << Said{{c.key, c.testId}, s->testTime - s->stepTime, c.stepLeft.low, c.stepLeft.high, s->stepTime};
+            }
+        }
+        QVERIFY(said.size() > 500);
+        int near = 0, all = 0;
+        std::map<BtsTestKey, CyclerData> full;
+        for (const auto &k : l.tests()) full.emplace(k, l.data(k));
+        for (const Said &x : said) {
+            const CyclerData &d = full.at(x.key);
+            double end = -1;
+            for (int k = 0; k < d.size(); ++k)
+                if (std::abs(d.t[k] - d.stepT[k] - x.start) < 5) end = d.stepT[k];
+            if (end < 0) continue;
+            ++all;
+            const double left = end - x.gone, mid = (x.low + x.high) / 2;
+            near += std::abs(mid - left) <= std::max(300.0, 0.05 * end);
+        }
+        qInfo("%d of %d estimates within 5 %% of the step (or 5 min); none given at %d of %d looks", near, all, silent, polls);
+        QVERIFY(all > 500 && near > 0.95 * all);
+    }
+
     void frames() {
         const QByteArray pl = QByteArray::fromHex("000101010100");
         const QByteArray f = makeBtsFrame(0x25, 0xfe, 0x7F41, pl);
@@ -374,7 +417,7 @@ private slots:
         QTest::newRow("finished") << true << 0 << kNewareEndStep << BtsTile::Finished;
         QTest::newRow("stopped") << true << int(BtsUserStop) << 1 << BtsTile::Stopped;
         QTest::newRow("stopped at end") << true << int(BtsUserStop) << kNewareEndStep << BtsTile::Stopped;
-        QTest::newRow("running at end") << true << int(BtsRunning) << kNewareEndStep << BtsTile::Rest;
+        QTest::newRow("at end") << true << int(BtsRunning) << kNewareEndStep << BtsTile::Rest;
         QTest::newRow("protected") << true << int(BtsProtection) << kNewareEndStep << BtsTile::Protected;
     }
 
@@ -430,6 +473,10 @@ private slots:
         channel.observedVoltage = {3.5, 3.5};
         QVERIFY(!btsVoltageLevel(channel));
         channel.observedVoltage = {3.0, 4.0};
+        QVERIFY(!btsVoltageLevel(channel));   // just what was heard so far: a charge would always look full
+        channel.chargeEnd = true;
+        QVERIFY(!btsVoltageLevel(channel));
+        channel.dischargeEnd = true;
         QCOMPARE(btsVoltageLevel(channel), std::optional<double>(0.5));
 
         channel.voltageLimits.insert(1, {3.0, 5.0});
@@ -1041,6 +1088,35 @@ private slots:
                 qInfo().noquote() << line;
             }
         }
+    }
+
+private slots:
+    void elapsed() {
+        BtsChannelInfo c;
+        const double now = 1.8e9;
+        c.testId = 7;
+        QVERIFY(elapsedText(btsTestSeconds(c)).isEmpty());
+        c.hasStatus = true, c.statusTime = c.lastHeardTime = now;
+        c.status.testId = 7, c.status.state = BtsRunning, c.status.stepCode = newareCode(CycStep::CcCharge), c.status.step = 2;
+        c.status.stepTime = 600, c.status.testTime = 12 * 86400 + 4 * 3600 + 1800;   // listening began in the middle of the test
+        QCOMPARE(elapsedText(btsTestSeconds(c)), QString("12 d 4 h"));
+        c.status.testTime = 1e13;   // some units send no time in this field
+        QVERIFY(elapsedText(btsTestSeconds(c)).isEmpty());
+        c.status.testTime = 100000;
+        c.records = 1, c.lastRecordTime = now - 30, c.recordReading = c.status, c.recordReading.testTime = 5 * 3600 + 20 * 60;
+        QCOMPARE(elapsedText(btsTestSeconds(c)), QString("5 h 20 min"));   // the record's time counts
+        QCOMPARE(elapsedText(btsTestSeconds(c)), QString("5 h 20 min"));   // not heard any more
+        for (const int state : {int(BtsUserStop), int(BtsProtection)}) {
+            c.status.state = state;
+            QCOMPARE(elapsedText(btsTestSeconds(c)), QString("5 h 20 min"));
+        }
+        c.status.state = 0, c.status.stepCode = kNewareEndStep;   // finished
+        QCOMPARE(elapsedText(btsTestSeconds(c)), QString("5 h 20 min"));
+        c.testId = 8;   // the next test: nothing of the one before
+        QVERIFY(elapsedText(btsTestSeconds(c)).isEmpty());
+        QCOMPARE(elapsedText(59), QString("< 1 min"));
+        QCOMPARE(elapsedText(86399), QString("23 h 59 min"));
+        QCOMPARE(elapsedText(86400), QString("1 d 0 h"));
     }
 };
 

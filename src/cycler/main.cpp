@@ -1,5 +1,6 @@
 // LibreCycler: battery cycling data (Neware .nda/.ndax, its own records) and a simulated cycler channel.
 //   LibreCycler [FILE...]                    opens each file in its own tab
+//   LibreCycler --remote COMMAND [arguments]  drives the window that is open (on Windows: librecycler-cli, with a console)
 //   LIBRECYCLER_SHOT=out.png,SECONDS[,VIEW]  save a screenshot (of view VIEW) and quit
 //   LIBRECYCLER_RUN=1                        start the simulated cell (LIBRECYCLER_SIM_SPEED: × real time, 3600)
 //   LIBRECYCLER_REPLAY=path[,speed]          replay a capture in Listen mode ("sim" or "sim24": simulated cycler); speed
@@ -9,13 +10,21 @@
 #include "app/theme.h"
 #include "cycler/cyclerwindow.h"
 #include "cycler/livedialog.h"
+#include "cycler/remote.h"
+#include "cycler/remoteclient.h"
 
 #include <QApplication>
 #include <QIcon>
+#include <QLabel>
 #include <QScreen>
+#include <QStatusBar>
 #include <QTimer>
 
 int main(int argc, char **argv) {
+    if (argc > 1 && !qstrcmp(argv[1], "--remote")) {
+        QCoreApplication client(argc, argv);
+        return cyclerRemote(client.arguments().mid(2));
+    }
     QApplication app(argc, argv);
     QApplication::setOrganizationName(QStringLiteral("LibreCycler"));
     QApplication::setApplicationName(QStringLiteral("LibreCycler"));
@@ -36,6 +45,7 @@ int main(int argc, char **argv) {
         }
     }
     w.show();
+    if (QString why; shot.isEmpty() && !w.remote()->listen(&why)) w.statusBar()->addPermanentWidget(new QLabel(why, &w));
     const QStringList files = app.arguments().mid(1);
     if (!files.isEmpty()) w.openFiles(files);
     if (qEnvironmentVariableIsSet("LIBRECYCLER_RUN")) w.startSimulation();

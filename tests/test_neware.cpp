@@ -5,6 +5,7 @@
 #include "core/cycler.h"
 #include "core/btslive.h"
 #include "core/inflate.h"
+#include "core/measure.h"
 #include "core/neware.h"
 #include "core/zipwriter.h"
 
@@ -283,6 +284,8 @@ void TestNeware::samples() {
         QStringList problems;
         if (d.size() != ref.rows.size())
             problems << QStringLiteral("%1 records, reference %2").arg(d.size()).arg(ref.rows.size());
+        if (d.atMs.size() != d.size()) problems << QStringLiteral("records without their times");
+        else if (d.started.isValid() && std::llabs(d.atMs.first() - d.started.toMSecsSinceEpoch()) > 600000) problems << QStringLiteral("first record's time is not the start");
         const int n = std::min(d.size(), int(ref.rows.size()));
 
         // the reference's Time is step time where it ever goes back, test time otherwise
@@ -316,7 +319,12 @@ void TestNeware::samples() {
             {"Discharge_Energy(mWh)", ref.col("Discharge_Energy(mWh)"), [&](int k) { return d.eDischarge[k] * 1000; }, true},
         };
         if (cTemp >= 0) {
-            if (d.temp.size() != d.size()) problems << QStringLiteral("no temperature read");
+            const bool sensor = std::any_of(ref.rows.begin(), ref.rows.end(), [&](const QStringList &row) {
+                const double t = row[cTemp].toDouble();
+                return isTemperature(t) && std::abs(t) >= 0.05;
+            });
+            if (d.temp.isEmpty() && !sensor) qInfo("  a column, but no sensor");
+            else if (d.temp.size() != d.size()) problems << QStringLiteral("no temperature read");
             else nums.append({"Temperature", cTemp, [&](int k) { return d.temp[k]; }, false});
         }
         int badInt[4] = {0, 0, 0, 0}, firstInt[4] = {-1, -1, -1, -1};

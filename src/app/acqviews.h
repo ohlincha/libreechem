@@ -13,6 +13,8 @@ class QComboBox;
 class QDoubleSpinBox;
 class QFormLayout;
 class QLabel;
+class QFrame;
+class QBoxLayout;
 class QLineEdit;
 class QListWidget;
 class QPlainTextEdit;
@@ -40,6 +42,7 @@ public:
     void selectMethod(int entry);
     int method() const { return entry_; }
     void setCanStart(bool can, const QString &why);   // why: shown under Start when it can't
+    void setTemperatureNow(std::function<QString()> now) { temperatureNow_ = std::move(now); }   // shown beside a spectrum's Temperature
     void setRunning(bool running);   // Finish step now and Stop act on the run from this view too
 signals:
     void startRequested();
@@ -50,13 +53,17 @@ protected:
     bool eventFilter(QObject *o, QEvent *e) override;   // Down in the method search moves into the list
 
 private:
+    std::function<QString()> temperatureNow_;
     QPushButton *setupFinish_ = nullptr, *setupStop_ = nullptr;
     void rebuildSteps();
+    void arrangeSequence();
     void rebuildSettings();
     void updateChecks();
     int current() const;
     QListWidget *methods_, *steps_;
     QLineEdit *methodSearch_ = nullptr;
+    QFrame *seqCard_ = nullptr;
+    QBoxLayout *seqTop_ = nullptr;
     QLabel *seqTitle_, *seqInfo_, *checks_, *stepTitle_, *startWhy_;
     QWidget *settings_;
     QFormLayout *form_ = nullptr;
@@ -91,6 +98,7 @@ private:
     void onPoint(int k, const echem::Point &p);
     void log(const QString &t);
     void redraw();
+    bool eventFilter(QObject *o, QEvent *e) override;   // the steps' heights at the list's width
     void markSteps();
     void showSettle();
     echem::Sequence seq_;
@@ -98,6 +106,10 @@ private:
     QTimer *drawLater_ = nullptr;   // the last points of a burst drawn too (the redraw is throttled)
     bool running_ = false;
     QPushButton *nyquistBtn_ = nullptr, *bodeBtn_ = nullptr;
+    QPushButton *signalBtn_ = nullptr, *tempBtn_ = nullptr;   // the step's plot or its temperatures, once there are any
+    bool tempView_ = false;
+    QVector<echem::TempSensor> sensors_;   // of Point::temps
+    void drawTemperatures();
     int eisView_ = 0;          // 0: automatic (Bode when the Nyquist points sit on one spot), 1: Nyquist, 2: Bode
     int stoppedAt_ = -1;      // the step a stop or refusal ended the run in (-1: none)
     QString stopReason_;

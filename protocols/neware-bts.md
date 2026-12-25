@@ -143,7 +143,7 @@ current f32 26 (mA), capacities and energies f64 at 34, 42, 50, 58 (mA·s, mW·s
 
 The cycle in records and status goes up by one each time a loop step sends the test **back**, not when the loop is left:
 a schedule of blocks of 10 cycles reads (from 0) 0…9 in the first block and starts the second at 9. Cycle and step together
-therefore name one place in the schedule. Checked on one test with six finished blocks and one with a rest first; loops
+therefore name one place in the schedule. Loops
 inside loops are assumed to follow the same rule (none seen).
 
 ## Start of a test: the schedule (7F4A, 7F3A)
@@ -166,18 +166,13 @@ the same 16-byte identifier, which ties the schedule to the channel. Payload of 
 Payload of 7F3A: `00 | identifier 16 | 01 00 | sub-unit u8 | channel u8 | test ID u32`. LibreCycler takes a schedule only when
 every length, number and type is as above (other known step types: one to five settings of a kind byte and four bytes). Nothing else in the traffic tells a test's schedule or total number of cycles; the
 .ndc files BTSServer keeps do not either. The .ndax has it (Step.xml: `Step_Type` 5 with `Start_Step` and `Cycle_Count`, the
-number of times in all; confirmed by the finished blocks of 14 tests).
+number of times in all).
 
 ### Test numbers and schedules
 
 A test number does **not** stand for one schedule: BTS gives the same number to different tests on several channels of a
-unit. In the recordings (33 tests on two units) five numbers were shared by two or three channels; in three of these the
-channels ran different schedules (other step numbers and types: e.g. one at a constant-current charge as step 37, another
-at a CCCV charge as step 4 of its schedule; or a CC against a CCCV charge at the same step), some also on sub-units of the
-same unit. The .ndax files with a shared number say the same: one group of three had schedules of 6, 41 and 46 steps, and
-two pairs started two minutes apart had the same steps at different currents (each set for its cell's mass).
-Another pair (started within a minute, from one schedule file) had the same steps throughout, so equal numbers may mean one
-schedule, but do not have to. A schedule is therefore kept per channel and test, and one channel's .ndax is never used for another's.
+unit. Channels that share a number can run different schedules (other step numbers and types), also on sub-units of the same
+unit; the .ndax files with a shared number say the same. Equal numbers may mean one schedule, but do not have to. A schedule is therefore kept per channel and test, and one channel's .ndax is never used for another's.
 
 ## Naming
 

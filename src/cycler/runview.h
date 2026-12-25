@@ -31,15 +31,21 @@ public:
     QString cell() const { return cellName_.value_or(data_.barcode); }
     const echem::CyclerData &data() const { return data_; }
     echem::CyclerData exportData() const;   // the data with the cell's name
+    void setCyclesInTotal(bool shown, int cycles);   // for a running test whose schedule is not known; 0: unknown
     void setTimeLeft(const QString &text, const QString &tip);
     void renderFindings();
     QString summaryHtml() const { return summary_; }   // for the Summary box at the right
+    enum FileKind { Record, Workbook, Summary };   // .csv, .xlsx, .md
+    bool writeTo(const QString &path, QString *error, FileKind kind) const;
     void saveNative();
     void exportForAi();
     QString aiSummary() const;
     void exportExcel();
 
+    friend class CyclerRemote;
+
 signals:
+    void cyclesInTotalTyped(int cycles);
     void message(const QString &text);
     void summaryChanged();
 
@@ -58,7 +64,8 @@ private:
     QString exportName() const;             // for a file without a path of its own
     QString name_;
     std::optional<QString> cellName_;
-    QLabel *timeLeft_ = nullptr;
+    QLabel *timeLeft_ = nullptr, *totalLabel_ = nullptr;
+    class QLineEdit *total_ = nullptr;
     echem::CyclerData data_;
     echem::CyclerData treeData_;
     double treeMassG_ = 0;
@@ -84,6 +91,8 @@ private:
     bool refSync_ = false;   // the next analysis sets the box even while it has the focus
     int refValue() const, refValueFirst() const;
     int refMode_ = 0;   // 0 after formation, -1 first cycle, >0 the cycle typed
+    QComboBox *tempAgainst_ = nullptr;
+    QWidget *tempSettings_ = nullptr;   // Temperature: against time or per cycle
     QWidget *dqSettings_ = nullptr, *refSettings_ = nullptr;
     QLabel *verdict_ = nullptr;
     QTableWidget *values_ = nullptr;

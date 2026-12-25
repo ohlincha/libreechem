@@ -86,6 +86,8 @@ public:
     virtual QVector<FileCheck> filesToCheck() const;
     // the kinds of measurement the first input takes (File > Open puts such a file here when this page is shown)
     virtual QStringList takes() const;
+    // the page calculates with the temperature this file states (not with one typed here)
+    virtual bool usesTemperatureOf(const QString &path) const { Q_UNUSED(path); return false; }
     echem::Result result() const;
     void setRunIncomplete(bool incomplete);
     QString sample() const;              // the sample's name (typed, else the first file's name)

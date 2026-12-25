@@ -22,26 +22,30 @@ QString cellName(const QString &id, const QString &barcode);   // the name typed
 
 echem::CyclePlan plan(const QString &id);
 void setPlan(const QString &id, const echem::CyclePlan &plan);
-// a file of the test was opened and had no schedule to read: said instead of asking for the file again
-void setNoPlan(const QString &id);
-bool noPlan(const QString &id);
+// cycles in all as typed by the user, for a test whose schedule is not known; 0: unknown
+int cyclesInTotal(const QString &id);
+void setCyclesInTotal(const QString &id, int cycles);
+bool askCycles(QWidget *parent, const QString &id, const QString &where);   // false if cancelled
 
 // asks for the name; false if cancelled. where: "1-6, test 123"
 bool ask(QWidget *parent, const QString &id, const QString &where, const QString &barcode);
 }  // namespace TestStore
 
-// cycles and time left as the overview, the list and the run show them
+// Times of the step and of the test, with the same four labels everywhere: "Step remaining: 1 h 25 min", "Step elapsed: 8 h 44 min",
+// "Test remaining: 41 d", "Test elapsed: 12 d 4 h". What is not known is empty; nothing remains of a test that does not run
 struct LeftText {
-    QString cycles;   // "34 cycles left"
-    QString count;    // "34"
-    QString time;     // "≈ 12 days · 3 Jan"
-    QString tip;      // what it rests on, or why it is not known
-    QString missing;  // running, nothing known: what to do about it, in a few words ("Time left: open the .ndax file")
-    bool halted = false;   // stopped or paused: there is no time left to know
+    QString stepElapsed, stepRemaining, testElapsed, testRemaining;   // the values alone
+    QString cycles;   // remaining: "118"
+    QString end;      // the date of the end, where the estimate is good enough
+    QString stale;    // "not heard for 3 h"; then there is no time
+    QString tip;      // what the estimate rests on
+    bool runs = false;
     LeftText() = default;
     LeftText(const echem::BtsChannelInfo &c, double now);
-    QString line() const;     // both; empty when neither is known
+    QStringList lines() const;   // for the run and the tooltips: the step's times, the test's and the cycles
 };
+QString labelled(const char *label, const QString &value);   // "Test elapsed: 12 d 4 h"; empty without a value
+QString tightUnits(const QString &text);   // "12 d 4 h" as "12d 4h", where there is little room
 
 QString plainTip(const QStringList &lines);   // a tooltip that shows names as typed, never as markup
 QString shortened(const QString &name, int length);

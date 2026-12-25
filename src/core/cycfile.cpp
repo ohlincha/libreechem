@@ -1,4 +1,5 @@
 #include "core/cycfile.h"
+#include "core/xlsxcycler.h"
 
 #include "core/dta.h"
 #include "core/export.h"
@@ -56,16 +57,21 @@ bool writeCyclerCsv(const QString &path, const CyclerData &d, QString *error) {
     meta("active mass (g)", d.activeMassG > 0 ? num(d.activeMassG) : QString());
     meta("nominal capacity (Ah)", d.nominalAh > 0 ? num(d.nominalAh) : QString());
     meta("remarks", d.remarks);
+    if (d.temp.size() == d.size()) meta("temperature measured", d.tempPlace == QLatin1String("cell") ? QStringLiteral("at the cell") : d.tempPlace);
+    if (d.temp.size() == d.size()) meta("thermometer", d.tempSensor);
     const bool temp = d.temp.size() == d.size();
+    const bool humidity = d.humidity.size() == d.size();
+    if (humidity) meta("humidity measured", d.humidityFrom);
     o << "Cycle,Step,Step count,Step type,Time (s),Step time (s),Voltage (V),Current (A),Charge capacity (Ah),"
          "Discharge capacity (Ah),Charge energy (Wh),Discharge energy (Wh)"
-      << (temp ? ",Temperature (°C)" : "") << "\n";
+      << (temp ? ",Temperature (°C)" : "") << (humidity ? ",Humidity (%RH)" : "") << "\n";
     for (int k = 0; k < d.size(); ++k) {
         o << d.cycle.value(k) << ',' << d.step.value(k) << ',' << d.stepCount.value(k) << ',' << kindCode(d.kind.value(k)) << ','
           << num(d.t.value(k)) << ',' << num(d.stepT.value(k)) << ',' << num(d.v[k]) << ',' << num(d.i.value(k)) << ','
           << num(d.qCharge.value(k)) << ',' << num(d.qDischarge.value(k)) << ',' << num(d.eCharge.value(k)) << ','
           << num(d.eDischarge.value(k));
         if (temp) o << ',' << num(d.temp[k]);
+        if (humidity) o << ',' << num(d.humidity[k]);
         o << '\n';
     }
     o.flush();
@@ -92,6 +98,7 @@ bool readCyclerCsv(const QString &path, CyclerData *out, QString *error) {
         return false;
     }
     QStringList cols;
+    int humidity = -1;
     while (!in.atEnd()) {
         line = in.readLine();
         if (line.startsWith(QLatin1String("# "))) {
@@ -103,11 +110,15 @@ bool readCyclerCsv(const QString &path, CyclerData *out, QString *error) {
             else if (k == QLatin1String("started")) d.started = QDateTime::fromString(v, Qt::ISODate);
             else if (k == QLatin1String("active mass (g)")) d.activeMassG = v.toDouble();
             else if (k == QLatin1String("nominal capacity (Ah)")) d.nominalAh = v.toDouble();
+            else if (k == QLatin1String("temperature measured")) d.tempPlace = v == QLatin1String("at the cell") ? QStringLiteral("cell") : v;
+            else if (k == QLatin1String("thermometer")) d.tempSensor = v;
+            else if (k == QLatin1String("humidity measured")) d.humidityFrom = v;
             else if (k == QLatin1String("remarks")) d.remarks = v;
             continue;
         }
         if (cols.isEmpty()) {
             cols = line.split(QLatin1Char(','));
+            humidity = int(cols.indexOf(QStringLiteral("Humidity (%RH)")));
             continue;
         }
         const QStringList p = line.split(QLatin1Char(','));
@@ -129,9 +140,12 @@ bool readCyclerCsv(const QString &path, CyclerData *out, QString *error) {
         d.qDischarge << dbl(9);
         d.eCharge << dbl(10);
         d.eDischarge << dbl(11);
-        if (cols.size() > 12 && p.size() > 12) d.temp << dbl(12);
+        if (cols.size() > 12 && p.size() > 12 && humidity != 12) d.temp << dbl(12);
+        if (humidity >= 12 && p.size() > humidity) d.humidity << dbl(humidity);
     }
     if (d.temp.size() != d.size()) d.temp.clear();
+    if (d.humidity.size() != d.size()) d.humidity.clear();
+    d.checkTemperatures();
     if (d.isEmpty()) {
         if (error) *error = QStringLiteral("%1 has no records.").arg(QFileInfo(path).fileName());
         return false;
@@ -142,7 +156,8 @@ bool readCyclerCsv(const QString &path, CyclerData *out, QString *error) {
 
 bool isCyclerFile(const QString &path) {
     const QString s = QFileInfo(path).suffix().toLower();
-    return s == QLatin1String("nda") || s == QLatin1String("ndax") || s == QLatin1String("csv") || s == QLatin1String("ndc");
+    return s == QLatin1String("nda") || s == QLatin1String("ndax") || s == QLatin1String("csv") || s == QLatin1String("ndc") ||
+           s == QLatin1String("xlsx");
 }
 
 // A data .ndc from BTS's own folder (file type 1), read with the same shared snapshot reader as Listen; versions 11-17
@@ -195,9 +210,10 @@ static bool readNdcFile(const QString &path, CyclerData *out, QString *error) {
 bool readCyclerFile(const QString &path, CyclerData *out, QString *error) {
     const QString s = QFileInfo(path).suffix().toLower();
     if (s == QLatin1String("nda") || s == QLatin1String("ndax")) return readNeware(path, out, error);
+    if (s == QLatin1String("xlsx")) return readCyclerXlsx(path, out, error);
     if (s == QLatin1String("csv")) return readCyclerCsv(path, out, error);
     if (s == QLatin1String("ndc")) return readNdcFile(path, out, error);
-    if (error) *error = QStringLiteral("%1: not a cycler file this program reads (.nda, .ndax, .ndc, .csv).").arg(QFileInfo(path).fileName());
+    if (error) *error = QStringLiteral("%1: not a cycler file this program reads (.nda, .ndax, .xlsx, .ndc, .csv).").arg(QFileInfo(path).fileName());
     return false;
 }
 
@@ -256,11 +272,14 @@ bool writeCyclerXlsx(const QString &path, const CyclerData &d, const CyclingDeta
                QStringLiteral("mA"), QStringLiteral("mAh"), QStringLiteral("mAh"), QStringLiteral("mWh"), QStringLiteral("mWh")};
     const bool temp = d.temp.size() == d.size();
     if (temp) t.columns << QStringLiteral("Temperature"), t.units << QStringLiteral("°C");
+    const bool humidity = d.humidity.size() == d.size();
+    if (humidity) t.columns << QStringLiteral("Humidity"), t.units << QStringLiteral("%RH");
     for (int k = 0; k < d.size(); ++k) {
         Row row{double(d.cycle.value(k)), double(d.step.value(k)), stepName(d.kind.value(k)), opt(d.t.value(k)), opt(d.stepT.value(k)),
                 opt(d.v[k]), opt(d.i.value(k), 1e3), opt(d.qCharge.value(k), 1e3), opt(d.qDischarge.value(k), 1e3),
                 opt(d.eCharge.value(k), 1e3), opt(d.eDischarge.value(k), 1e3)};
         if (temp) row << opt(d.temp[k]);
+        if (humidity) row << opt(d.humidity[k]);
         t.rows << row;
     }
     f.tables << c << t;

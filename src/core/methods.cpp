@@ -205,8 +205,8 @@ Findings checkBlockingCell(const EisData &e, const Intercept &x) {
                                    "page. For a liquid, press the cell together firmly and check the electrodes."));
     if (x.bulkArc)
         out << make(Finding::Note,
-                    QStringLiteral("Bulk resistance read at the end of the arc (%1 Ω at %2 Hz), where the blocking line begins.")
-                        .arg(x.r, 0, 'g', 4).arg(x.f, 0, 'g', 3));
+                    QStringLiteral("Bulk resistance read at the end of the arc (%1 Ω%2), where the blocking line begins.")
+                        .arg(x.r, 0, 'g', 4).arg(e.noFrequency ? QString() : QStringLiteral(" at %1 Hz").arg(x.f, 0, 'g', 3)));
     if (!x.crossing) {
         int k = 0;
         for (int i = 0; i < s.freq.size(); ++i)
@@ -223,7 +223,8 @@ Findings checkBlockingCell(const EisData &e, const Intercept &x) {
                         QStringLiteral("The spectrum only approaches the real axis (−Z''/Z' = %1 at its closest): the "
                                        "resistance is read at the nearest point and may be too high by a few per cent.")
                             .arg(ratio, 0, 'f', 2),
-                        QStringLiteral("Fit R0-p(R1,Q1)-Q2 or R0-Q1 to cross-check, or measure to a higher frequency."));
+                        e.noFrequency ? QStringLiteral("Measure to a higher frequency.")
+                                      : QStringLiteral("Fit R0-p(R1,Q1)-Q2 or R0-Q1 to cross-check, or measure to a higher frequency."));
     }
     // blocking electrodes: the low-frequency end must be capacitive
     const int lowest = int(std::min_element(s.freq.begin(), s.freq.end()) - s.freq.begin());
@@ -243,7 +244,7 @@ Findings checkBlockingCell(const EisData &e, const Intercept &x) {
                     QStringLiteral("Use stainless-steel (or gold) electrodes and an inert electrolyte; check for a short "
                                    "through the separator."));
     // the reading frequency is in the cable-dominated range
-    if (std::isfinite(x.f) && x.r > 0.1 / (2 * kPi * x.f * kStrayCapacitance))
+    if (!e.noFrequency && std::isfinite(x.f) && x.r > 0.1 / (2 * kPi * x.f * kStrayCapacitance))
         out << make(Finding::Warning,
                     QStringLiteral("The resistance (%1 Ω) is read at %2 Hz, where the cables' capacitance already matters.")
                         .arg(x.r, 0, 'g', 3).arg(x.f, 0, 'g', 3),
@@ -254,6 +255,201 @@ Findings checkBlockingCell(const EisData &e, const Intercept &x) {
                     QStringLiteral("The resistance is below 0.5 Ω, where leads and contacts add a large share."),
                     QStringLiteral("Stack more layers (and use the slope), or use a cell with a smaller area."));
     return out;
+}
+
+double interceptError(const EisData &e, const Intercept &x) {
+    if (!e.noFrequency || !(x.r > 0)) return 0;
+    // the resistance lies between its neighbours in the sweep: half their distance; and where the axis is not reached,
+    // the part of Z' that a line through the point at the blocking line's slope would take off
+    const Spectrum &s = e.s;
+    const int n = int(s.z.size());
+    int k = 0;
+    for (int i = 0; i < n; ++i)
+        if (std::abs(s.freq[i] - x.f) < std::abs(s.freq[k] - x.f)) k = i;
+    double err = 0;
+    for (int j : {k - 1, k + 1})
+        if (j >= 0 && j < n) err = std::max(err, std::abs(s.z[j].real() - x.r) / 2);
+    if (!x.crossing && !x.bulkArc) {
+        const int j = k + 1 < n && s.freq[k + 1] < s.freq[k] ? k + 1 : k - 1;
+        if (j >= 0 && j < n && s.z[j].imag() != s.z[k].imag()) {
+            const double slope = (s.z[j].real() - s.z[k].real()) / (s.z[j].imag() - s.z[k].imag());
+            err = std::max(err, 2 * std::abs(slope * s.z[k].imag()));   // twice: the line bends towards the axis
+        }
+    }
+    return err;
+}
+
+namespace {
+// the checks of a spectrum that need no frequency; without them the full ones
+Findings checkAnySpectrum(const EisData &e) {
+    if (!e.noFrequency) return checkSpectrum(e, linKK(e.s));
+    Findings out;
+    for (const QString &a : e.meta.assumptions) out << make(Finding::Note, a);
+    if (e.s.z.size() < 10)
+        out << make(Finding::Warning, QStringLiteral("Only %1 points.").arg(e.s.z.size()), QStringLiteral("Measure at least 5 points per decade over the frequency range."));
+    out << make(Finding::Note,
+                QStringLiteral("No frequencies in the export. Drift, noise and cables not checked."),
+                QStringLiteral("Open the .DTA file or export the Bode panel, too."));
+    return out;
+}
+}  // namespace
+
+// ------------------------------------------------------------------ circle through an arc
+
+namespace {
+struct Circle {
+    bool ok = false;
+    double cx = 0, cy = 0, r = 0, rms = 0, left = 0, right = 0, leftErr = 0, rightErr = 0;
+};
+// least squares on the distances from the circle (Gauss–Newton from the algebraic fit)
+Circle fitCircle(const QVector<double> &x, const QVector<double> &y) {
+    Circle c;
+    const int n = int(x.size());
+    if (n < 5) return c;
+    double mx = 0, my = 0;
+    for (int k = 0; k < n; ++k) mx += x[k] / n, my += y[k] / n;
+    double suu = 0, svv = 0, suv = 0, su = 0, sv = 0;
+    for (int k = 0; k < n; ++k) {
+        const double u = x[k] - mx, v = y[k] - my, q = u * u + v * v;
+        suu += u * u, svv += v * v, suv += u * v, su += u * q / 2, sv += v * q / 2;
+    }
+    const double det = suu * svv - suv * suv;
+    if (!(std::abs(det) > 1e-12 * suu * svv)) return c;   // a straight line
+    const double uc = (su * svv - sv * suv) / det, vc = (sv * suu - su * suv) / det;
+    c.cx = mx + uc, c.cy = my + vc, c.r = std::sqrt(uc * uc + vc * vc + (suu + svv) / n);
+    double inv[3][3] = {};
+    for (int it = 0; it < 50; ++it) {
+        double A[3][3] = {}, b[3] = {};
+        for (int k = 0; k < n; ++k) {
+            const double dx = x[k] - c.cx, dy = y[k] - c.cy, d = std::max(std::hypot(dx, dy), 1e-300);
+            const double j[3] = {-dx / d, -dy / d, -1}, e = d - c.r;
+            for (int p = 0; p < 3; ++p) {
+                b[p] -= j[p] * e;
+                for (int q = 0; q < 3; ++q) A[p][q] += j[p] * j[q];
+            }
+        }
+        const double D = A[0][0] * (A[1][1] * A[2][2] - A[1][2] * A[2][1]) - A[0][1] * (A[1][0] * A[2][2] - A[1][2] * A[2][0]) +
+                         A[0][2] * (A[1][0] * A[2][1] - A[1][1] * A[2][0]);
+        if (!(std::abs(D) > 1e-14 * n * n * n)) return c;
+        for (int p = 0; p < 3; ++p)
+            for (int q = 0; q < 3; ++q) {
+                const int a0 = (q + 1) % 3, a1 = (q + 2) % 3, b0 = (p + 1) % 3, b1 = (p + 2) % 3;
+                inv[p][q] = (A[a0][b0] * A[a1][b1] - A[a0][b1] * A[a1][b0]) / D;
+            }
+        double s[3] = {};
+        for (int p = 0; p < 3; ++p)
+            for (int q = 0; q < 3; ++q) s[p] += inv[p][q] * b[q];
+        c.cx += s[0], c.cy += s[1], c.r += s[2];
+        if (std::abs(s[0]) + std::abs(s[1]) + std::abs(s[2]) < 1e-10 * std::abs(c.r)) break;
+    }
+    double sse = 0;
+    for (int k = 0; k < n; ++k) sse += std::pow(std::hypot(x[k] - c.cx, y[k] - c.cy) - c.r, 2);
+    c.rms = std::sqrt(sse / n);
+    if (!(c.r > std::abs(c.cy)) || !std::isfinite(c.r)) return c;   // it does not reach the axis
+    const double h = std::sqrt(c.r * c.r - c.cy * c.cy), s2 = sse / std::max(1, n - 3);
+    c.left = c.cx - h, c.right = c.cx + h;
+    for (int side : {-1, 1}) {
+        const double g[3] = {1, -side * c.cy / h, side * c.r / h};
+        double v = 0;
+        for (int p = 0; p < 3; ++p)
+            for (int q = 0; q < 3; ++q) v += g[p] * inv[p][q] * g[q];
+        (side < 0 ? c.leftErr : c.rightErr) = std::sqrt(std::max(0.0, v * s2));
+    }
+    c.ok = true;
+    return c;
+}
+}  // namespace
+
+ArcCircle arcCircle(const Spectrum &s) {
+    ArcCircle a;
+    QVector<int> idx(s.z.size());
+    for (int i = 0; i < idx.size(); ++i) idx[i] = i;
+    std::sort(idx.begin(), idx.end(), [&s](int p, int q) { return s.freq[p] > s.freq[q]; });
+    QVector<double> x, y;
+    for (int i : idx) {
+        if (x.isEmpty() && !(s.z[i].imag() < 0)) continue;   // the cables' inductance above the arc
+        x << s.z[i].real(), y << -s.z[i].imag();
+    }
+    const int n = int(x.size());
+    a.why = QStringLiteral("no arc is found");
+    if (n < 6) return a;
+    auto tol = [&](int k) { return 0.01 * std::abs(y[k]) + 1e-4 * std::hypot(x[k], y[k]); };
+    int foot = n - 1;   // where a tail begins, or the last point
+    if (y[n - 1] > y[n - 2] - tol(n - 2))
+        while (foot > 0 && y[foot - 1] <= y[foot] + tol(foot)) --foot;
+    int top = 0;
+    for (int k = 0; k < foot; ++k)
+        if (y[k] > y[top]) top = k;
+    if (foot < 4 || top < 1 || !(y[top] - y[foot] > 0.02 * std::hypot(x[foot], y[foot]))) return a;
+    if (y[foot] > 0.8 * y[top]) {
+        a.why = QStringLiteral("the arc is hardly past its top: its end cannot be read");
+        return a;
+    }
+    // the falling side is used down to a share of the top's height; the others show how much that choice matters
+    QVector<Circle> all;
+    Circle best;
+    int bestN = 0;
+    for (double share : {0.5, 0.35, 0.65, 0.8, 0.0}) {
+        int last = top;
+        while (last < foot && y[last + 1] >= share * y[top]) ++last;
+        if (last < top + 1) continue;
+        const Circle c = fitCircle(x.mid(0, last + 1), y.mid(0, last + 1));
+        if (!c.ok) continue;
+        if (!best.ok) best = c, bestN = last + 1;
+        if (share > 0) all << c;   // down to the foot: only when nothing else is there
+    }
+    if (!best.ok) {
+        a.why = QStringLiteral("no circle can be drawn through the arc");
+        return a;
+    }
+    double dl = 0, dr = 0;
+    for (const Circle &c : all) dl = std::max(dl, std::abs(c.left - best.left)), dr = std::max(dr, std::abs(c.right - best.right));
+    a.left = best.left, a.right = best.right;
+    a.leftErr = std::hypot(best.leftErr, dl), a.rightErr = std::hypot(best.rightErr, dr);
+    // where a tail follows, the arc ends somewhere between the circle's crossing and the tail's foot
+    // (at least 3 % of the arc: fits of the same spectra with the tail in the circuit differ by about that)
+    if (foot < n - 1) a.rightErr = std::hypot(a.rightErr, std::max(std::abs(x[foot] - best.right) / 2, 0.03 * (best.right - best.left)));
+    // the high-frequency side by itself: a second small process there (contacts, a film) moves the crossing away from the
+    // large circle's, which may even lie right of a measured point
+    const Intercept hf = readIntercept(s);
+    if (hf.crossing && !hf.bulkArc) {
+        a.left = hf.rHigh;   // measured
+        a.leftErr = std::max(std::abs(best.left - hf.rHigh) / 2, 0.03 * std::abs(hf.rHigh));   // the cables' inductance moves it
+    } else {
+        const double least = *std::min_element(x.cbegin(), x.cbegin() + top + 1);
+        QVector<double> near;
+        for (double share : {0.4, 0.6, 0.8, 1.0}) {
+            int last = 0;
+            while (last < top && y[last] < share * y[top]) ++last;
+            if (last < 4) continue;
+            const Circle c = fitCircle(x.mid(0, last + 1), y.mid(0, last + 1));
+            if (c.ok && c.left > 0 && c.left < least) near << c.left;
+        }
+        if (best.left > 0 && best.left < least) near << best.left;
+        if (near.isEmpty()) {   // between the axis' origin and the first point: that is all that can be said
+            a.left = least * 0.75;
+            a.leftErr = least * 0.25;
+        } else {
+            const auto [lo, hi] = std::minmax_element(near.cbegin(), near.cend());
+            a.left = near.first();
+            // the spread, and a tenth of the way from the first point: the crossing itself is not measured
+            a.leftErr = std::hypot(std::max(*hi - a.left, a.left - *lo), 0.1 * (least - a.left));
+        }
+    }
+    a.cx = best.cx, a.cy = best.cy, a.radius = best.r;
+    a.residual = best.rms / best.r;
+    a.points = bestN;
+    if (a.residual > 0.05) {
+        a.why = QStringLiteral("the points do not lie on one circle (more than one arc)");
+        return a;
+    }
+    if (!(a.left > 0)) {
+        a.why = QStringLiteral("the circle meets the axis below zero: the high-frequency side is not measured");
+        return a;
+    }
+    a.ok = true;
+    a.why.clear();
+    return a;
 }
 
 // ------------------------------------------------------------------ KCl
@@ -306,11 +502,12 @@ Result cellConstant(const EisData &e, double sigma25, double tempC) {
 
 Result conductivity(const EisData &e, double L, double A, double K, bool bulkArc) {
     Result r;
-    r.findings << checkSpectrum(e, linKK(e.s));
+    r.findings << checkAnySpectrum(e);
     const Intercept x = readIntercept(e.s, bulkArc);
     if (bulkArc && !x.arc)
         r.findings << make(Finding::Note, QStringLiteral("No bulk arc is resolved in the spectrum: the high-frequency intercept is used."));
     r.findings << checkBlockingCell(e, x);
+    const double rErr = interceptError(e, x);
     double sigma = kNaN;
     if (K > 0) {
         sigma = K / x.r;
@@ -335,8 +532,8 @@ Result conductivity(const EisData &e, double L, double A, double K, bool bulkArc
         r.findings << make(Finding::Warning,
                            QStringLiteral("%1 S/cm is outside the range of liquid and polymer electrolytes.").arg(sigma, 0, 'g', 3),
                            QStringLiteral("Check the units of thickness (cm) and area (cm²)."));
-    r.values << Quantity{QStringLiteral("Conductivity"), QStringLiteral("mS/cm"), sigma * 1e3, 0};
-    r.values << Quantity{QStringLiteral("Resistance"), QStringLiteral("Ω"), x.r, 0};
+    r.values << Quantity{QStringLiteral("Conductivity"), QStringLiteral("mS/cm"), sigma * 1e3, x.r > 0 ? sigma * 1e3 * rErr / x.r : 0};
+    r.values << Quantity{QStringLiteral("Resistance"), QStringLiteral("Ω"), x.r, rErr};
     return r;
 }
 
@@ -369,7 +566,7 @@ Result macMullin(const MacMullinInput &in, MacMullinDetail *detail) {
     QVector<QPair<QString, Findings>> perFile;
     for (const Layered &m : in.measurements) {
         const Intercept x = readIntercept(m.data.s);
-        Findings f = checkSpectrum(m.data, linKK(m.data.s));
+        Findings f = checkAnySpectrum(m.data);
         f << checkBlockingCell(m.data, x);
         perFile << qMakePair(fileName(m.data.meta), f);
         layers << m.layers;
@@ -386,6 +583,7 @@ Result macMullin(const MacMullinInput &in, MacMullinDetail *detail) {
         double sum = 0;
         for (double x : res) sum += x;
         rLayer = sum / n / layers[0];
+        for (const Layered &m : in.measurements) rErr = std::max(rErr, interceptError(m.data, readIntercept(m.data.s)) / layers[0]);
         r.findings << make(Finding::Note,
                            QStringLiteral("One stack size only: the resistance includes the contacts between separator and "
                                           "electrodes, so the MacMullin number comes out somewhat too high."),
@@ -653,8 +851,8 @@ Result bruceVincent(const BruceVincentInput &in, BruceVincentDetail *detail) {
         return r;
     }
     // spectra
-    addPrefixed(&r.findings, checkSpectrum(in.before, linKK(in.before.s)), QStringLiteral("Before"));
-    addPrefixed(&r.findings, checkSpectrum(in.after, linKK(in.after.s)), QStringLiteral("After"));
+    addPrefixed(&r.findings, checkAnySpectrum(in.before), QStringLiteral("Before"));
+    addPrefixed(&r.findings, checkAnySpectrum(in.after), QStringLiteral("After"));
     for (const EisData *e : {&in.before, &in.after}) {
         if (e->s.isEmpty()) continue;
         const int lowest = int(std::min_element(e->s.freq.begin(), e->s.freq.end()) - e->s.freq.begin());
@@ -666,18 +864,36 @@ Result bruceVincent(const BruceVincentInput &in, BruceVincentDetail *detail) {
             break;
         }
     }
-    d.fitBefore = fitArcs(c, in.before, &d.fminBefore, &d.fmaxBefore);
-    d.fitAfter = fitArcs(c, in.after, &d.fminAfter, &d.fmaxAfter);
-    if (d.fmaxBefore == 0 || d.fmaxAfter == 0)
+    if (in.before.noFrequency) d.circleBefore = arcCircle(in.before.s);
+    else d.fitBefore = fitArcs(c, in.before, &d.fminBefore, &d.fmaxBefore);
+    if (in.after.noFrequency) d.circleAfter = arcCircle(in.after.s);
+    else d.fitAfter = fitArcs(c, in.after, &d.fminAfter, &d.fmaxAfter);
+    if ((!in.before.noFrequency && d.fmaxBefore == 0) || (!in.after.noFrequency && d.fmaxAfter == 0))
         r.findings << make(Finding::Stop, QStringLiteral("No interface arc found in %1.").arg(d.fmaxBefore == 0 ? "the spectrum before" : "the spectrum after"),
                            QStringLiteral("The interfacial resistance is read from the arc; measure to higher frequency "
                                           "if the arc is cut off."));
-    addPrefixed(&r.findings, checkFit(c, d.fitBefore), QStringLiteral("Fit before"));
-    addPrefixed(&r.findings, checkFit(c, d.fitAfter), QStringLiteral("Fit after"));
+    if (!in.before.noFrequency) addPrefixed(&r.findings, checkFit(c, d.fitBefore), QStringLiteral("Fit before"));
+    if (!in.after.noFrequency) addPrefixed(&r.findings, checkFit(c, d.fitAfter), QStringLiteral("Fit after"));
+    // without frequencies: the circle through the arc in place of the fit
+    auto fromCircle = [&r](const ArcCircle &a, const QString &which, double *rb, double *rbErr, double *ri, double *riErr) {
+        if (!a.ok) {
+            r.findings << make(Finding::Stop, QStringLiteral("%1: %2.").arg(which, a.why),
+                               QStringLiteral("Open the .DTA file or export the Bode panel, too."));
+            return false;
+        }
+        *rb = a.left, *rbErr = a.leftErr;
+        *ri = a.right - a.left, *riErr = std::hypot(a.leftErr, a.rightErr);
+        r.findings << make(*riErr > 0.2 * *ri ? Finding::Warning : Finding::Note,
+                           QStringLiteral("%1: electrolyte %2 ± %3 Ω and interface %4 ± %5 Ω from the circle through the arc.")
+                               .arg(which).arg(*rb, 0, 'g', 4).arg(*rbErr, 0, 'g', 2).arg(*ri, 0, 'g', 4).arg(*riErr, 0, 'g', 2));
+        return true;
+    };
     double ri0Err = 0, rissErr = 0, rb0Err = 0, rbssErr = 0;
-    const bool split0 = splitResistances(in.circuit, d.fitBefore, &d.rb0, &rb0Err, &d.ri0, &ri0Err);
-    const bool split1 = splitResistances(in.circuit, d.fitAfter, &d.rbss, &rbssErr, &d.riss, &rissErr);
-    if (!split0 || !split1 || !(d.ri0 > 0) || !(d.riss > 0) || !(d.rb0 > 0))
+    const bool split0 = in.before.noFrequency ? fromCircle(d.circleBefore, QStringLiteral("Before"), &d.rb0, &rb0Err, &d.ri0, &ri0Err)
+                                              : splitResistances(in.circuit, d.fitBefore, &d.rb0, &rb0Err, &d.ri0, &ri0Err);
+    const bool split1 = in.after.noFrequency ? fromCircle(d.circleAfter, QStringLiteral("After"), &d.rbss, &rbssErr, &d.riss, &rissErr)
+                                             : splitResistances(in.circuit, d.fitAfter, &d.rbss, &rbssErr, &d.riss, &rissErr);
+    if ((!split0 && !in.before.noFrequency) || (!split1 && !in.after.noFrequency) || (split0 && split1 && !(d.ri0 > 0 && d.riss > 0 && d.rb0 > 0)))
         r.findings << make(Finding::Stop,
                            QStringLiteral("The electrolyte and interface resistances could not be read from the fits: the "
                                           "circuit needs a series resistance and one resistance per parallel group, each "
@@ -1321,7 +1537,7 @@ Result stabilityWindow(const WindowInput &in, WindowDetail *detail) {
                                  : (anodic ? QStringLiteral("Stable up to at least") : QStringLiteral("Stable down to at least"));
     r.values << Quantity{name, QStringLiteral("V"), limit, 0};
     if (std::isfinite(wd.onset)) r.values << Quantity{QStringLiteral("Onset (tangent method)"), QStringLiteral("V"), wd.onset, 0};
-    r.values << Quantity{QStringLiteral("Scan rate"), QStringLiteral("mV/s"), rate * 1e3, 0};
+    if (std::isfinite(rate)) r.values << Quantity{QStringLiteral("Scan rate"), QStringLiteral("mV/s"), rate * 1e3, 0};
     return r;
 }
 

@@ -400,6 +400,7 @@ CyclerData btsRecordsToData(QVector<BtsRecord> recs) {
         d.eCharge << r.eCharge;
         d.eDischarge << r.eDischarge;
         d.seq << r.seq;
+        d.atMs << (r.at.isValid() ? r.at.toMSecsSinceEpoch() : 0);
     }
     if (!recs.isEmpty()) d.testId = recs.first().testId;
     return d;

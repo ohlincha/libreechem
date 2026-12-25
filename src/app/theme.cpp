@@ -1,6 +1,13 @@
 #include "app/theme.h"
 #include "app/plot.h"
+#include <QAbstractItemView>
+#include <QLabel>
+#include <QRegularExpression>
+#include <QSignalBlocker>
 #include <QStyleFactory>
+#include <QTextBlock>
+#include <QTextCursor>
+#include <QTextEdit>
 #include <QAction>
 #include <QActionGroup>
 #include <QMenu>
@@ -14,6 +21,7 @@
 #include <QFile>
 #include <QFontDatabase>
 #include <QPalette>
+#include <functional>
 
 static Theme g_theme = Theme::dark();
 static QString g_uiFamily, g_monoFamily;
@@ -113,12 +121,88 @@ QString Theme::resolve(const QString& name) {
 #endif
 }
 
+// A change of the theme in the running window: colours of the old theme written into texts (html), style sheets, items
+// and plotted series become the same colours of the new one. All widgets of both programs, in this one place.
+static void renewColours(const Theme &was, const Theme &now) {
+    QHash<QRgb, QColor> to;
+    const auto add = [&](QColor Theme::*c) { if (!to.contains((was.*c).rgb())) to.insert((was.*c).rgb(), now.*c); };
+    // onAccent is not among them: it is white in the light theme, as the panels are, and no text is written in it
+    for (QColor Theme::*c : {&Theme::text, &Theme::muted, &Theme::faint, &Theme::accent, &Theme::accentHover, &Theme::green, &Theme::second,
+                             &Theme::adminAccent, &Theme::warn, &Theme::bad, &Theme::bg, &Theme::panel, &Theme::panel2, &Theme::border, &Theme::border2})
+        add(c);
+    const auto colour = [&](const QColor &c) {
+        if (!c.isValid()) return c;
+        const auto it = to.constFind(c.rgb() | 0xff000000);
+        if (it == to.cend()) return c;
+        QColor n = *it;
+        n.setAlpha(c.alpha());
+        return n;
+    };
+    const auto inText = [&](const QString &s) {
+        static const QRegularExpression re(QStringLiteral("#([0-9a-fA-F]{2})?([0-9a-fA-F]{6})\\b"));
+        QString out;
+        qsizetype end = 0;
+        for (auto i = re.globalMatch(s); i.hasNext();) {
+            const auto m = i.next();
+            const QColor c(QLatin1Char('#') + m.captured(2)), n = colour(c);
+            out += s.mid(end, m.capturedStart() - end) + (n == c ? m.captured() : QLatin1Char('#') + m.captured(1) + n.name().mid(1));
+            end = m.capturedEnd();
+        }
+        return out + s.mid(end);
+    };
+    for (QWidget *w : QApplication::allWidgets()) {
+        if (!w->styleSheet().isEmpty())
+            if (const QString s = inText(w->styleSheet()); s != w->styleSheet()) w->setStyleSheet(s);
+        if (auto *l = qobject_cast<QLabel *>(w)) {
+            if (l->text().contains(QLatin1String("style=")))
+                if (const QString s = inText(l->text()); s != l->text()) l->setText(s);
+        } else if (auto *p = qobject_cast<Plot *>(w)) {
+            p->renewColours(colour);
+        } else if (auto *e = qobject_cast<QTextEdit *>(w)) {   // not setHtml: the place in the text and the history stay
+            struct Piece { int from, to; QColor c; };
+            QVector<Piece> pieces;
+            for (QTextBlock b = e->document()->begin(); b.isValid(); b = b.next())
+                for (auto i = b.begin(); !i.atEnd(); ++i) {
+                    const QTextFragment f = i.fragment();
+                    if (!f.charFormat().hasProperty(QTextFormat::ForegroundBrush)) continue;
+                    const QColor c = f.charFormat().foreground().color(), n = colour(c);
+                    if (n != c) pieces << Piece{f.position(), f.position() + f.length(), n};
+                }
+            for (const Piece &x : pieces) {
+                QTextCursor cur(e->document());
+                cur.setPosition(x.from);
+                cur.setPosition(x.to, QTextCursor::KeepAnchor);
+                QTextCharFormat f;
+                f.setForeground(x.c);
+                cur.mergeCharFormat(f);
+            }
+        } else if (auto *v = qobject_cast<QAbstractItemView *>(w); v && v->model()) {
+            const QSignalBlocker quiet(v);   // a colour is not an edit
+            const std::function<void(const QModelIndex &)> walk = [&](const QModelIndex &parent) {
+                for (int r = 0; r < v->model()->rowCount(parent); ++r) {
+                    for (int c = 0; c < v->model()->columnCount(parent); ++c) {
+                        const QModelIndex x = v->model()->index(r, c, parent);
+                        const QVariant f = v->model()->data(x, Qt::ForegroundRole);
+                        if (!f.isValid()) continue;
+                        const QColor old = f.value<QBrush>().color(), n = colour(old);
+                        if (n != old) v->model()->setData(x, QBrush(n), Qt::ForegroundRole);
+                    }
+                    walk(v->model()->index(r, 0, parent));
+                }
+            };
+            walk({});
+        }
+    }
+}
+
 void Theme::apply(QApplication* app, const QString& name0) {
     // one look on every system: Windows 11's own style ignores parts of the stylesheet (selected rows, grid lines, scroll bars)
     static bool styled = false;
     if (!styled) app->setStyle(QStyleFactory::create(QStringLiteral("Fusion"))), styled = true;
     const QString name = resolve(name0);
+    const Theme was = g_theme;
     g_theme = name == "light" ? light() : dark();
+    if (was.name != g_theme.name) renewColours(was, g_theme);
     // bundled fonts (SIL OFL); if they can't be loaded the system fonts are used
     static bool fontsLoaded = false;
     for (const char* f : {"Inter-Regular", "Inter-Medium", "Inter-SemiBold", "Inter-Bold"}) {

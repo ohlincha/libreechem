@@ -97,6 +97,33 @@ bool runSweepRates(Instrument &inst, const Step &s, double ocp, const std::funct
     return true;
 }
 
+bool WithTemperature::run(const Step &s, double ocp, const std::function<void(const Point &)> &onPoint, const std::atomic_bool &stop,
+                          QString *error) {
+    return in_.run(
+        s, ocp,
+        [&](const Point &p0) {
+            Point p = p0;
+            for (const TempSensor &q : now_()) {
+                if (!std::isfinite(q.celsius)) continue;
+                int k = 0;
+                while (k < seen_.size() && seen_[k].key != q.key) ++k;
+                if (k == seen_.size()) seen_ << q;
+                seen_[k] = q;   // (a corrected place or name counts for the whole step)
+                while (p.temps.size() <= k) p.temps << kNaN;
+                p.temps[k] = q.celsius;
+                if (std::isfinite(q.humidity)) {
+                    while (p.humidity.size() <= k) p.humidity << kNaN;
+                    p.humidity[k] = q.humidity;
+                }
+                if (q.probes.isEmpty()) continue;
+                if (p.probes.size() <= k) p.probes.resize(k + 1);
+                p.probes[k] = q.probes;
+            }
+            onPoint(p);
+        },
+        stop, error);
+}
+
 EisData toSpectrum(const QVector<Point> &pts, const Meta &meta) {
     EisData e;
     e.meta = meta;
@@ -165,6 +192,73 @@ bool writeDta(const QString &path, const Step &s, const QVector<Point> &pts, con
     if (aborted) o << "EXPERIMENTABORTED\tTOGGLE\tT\tExperiment Aborted\r\n";   // the run was stopped: incomplete
     if (std::isfinite(ocp)) o << "EOC\tQUANT\t" << g(ocp) << "\tOpen Circuit (V)\r\n";
     if (std::isfinite(s.tempC)) o << "TEMP\tQUANT\t" << num(s.tempC) << "\tTemperature (°C)\r\n";
+    // thermometers: last columns of the tables (Temp as in the vendor's files, Temp2, ...; the one at the cell first), and
+    // for each its place, name, mean and range here. TEMP above is what was set, never what was measured.
+    QVector<int> tCol;
+    for (int rank = 0; rank < 3; ++rank)   // at the cell, in the room, inside a reader's box
+        for (int k = 0; k < s.sensors.size(); ++k)
+            if ((s.sensors[k].internal ? 2 : s.sensors[k].atCell ? 0 : 1) == rank &&
+                std::any_of(pts.begin(), pts.end(), [k](const Point &p) { return std::isfinite(p.temps.value(k, kNaN)); }))
+                tCol << k;
+    QString tName, tUnit;
+    for (int c = 0; c < tCol.size(); ++c) {
+        const TempSensor &q = s.sensors[tCol[c]];
+        QVector<double> all;
+        for (const Point &p : pts) all << p.temps.value(tCol[c], kNaN);
+        const TemperatureMean t = temperatureMean(all);
+        const QString no = c ? QString::number(c + 1) : QString();
+        o << "TEMP" << no << "PLACE\tLABEL\t" << (q.internal ? "reader" : q.atCell ? "cell" : "room") << "\tThermometer Place\r\n";
+        o << "TEMP" << no << "SENSOR\tLABEL\t" << QString(q.name).simplified() << "\tThermometer\r\n";
+        o << "TEMP" << no << "MEAN\tQUANT\t" << num(t.mean) << "\tMean Temperature (°C)\r\n";
+        o << "TEMP" << no << "MIN\tQUANT\t" << num(t.lowest) << "\tLowest Temperature (°C)\r\n";
+        o << "TEMP" << no << "MAX\tQUANT\t" << num(t.highest) << "\tHighest Temperature (°C)\r\n";
+        tName += QStringLiteral("\tTemp") + no;
+        tUnit += QStringLiteral("\tdeg C");
+    }
+    // a thermocouple reader's probe inputs, as sent: columns Probe1, Probe2 (unit #), beside the probes' temperatures
+    // above. They are no temperatures: nothing here reads them as such
+    QVector<QPair<int, int>> pCol;   // sensor, input
+    for (int k : std::as_const(tCol))
+        for (int n = 0; n < 2; ++n)
+            if (std::any_of(pts.begin(), pts.end(), [&](const Point &p) { return p.probes.value(k).size() > n; })) {
+                pCol << qMakePair(k, n);
+                tName += QStringLiteral("\tProbe%1").arg(pCol.size());
+                tUnit += QStringLiteral("\t#");
+            }
+    // relative humidity, of the thermometers that have it: the last columns, with the place and name of each
+    QVector<int> hCol;
+    for (int k : std::as_const(tCol)) {
+        QVector<double> all;
+        for (const Point &p : pts)
+            if (const double v = p.humidity.value(k, kNaN); std::isfinite(v)) all << v;
+        if (all.isEmpty()) continue;
+        hCol << k;
+        const QString no = hCol.size() > 1 ? QString::number(hCol.size()) : QString();
+        const auto [lo, hi] = std::minmax_element(all.cbegin(), all.cend());
+        o << "HUMIDITY" << no << "PLACE\tLABEL\t" << (s.sensors[k].atCell ? "cell" : "room") << "\tHumidity Sensor Place\r\n";
+        o << "HUMIDITY" << no << "SENSOR\tLABEL\t" << QString(s.sensors[k].name).simplified() << "\tHumidity Sensor\r\n";
+        o << "HUMIDITY" << no << "MIN\tQUANT\t" << num(*lo) << "\tLowest Humidity (%RH)\r\n";
+        o << "HUMIDITY" << no << "MAX\tQUANT\t" << num(*hi) << "\tHighest Humidity (%RH)\r\n";
+        tName += QStringLiteral("\tHumidity") + no;
+        tUnit += QStringLiteral("\t%RH");
+    }
+    tName += QStringLiteral("\r\n"), tUnit += QStringLiteral("\r\n");
+    auto tEnd = [&](const Point &p) {
+        QString l;
+        for (int k : tCol) {
+            const double v = p.temps.value(k, kNaN);
+            l += QLatin1Char('\t') + QString::number(std::isfinite(v) ? v : kNoTemp, 'f', 2);
+        }
+        for (const auto &[k, n] : pCol) {
+            const QVector<int> v = p.probes.value(k);
+            l += QLatin1Char('\t') + QString::number(v.size() > n ? v[n] : kNoProbe);
+        }
+        for (int k : std::as_const(hCol)) {
+            const double v = p.humidity.value(k, kNaN);
+            l += QLatin1Char('\t') + QString::number(std::isfinite(v) ? v : kNoHumidity, 'f', 1);
+        }
+        return l + QStringLiteral("\r\n");
+    };
     if (std::isfinite(s.conc)) o << "CONC\tQUANT\t" << num(s.conc) << "\tConcentration (" << s.concUnit << ")\r\n";
     switch (s.kind) {
     case Technique::Eis:
@@ -250,37 +344,37 @@ bool writeDta(const QString &path, const Step &s, const QVector<Point> &pts, con
     for (const QString &l : lines) o << "\t" << l << "\r\n";
     if (s.kind == Technique::Eis) {
         o << "ZCURVE\tTABLE\r\n";
-        o << "\tPt\tTime\tFreq\tZreal\tZimag\tZsig\tZmod\tZphz\tIdc\tVdc\tIERange\r\n";
-        o << "\t#\ts\tHz\tohm\tohm\tV\tohm\t°\tA\tV\t#\r\n";
+        o << "\tPt\tTime\tFreq\tZreal\tZimag\tZsig\tZmod\tZphz\tIdc\tVdc\tIERange" << tName;
+        o << "\t#\ts\tHz\tohm\tohm\tV\tohm\t°\tA\tV\t#" << tUnit;
         int k = 0;
         for (const Point &p : pts) {
             const double mod = std::abs(p.z), ph = std::arg(p.z) * 180 / 3.14159265358979323846;
             o << "\t" << k++ << "\t" << g(p.t) << "\t" << g(p.f) << "\t" << g(p.z.real()) << "\t" << g(p.z.imag()) << "\t1\t" << g(mod)
-              << "\t" << g(ph) << "\t" << g(p.i) << "\t" << g(p.v) << "\t" << p.range << "\r\n";
+              << "\t" << g(ph) << "\t" << g(p.i) << "\t" << g(p.v) << "\t" << p.range << tEnd(p);
         }
     } else if (pulsed) {
         o << "CURVE\tTABLE\r\n";
-        o << "\tPt\tT\tVfwd\tVrev\tVstep\tIfwd\tIrev\tIdif\tSig\tAch\tIERange\tOver\r\n";
-        o << "\t#\ts\tV vs. Ref.\tV vs. Ref.\tV vs. Ref.\tA\tA\tA\tV\tV\t#\tbits\r\n";
+        o << "\tPt\tT\tVfwd\tVrev\tVstep\tIfwd\tIrev\tIdif\tSig\tAch\tIERange\tOver" << tName;
+        o << "\t#\ts\tV vs. Ref.\tV vs. Ref.\tV vs. Ref.\tA\tA\tA\tV\tV\t#\tbits" << tUnit;
         int k = 0;
         for (const Point &p : pts)
             o << "\t" << k++ << "\t" << g(p.t) << "\t" << g(p.vf) << "\t" << g(p.vr) << "\t" << g(p.v) << "\t" << g(p.iF) << "\t"
-              << g(p.iR) << "\t" << g(p.i) << "\t0\t0\t" << p.range << "\t" << (p.overload ? "....I......" : "...........") << "\r\n";
+              << g(p.iR) << "\t" << g(p.i) << "\t0\t0\t" << p.range << "\t" << (p.overload ? "....I......" : "...........") << tEnd(p);
     } else if (coul) {
         o << "CURVE\tTABLE\r\n";
-        o << "\tPt\tT\tQ\tVf\tIm\tVu\tSig\tAch\tIERange\tOver\r\n";
-        o << "\t#\ts\tC\tV vs. Ref.\tA\tV\tV\tV\t#\tbits\r\n";
+        o << "\tPt\tT\tQ\tVf\tIm\tVu\tSig\tAch\tIERange\tOver" << tName;
+        o << "\t#\ts\tC\tV vs. Ref.\tA\tV\tV\tV\t#\tbits" << tUnit;
         int k = 0;
         for (const Point &p : pts)
             o << "\t" << k++ << "\t" << g(p.t) << "\t" << g(p.q) << "\t" << g(p.v) << "\t" << g(p.i) << "\t0\t" << g(p.v) << "\t0\t"
-              << p.range << "\t" << (p.overload ? "....I......" : "...........") << "\r\n";
+              << p.range << "\t" << (p.overload ? "....I......" : "...........") << tEnd(p);
     } else {
         // Gamry writes one CURVEn table per cycle for sweeps; one CURVE otherwise
         int cycle = -1, k = 0;
         auto head = [&](int c) {
             o << (s.kind == Technique::Sweep ? QStringLiteral("CURVE%1").arg(c) : QStringLiteral("CURVE")) << "\tTABLE\r\n";
-            o << "\tPt\tT\tVf\tIm\tVu\tSig\tAch\tIERange\tOver\r\n";
-            o << "\t#\ts\tV vs. Ref.\tA\tV\tV\tV\t#\tbits\r\n";
+            o << "\tPt\tT\tVf\tIm\tVu\tSig\tAch\tIERange\tOver" << tName;
+            o << "\t#\ts\tV vs. Ref.\tA\tV\tV\tV\t#\tbits" << tUnit;
         };
         for (const Point &p : pts) {
             if (p.cycle != cycle && (s.kind == Technique::Sweep || cycle < 0)) {
@@ -289,7 +383,7 @@ bool writeDta(const QString &path, const Step &s, const QVector<Point> &pts, con
                 k = 0;
             }
             o << "\t" << k++ << "\t" << g(p.t) << "\t" << g(p.v) << "\t" << g(p.i) << "\t0\t" << g(p.v) << "\t0\t" << p.range << "\t"
-              << (p.overload ? "....I......" : "...........") << "\r\n";
+              << (p.overload ? "....I......" : "...........") << tEnd(p);
         }
         if (pts.isEmpty()) head(1);
     }

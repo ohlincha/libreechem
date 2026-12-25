@@ -18,8 +18,10 @@ public:
     void setChannels(const QVector<echem::BtsChannelInfo> &channels, double now, const QString &empty);
     bool openChannel(const QString &name);
 
+    friend class CyclerRemote;
 
 signals:
+    void cyclesRequested(echem::BtsTestKey key);
     void nameRequested(echem::BtsTestKey key, QString barcode);
     void runRequested(echem::BtsTestKey key);
 

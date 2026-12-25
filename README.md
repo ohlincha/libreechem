@@ -4,7 +4,9 @@ Open software for electrochemistry instruments: **LibreEchem** (potentiostats, t
 **LibreCycler** (battery cyclers, Neware first) and **DTA Converter** (Gamry .DTA files to Excel and CSV). The
 programs share one core and open each other's files.
 
-**Latest release: [0.7.49](https://github.com/ohlincha/libreechem/releases/latest)** (24 December 2026): Neutral example names and wording; nothing else changed. 0.7.48: LibreCycler: every page fits a 1536 × 864 screen; the fade check names only the cycles that are really off, not their neighbours; a channel whose schedule is not known says which file to open for the time left. 0.7.47: One instrument menu at the top left, the same in every program: Files only, the instrument, or the Simulator; choosing never connects (press Connect), and the last choice is selected again next time. LibreCycler: cycles and time left on every channel, channels numbered as in BTS (1-6, cycle-step 216-2), optional cell names (right-click), and a warning when most of the charge passes at constant voltage. 0.7.46: the same look on Windows 11 as elsewhere (selected rows, tables, scroll bars); new LibreEchem icon. 0.7.45: Help ▸ References in LibreEchem and LibreCycler: every method with its source (DOI) and what the program takes from it; LibreCycler's C-rate fit cites Tian et al. 2019 in full. 0.7.44: LibreEchem: a 1010E switched off or unplugged is disconnected with a message; Instrument ▸ Check on a dummy cell opens the check, and a spectrum with an arc uses the AC dummy cell; the method list and the right panel can be widened; "→ result" marks the step the result comes from; no conditioning advice for the transference number. 0.7.43: LibreEchem: the instrument list (Gamry 1010E or Simulator) and Connect at the top left; the dot on Connect shows connected (green), instrument found (amber) or not found (grey); opens in Set up; Windows: connects when Gamry's driver gives no usable device path, and says when the 1010E is off. LibreCycler: BTS history is read also when some records arrive without their test time; File ▸ Open reads .ndc files. 0.7.42: LibreEchem: Instrument ▸ Connect to the Interface 1010E (USB), to the simulator, or Disconnect, from every page. LibreCycler: the reference box shows all of its text, e.g. "After formation (cycle 3)"; Fade draws only the best model and those that fit as well, each named. 0.7.41: Cyclic voltammetry: a click on a legend entry hides or shows a series; the live plot shows each scan rate in its own colour with its rate and cycle; settled or not from the measured peak currents. 0.7.40: The instrument traffic shows in a bar at the bottom of the window; Disconnect after a run frees the 1010E. 0.7.39: LibreCycler's
+**Driving LibreCycler from the command line.** `librecycler-cli COMMAND` (or `LibreCycler --remote COMMAND`) does in the open window what a user can do there, and answers in JSON, for scripts and AI assistants: `librecycler-cli channels`, `librecycler-cli open test.ndax`, `librecycler-cli export test.xlsx`. `librecycler-cli help` lists the commands. Nothing is sent to the cycler. More in [AGENTS.md](AGENTS.md).
+
+**Latest release: [0.7.50](https://github.com/ohlincha/libreechem/releases/latest)** (25 December 2026): USB thermometer in LibreEchem and in LibreCycler; LibreEchem opens text exports of voltammograms and spectra; LibreCycler opens the Excel exports of the cycler's own software; shorter messages; every setting says what it is of, and durations are written and typed as "8 h 0 min". 0.7.48: LibreCycler: every page fits a 1536 × 864 screen; the fade check names only the cycles that are really off, not their neighbours; a channel whose schedule is not known says which file to open for the time left. 0.7.47: One instrument menu at the top left, the same in every program: No instrument, the instrument, or the Simulator; choosing never connects (press Connect), and the last choice is selected again next time. LibreCycler: cycles and time left on every channel, channels numbered as in BTS (1-6, cycle-step 216-2), optional cell names (right-click), and a warning when most of the charge passes at constant voltage. 0.7.46: the same look on Windows 11 as elsewhere (selected rows, tables, scroll bars); new LibreEchem icon. 0.7.45: Help ▸ References in LibreEchem and LibreCycler: every method with its source (DOI) and what the program takes from it; LibreCycler's C-rate fit cites Tian et al. 2019 in full. 0.7.44: LibreEchem: a 1010E switched off or unplugged is disconnected with a message; Instrument ▸ Check on a dummy cell opens the check, and a spectrum with an arc uses the AC dummy cell; the method list and the right panel can be widened; "→ result" marks the step the result comes from; no conditioning advice for the transference number. 0.7.43: LibreEchem: the instrument list (Gamry 1010E or Simulator) and Connect at the top left; the dot on Connect shows connected (green), instrument found (amber) or not found (grey); opens in Set up; Windows: connects when Gamry's driver gives no usable device path, and says when the 1010E is off. LibreCycler: BTS history is read also when some records arrive without their test time; File ▸ Open reads .ndc files. 0.7.42: LibreEchem: Instrument ▸ Connect to the Interface 1010E (USB), to the simulator, or Disconnect, from every page. LibreCycler: the reference box shows all of its text, e.g. "After formation (cycle 3)"; Fade draws only the best model and those that fit as well, each named. 0.7.41: Cyclic voltammetry: a click on a legend entry hides or shows a series; the live plot shows each scan rate in its own colour with its rate and cycle; settled or not from the measured peak currents. 0.7.40: The instrument traffic shows in a bar at the bottom of the window; Disconnect after a run frees the 1010E. 0.7.39: LibreCycler's
 reference box shows the start of its text; rate fit "failed" when the low-rate capacity is only extrapolated. 0.7.38: LibreCycler
 knows the BTS clock setting (every 6 h) and no longer lists it as unknown; reference box before the first cycle. 0.7.37: calibration
 tables aligned; an uncalibrated current range is named by its full scale with what to do. 0.7.36: Instrument ▸
@@ -66,7 +68,7 @@ the instrument).
 Analysis and measurement in one window: **Set up** a method, **Measure** (the Gamry Interface 1010E, or the built-in
 simulator for practice), **Results** with numbered steps, plots and findings. Every result passes its checks before
 it can be copied or reported, and the findings say what to do when it doesn't. The menu at the top left chooses
-**Files only**, the instrument (selected when it is found on USB; Connect connects) or the **Simulator**.
+**No instrument**, the instrument (selected when it is found on USB; Connect connects) or the **Simulator**.
 
 - Impedance fit (equivalent circuits with R, C, L, CPE, Warburg (semi-infinite, short, open), Gerischer, transmission
   line of porous electrodes (with and without reaction), Havriliak–Negami; presets for common cells; Kramers–Kronig check), conductivity, MacMullin number (stacks of 1, 2, 3
@@ -85,7 +87,8 @@ it can be copied or reported, and the findings say what to do when it doesn't. T
   (diffusion coefficient per pulse), cell constant and instrument check. The methods are listed in groups
   (impedance and transport, voltammetry and steps, batteries, corrosion and kinetics, calibration); each formula is
   checked against its paper or standard by a test.
-- Reads its own files, Gamry .DTA files and CSV. *File ▸ Open* puts a run of its own back into its method as if just
+- Reads its own files, Gamry .DTA files, the text export of Gamry's analysis program (it asks for what the export
+  leaves out, such as the scan rate) and CSV. *File ▸ Open* puts a run of its own back into its method as if just
   measured, and any other file into the method for its kind; a file of the wrong kind in an input says where it
   belongs. A CV run steps through several scan rates in one file; Gamry's one file per rate works too. An overloaded
   rate stops, is kept apart, and the faster rates are skipped.
@@ -109,12 +112,12 @@ Command line checker (`echemcheck`, every method): `--summary FILE…` (the chec
 `--conductivity`, `--macmullin`, `--bv`, `--window`, `--cv`, `--ca`, `--cp`, `--gcd`, `--cell-constant`, `--instrument`,
 `--corrosion`, `--rde`, `--mott-schottky`, `--kinetics`, `--drt`, `--arrhenius`, `--cdl`, `--electron-transfer`,
 `--pulse`, `--anson`, `--gitt`; `--simulate KEY DIR` writes the files of any Set up sequence run in the simulator;
-`echemcheck` alone lists the options.
+`--thermometers` lists the USB thermometers with three readings of each. `echemcheck` alone lists the options.
 
 ## LibreCycler
 
-Battery cycling tests: open a Neware file (.ndax, .nda: BTS 7, 8 and 9) or LibreCycler's own record and read the
-verdict, the values and the findings.
+Battery cycling tests: open a Neware file (.ndax, .nda: BTS 7, 8 and 9, or the client's Excel export with its
+record sheet) or LibreCycler's own record and read the verdict, the values and the findings.
 
 - Capacity and coulombic and energy efficiency per cycle (cells that start with a charge or with a discharge),
   retention and fade per cycle with its uncertainty, cycles to 80 %, first-cycle loss, mean voltages and hysteresis.
@@ -128,13 +131,14 @@ verdict, the values and the findings.
   grey marks rest. Fill height shows voltage within the step limits or the observed range. Protection has an amber
   border, and stale tiles show the time since data last arrived. Double-click a tile to open its live run.
   On the BTS PC, BTS's own files fill in each test's history from before listening began, automatically and
-  read-only; elsewhere, open a matching .ndax to add step limits and fill missing records by record number. File ▸ Replay a capture
+  read-only; elsewhere, a matching .ndax adds step limits and fills missing records by record number. File ▸ Replay a capture
   plays recorded pcapng files. [Neware BTS message format](protocols/neware-bts.md)
-- Channels are named as in BTS (1-6; cycle-step 216-2). Right-click a tile or tab ▸ Name cell… gives the cell of that test
-  a name, used in every export. Cycles and time left are estimated from the test's schedule (from its .ndax, or heard when
-  the test is started while listening) and the duration of its last cycles.
+- Channels are named as in BTS (1-6). Right-click a tile or tab ▸ Name cell… gives the cell of that test
+  a name, used in every export. Time remaining of the running step is
+  estimated from the test's last cycles; type the cycles in total once (right-click the tile, or on the run's page) for
+  the time remaining of the whole test. A test started while listening needs neither: its schedule is heard.
 - A warning when most of the charge goes in at constant voltage: retention may then be resistance, not lost material.
-- The menu at the top left chooses Files only, the cycler or the Simulator (one cell, or an eight- or 24-channel cycler).
+- The menu at the top left chooses No instrument, the cycler or the Simulator (one cell, or an eight- or 24-channel cycler).
 
 ![LibreCycler overview of an eight-channel simulated unit](docs/librecycler-listen.png)
 
@@ -167,6 +171,15 @@ Command line (`dtaconvert`; on macOS inside the app: `/Applications/DTA Converte
 dtaconvert convert [--xlsx] [--csv | --csv-semicolon] [--out FOLDER] [--overwrite] FILE|FOLDER ...
 dtaconvert info FILE
 ```
+
+## USB thermometer
+
+Read with a real sensor on Linux; on Windows and macOS not tried yet.
+
+LibreEchem and LibreCycler each: A USB thermometer (USB 0c45:7401, 7402 or 7403) is found by itself, its reading shown in the bar at the bottom and logged with the measurement. It measures the air beside the cell, not the cell. A sensor inside the stick warms itself by a few degrees: use a short USB extension cable; the offset corrects the rest. A thermocouple reader's probe (7403) is a sensor of its own, at the cell unless set otherwise. It reads above 0 °C only and is not yet checked against known temperatures: compare it with a thermometer, set the offset. The reader's own temperature never counts as the cell's. Name, place (in the room, or at the cell in its chamber) and offset: Instrument (LibreEchem) or File (LibreCycler) ▸ USB thermometer. Not yet tested with a sensor.
+
+- LibreEchem: the readings of the step beside the live plot, against time in Results (also from the vendor's files with a sensor), and the reading now under a spectrum's Temperature in Set up. Conductivity against temperature uses the mean measured at the cell instead of the value set, and says so.
+- LibreCycler: temperature against time, or per cycle (mean, lowest and highest), also from the cycler's own file with a sensor.
 
 ## Install
 

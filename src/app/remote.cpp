@@ -21,6 +21,9 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
+#include <QPushButton>
+#include <QTableWidget>
+#include <QTextDocumentFragment>
 #include <QLocalServer>
 #include <QLocalSocket>
 #include <QMainWindow>
@@ -55,6 +58,26 @@ QString plain(QString s) {
     return s;
 }
 
+// a tick box that is really there: Qt marks every new cell as checkable, also those without a box
+bool mayTick(const QTableWidgetItem *it) {
+    return (it->flags() & Qt::ItemIsEnabled) && (it->flags() & Qt::ItemIsUserCheckable) && it->data(Qt::CheckStateRole).isValid();
+}
+bool mayType(const QTableWidget *t, const QTableWidgetItem *it) {
+    return (it->flags() & Qt::ItemIsEnabled) && (it->flags() & Qt::ItemIsEditable) && t->editTriggers() != QAbstractItemView::NoEditTriggers;
+}
+bool mayEdit(const QTableWidget *t, const QTableWidgetItem *it) { return mayTick(it) || mayType(t, it); }
+// a list's item as read on the screen: its text, or that of the labels it is made of
+QString itemText(const QListWidget *l, int k) {
+    if (!l->item(k)->text().isEmpty()) return l->item(k)->text();
+    QStringList t;
+    if (const QWidget *w = l->itemWidget(l->item(k))) {
+        QList<const QLabel *> labels;
+        if (const auto *one = qobject_cast<const QLabel *>(w)) labels << one;
+        for (const QLabel *x : w->findChildren<QLabel *>()) labels << x;
+        for (const QLabel *x : labels) t << (x->textFormat() == Qt::RichText ? QTextDocumentFragment::fromHtml(x->text()).toPlainText() : x->text()).simplified();
+    }
+    return t.join(QLatin1Char(' '));
+}
 QString kind(const QWidget *w) {
     if (qobject_cast<const QCheckBox *>(w)) return QStringLiteral("check");
     if (qobject_cast<const QRadioButton *>(w)) return QStringLiteral("radio");
@@ -65,6 +88,7 @@ QString kind(const QWidget *w) {
     if (qobject_cast<const QPlainTextEdit *>(w) || qobject_cast<const QTextEdit *>(w)) return QStringLiteral("textarea");
     if (qobject_cast<const QTabBar *>(w)) return QStringLiteral("tabs");
     if (qobject_cast<const QListWidget *>(w)) return QStringLiteral("list");
+    if (qobject_cast<const QTableWidget *>(w)) return QStringLiteral("table");
     return {};
 }
 
@@ -75,7 +99,7 @@ QString valueOf(const QWidget *w) {
     if (auto *p = qobject_cast<const QPlainTextEdit *>(w)) return p->toPlainText();
     if (auto *t = qobject_cast<const QTextEdit *>(w)) return t->toPlainText();
     if (auto *b = qobject_cast<const QTabBar *>(w)) return b->tabText(b->currentIndex());
-    if (auto *l = qobject_cast<const QListWidget *>(w)) return l->currentItem() ? l->currentItem()->text() : QString();
+    if (auto *l = qobject_cast<const QListWidget *>(w)) return l->currentItem() ? itemText(l, l->currentRow()) : QString();
     return {};
 }
 
@@ -392,8 +416,30 @@ QJsonObject RemoteControl::handle(const QJsonObject &req) {
             if (auto *lw = qobject_cast<QListWidget *>(w)) {   // selectable items only (headings left out)
                 QJsonArray items;
                 for (int k2 = 0; k2 < lw->count() && k2 < 200; ++k2)
-                    if (lw->item(k2)->flags() & Qt::ItemIsSelectable) items << lw->item(k2)->text();
+                    if (lw->item(k2)->flags() & Qt::ItemIsSelectable) items << itemText(lw, k2);
                 c[QStringLiteral("items")] = items;
+            }
+            if (auto *b = qobject_cast<QPushButton *>(w); b && b->menu()) c[QStringLiteral("items")] = menuTree(b->menu()->actions());
+            if (auto *t = qobject_cast<QTableWidget *>(w)) {
+                if (t->objectName().isEmpty()) {   // a name to set its cells by
+                    int no = 1;
+                    while (root->findChild<QWidget *>(QStringLiteral("table%1").arg(no))) ++no;
+                    t->setObjectName(QStringLiteral("table%1").arg(no));
+                    c[QStringLiteral("name")] = t->objectName();
+                }
+                QJsonArray columns, rows, editable;
+                for (int x = 0; x < t->columnCount(); ++x) columns << (t->horizontalHeaderItem(x) ? t->horizontalHeaderItem(x)->text() : QString());
+                for (int y = 0; y < t->rowCount() && y < 200; ++y) {
+                    QJsonArray row;
+                    for (int x = 0; x < t->columnCount(); ++x) {
+                        const QTableWidgetItem *it = t->item(y, x);
+                        row << (it ? it->text() : QString());
+                        if (it && mayEdit(t, it)) editable << QJsonArray{y + 1, x + 1};
+                    }
+                    rows << row;
+                }
+                c[QStringLiteral("columns")] = columns, c[QStringLiteral("rows")] = rows;
+                if (!editable.isEmpty()) c[QStringLiteral("editable")] = editable;   // [row, column], from 1
             }
             if (auto *si = qobject_cast<SiSpinBox *>(w); si && !si->warning().isEmpty()) c[QStringLiteral("warning")] = si->warning();
             if (!w->isEnabled()) c[QStringLiteral("enabled")] = false;
@@ -422,6 +468,18 @@ QJsonObject RemoteControl::handle(const QJsonObject &req) {
             }
             auto *b = qobject_cast<QAbstractButton *>(w);
             if (!b) return fail(QStringLiteral("not a button"));
+            if (auto *pb = qobject_cast<QPushButton *>(w); pb && pb->menu()) {   // its menu's entry, without opening the menu
+                const QString item = plain(req.value(QStringLiteral("item")).toString());
+                for (QAction *a : pb->menu()->actions())
+                    if (!a->isSeparator() && !a->menu() && !item.isEmpty() && plain(a->text()) == item) {
+                        if (!a->isEnabled()) return fail(QStringLiteral("that menu item is disabled"));
+                        QTimer::singleShot(0, this, [pa = QPointer<QAction>(a)] {
+                            if (pa) pa->trigger();
+                        });
+                        return ok();
+                    }
+                return fail(QStringLiteral("this button has a menu: name one of its items in \"item\""));
+            }
             // after the answer: a dialog it opens must not hold the socket
             QTimer::singleShot(0, this, [p] {
                 if (auto *b2 = qobject_cast<QAbstractButton *>(p.data())) b2->click();
@@ -436,9 +494,17 @@ QJsonObject RemoteControl::handle(const QJsonObject &req) {
             });
             return ok();
         }
+        if (auto *t = qobject_cast<QTableWidget *>(w)) {
+            QTableWidgetItem *it = t->item(req.value(QStringLiteral("row")).toInt() - 1, req.value(QStringLiteral("column")).toInt() - 1);
+            if (!it) return fail(QStringLiteral("no such cell; \"row\" and \"column\" count from 1"));
+            if (v.isBool() ? !mayTick(it) : !mayType(t, it)) return fail(QStringLiteral("that cell cannot be changed"));
+            if (v.isBool()) it->setCheckState(v.toBool() ? Qt::Checked : Qt::Unchecked);
+            else it->setText(v.isDouble() ? QString::number(v.toDouble(), 'g', 12) : v.toString());
+            return ok();
+        }
         if (auto *lw = qobject_cast<QListWidget *>(w)) {
-            for (int j = 0; j < lw->count(); ++j)
-                if ((lw->item(j)->flags() & Qt::ItemIsSelectable) && plain(lw->item(j)->text()) == plain(v.toString())) {
+            for (int j = 0; j < lw->count(); ++j)   // by its text, or its place from 1 (two steps may read the same)
+                if ((lw->item(j)->flags() & Qt::ItemIsSelectable) && (v.isDouble() ? j + 1 == v.toInt() : plain(itemText(lw, j)) == plain(v.toString()))) {
                     QPointer<QListWidget> pl = lw;
                     QTimer::singleShot(0, this, [pl, j] {
                         if (!pl) return;
@@ -511,6 +577,15 @@ QJsonObject RemoteControl::handle(const QJsonObject &req) {
             return ok();
         }
         return fail(QStringLiteral("cannot set this control"));
+    }
+    if (cmd == QLatin1String("texts")) {   // what the window says beside its controls: numbers, findings, checks
+        QJsonArray t;
+        for (const QLabel *l : activeWindow()->findChildren<QLabel *>())
+            if (l->isVisible() && !l->text().isEmpty())
+                t << (Qt::mightBeRichText(l->text()) ? QTextDocumentFragment::fromHtml(l->text()).toPlainText() : l->text());
+        QJsonObject o = ok();
+        o[QStringLiteral("texts")] = t;
+        return o;
     }
     if (cmd == QLatin1String("menu")) {
         QStringList path;

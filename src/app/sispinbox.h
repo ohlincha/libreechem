@@ -4,6 +4,8 @@
 // "0.1", "100m", "1,5 mV". The value itself stays in the unit the field was made with (setSuffix(" mV") keeps mV),
 // so code using value()/setValue() is unchanged. A number typed without a unit is in that unit. Units that take no
 // prefix (min, h, %, °C, cm², g) are written with no trailing zeros only.
+// Durations (fields in h, min or s) are written "8 h 0 min", "1 min 30 s" and read so, too: "8 h", "90 s"; a bare number is
+// in the unit of the field.
 #include <QDoubleSpinBox>
 #include <cmath>
 
@@ -41,5 +43,6 @@ private:
     QString suffix_;          // as given, with its leading space
     QString base_;            // the unit without prefix ("V", "Hz"); empty: no prefixes
     QString extra_;           // what follows the unit (" rms")
+    double timeUnit_ = 0;     // a duration: the field's unit in seconds; 0: no duration
     double scale_ = 1;        // the field's unit in base units (mV: 1e-3)
 };

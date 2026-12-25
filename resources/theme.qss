@@ -152,6 +152,7 @@ QWidget#todayPanel { background: {{bg}}; border-left: 1px solid {{border}}; }
 QLabel[role="section"] { color: {{muted}}; font-size: 11px; font-weight: 600; }
 QPushButton[chip="true"][small="true"] { min-height: 26px; max-height: 26px; padding: 0 10px; border-radius: 13px; font-size: 13px; }
 QWidget#sidePanel QDoubleSpinBox, QWidget#sidePanel QSpinBox, QWidget#sidePanel QComboBox, QWidget#sidePanel QLineEdit { min-height: 30px; max-height: 34px; }
+QWidget#sidePanel QWidget[compact="true"] QDoubleSpinBox, QWidget#sidePanel QWidget[compact="true"] QSpinBox, QWidget#sidePanel QWidget[compact="true"] QComboBox { min-height: 26px; }
 QWidget#sidePanel QPushButton[ghost="true"] { min-height: 30px; }
 QWidget#runSettings QDoubleSpinBox, QWidget#runSettings QSpinBox, QWidget#runSettings QComboBox, QWidget#runSettings QLineEdit { min-height: 30px; max-height: 34px;
     font-size: 14px; padding: 0 8px; border-radius: 8px; }
@@ -215,6 +216,7 @@ QTabWidget#runTabs::pane { border: 0; border-top: 1px solid {{border}}; }
 QTabBar#runSelector::tab, QTabBar#runPlots::tab {
     background: {{panel}}; color: {{muted}}; padding: 6px 12px; border-bottom: 2px solid transparent;
 }
+QTabBar#runPlots::tab { padding: 6px 7px; }   /* ten tabs beside Save / export on a 1366-pixel screen */
 QTabBar#runSelector::tab:selected, QTabBar#runPlots::tab:selected {
     background: {{panel2}}; color: {{text}}; border-bottom-color: {{accent}};
 }

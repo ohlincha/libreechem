@@ -19,6 +19,15 @@ Plot::Plot(QWidget *parent) : QWidget(parent) {
     setAutoFillBackground(false);
 }
 
+void Plot::renewColours(const std::function<QColor(const QColor &)> &to) {
+    for (Series &s : m_s) {
+        s.color = to(s.color);
+        for (QColor &c : s.pointColor) c = to(c);
+        for (QColor &c : s.legendColors) c = to(c);
+    }
+    update();
+}
+
 void Plot::setSeries(const QVector<Series> &s) {
     m_s = s;
     QSet<QString> labels;   // a hidden label stays hidden only while a series still carries it

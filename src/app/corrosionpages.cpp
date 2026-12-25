@@ -1,4 +1,5 @@
 // The corrosion and electrode-kinetics pages (see core/corrosion.h).
+#include "app/exportquestion.h"
 #include "app/corrosionpages.h"
 
 #include "core/corrosion.h"
@@ -167,6 +168,7 @@ public:
                 spectra << loadImpedance(path);
                 curves << Curve{};
             } else {
+                askAboutExports(table->window(), {path});
                 curves << loadCurve(path);
                 spectra << EisData{};
             }

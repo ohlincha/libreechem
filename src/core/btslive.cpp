@@ -439,6 +439,21 @@ const BtsStatus *btsReading(const BtsChannelInfo &c) {
     return nullptr;
 }
 
+double btsTestSeconds(const BtsChannelInfo &c) {
+    const auto sure = [](const BtsStatus &s) { return s.testTime > 0 && s.testTime <= kMaxTestSeconds && s.stepTime <= s.testTime + 1; };
+    if (!c.testId) return NAN;
+    if (c.records > 0 && c.recordReading.testId == c.testId && sure(c.recordReading)) return c.recordReading.testTime;
+    return c.hasStatus && c.status.testId == c.testId && sure(c.status) ? c.status.testTime : NAN;
+}
+
+QString elapsedText(double seconds) {
+    if (!std::isfinite(seconds) || seconds < 0) return {};
+    const auto min = qint64(seconds / 60), h = min / 60;
+    if (h >= 24) return QStringLiteral("%1 d %2 h").arg(h / 24).arg(h % 24);
+    if (h) return QStringLiteral("%1 h %2 min").arg(h).arg(min % 60);
+    return min ? QStringLiteral("%1 min").arg(min) : QStringLiteral("< 1 min");
+}
+
 BtsTile btsTile(const BtsChannelInfo &c) {
     const BtsStatus *s = btsReading(c);
     if (!s) return BtsTile::NoData;
@@ -479,7 +494,7 @@ std::optional<double> btsVoltageLevel(const BtsChannelInfo &c) {
         return std::isfinite(range.lower) && std::isfinite(range.upper) && range.lower < range.upper;
     };
     auto range = c.voltageLimits.value(reading->step);
-    if (!valid(range)) range = c.observedVoltage;
+    if (!valid(range) && c.chargeEnd && c.dischargeEnd) range = c.observedVoltage;
     if (!valid(range)) return std::nullopt;
     return (std::clamp(reading->v, range.lower, range.upper) - range.lower) / (range.upper - range.lower);
 }
@@ -514,6 +529,16 @@ static void observeVoltage(VoltageRange &range, double v) {
     if (!std::isfinite(v)) return;
     range.lower = std::fmin(range.lower, v);
     range.upper = std::fmax(range.upper, v);
+}
+// before: the direction of the value before this one
+static void observeStep(BtsChannelInfo &c, int &before, CycStep kind, double v) {
+    if (kind != CycStep::Pause) {
+        const int now = isCharge(kind) ? 1 : isDischarge(kind) ? -1 : 0;
+        if (before == 1 && now != 1) c.chargeEnd = true;
+        if (before == -1 && now != -1) c.dischargeEnd = true;
+        before = now;
+    }
+    observeVoltage(c.observedVoltage, v);
 }
 
 void BtsListener::add(const CapturedPacket &p) {
@@ -733,7 +758,15 @@ void BtsListener::record(const BtsRecord &r, quint32 ip, double time) {
     row.ec = r.eCharge;
     row.ed = r.eDischarge;
     row.atMs = r.at.isValid() ? r.at.toMSecsSinceEpoch() : 0;
+    row.heard = time;
+    if (row.atMs) {
+        const qint64 d = qint64(time * 1000) - row.atMs, hour = qint64(time / 3600);
+        auto &c = clocks_[ip];
+        const auto old = c.constFind(hour);
+        if (old == c.constEnd() || d < *old) c[hour] = d;
+    }
     const auto it = t.rows.find(r.seq);
+    if (it != t.rows.end()) row.temp = it->second.temp;   // the file's temperature stays
     const bool duplicate = it != t.rows.end() && !it->second.fromFile;
     if (duplicate) {
         ++stats_.duplicates;   // the unit sends a record again until the PC acknowledges it
@@ -761,7 +794,8 @@ void BtsListener::record(const BtsRecord &r, quint32 ip, double time) {
     }
     c.lastHeardTime = std::max(c.lastHeardTime, time);
     c.records = t.heard;
-    if (!duplicate) observeVoltage(c.observedVoltage, r.v);
+    if (!duplicate && r.seq > c.lastRecordSeq) observeStep(c, c.direction, newareStep(r.stepCode), r.v);
+    else if (!duplicate) observeVoltage(c.observedVoltage, r.v);
     if (duplicate || r.seq < c.lastRecordSeq) return;
     c.lastRecord = r.at;
     c.lastRecordSeq = r.seq;
@@ -780,6 +814,7 @@ void BtsListener::selectTest(BtsChannelInfo &c, quint32 testId) {
     c.lastRecordTime = 0;
     c.recordReading = {};
     c.observedVoltage = {};
+    c.chargeEnd = c.dischargeEnd = false, c.direction = 0;
     c.voltageLimits = testId ? tests_[{c.key, testId}].voltageLimits : StepVoltageLimits{};
 }
 
@@ -796,7 +831,7 @@ void BtsListener::status(const BtsStatus &s, quint32 ip, double time) {
         t.finished = s.stepCode == kNewareEndStep;
         selectTest(c, s.testId);
         c.records = t.heard;
-        if (s.state == BtsRunning && (s.step > 0 || s.stepCode != 0)) observeVoltage(c.observedVoltage, s.v);
+        if (s.state == BtsRunning && (s.step > 0 || s.stepCode != 0)) observeStep(c, c.direction, newareStep(s.stepCode), s.v);
     } else if (s.stepCode == kNewareEndStep && c.testId) {
         tests_[{ck, c.testId}].finished = true;
     } else if (s.state == 0 && s.stepCode == 0) {
@@ -831,6 +866,12 @@ void BtsListener::setPlan(const BtsTestKey &key, const CyclePlan &plan) {
     plans_[key] = plan;
 }
 
+void BtsListener::setCyclesInTotal(const BtsTestKey &key, int cycles) {
+    if (const auto t = tests_.find(key); t != tests_.end()) t->second.leftAt.reset();
+    if (cycles > 0) totals_[key] = cycles;
+    else totals_.erase(key);
+}
+
 CyclePlan BtsListener::plan(const BtsTestKey &key) const {
     const auto it = plans_.find(key);
     return it == plans_.end() ? CyclePlan{} : it->second;
@@ -845,10 +886,11 @@ void BtsListener::addRun(const Test &t, quint32 seq, const Row &row) {
     if (t.runs.isEmpty() || t.runs.last().step != row.step || t.runs.last().kind != row.kind || row.stepT < t.runsStepT) {
         if (!t.runs.isEmpty()) t.runs.last().complete = seq == t.runsLast + 1 && row.kind != CycStep::Pause;   // a pause cuts a step short
         ++t.runsVersion;
-        t.runs << StepRun{row.step, row.kind, 0, false};
+        t.runs << StepRun{row.step, row.kind, 0, false, 0};
         if (t.runs.size() > 40000) t.runs.remove(0, 10000);
     }
     t.runs.last().seconds = row.stepT;
+    t.runs.last().current = std::max(t.runs.last().current, std::abs(row.i));
     t.runsStepT = row.stepT;
     t.runsLast = seq;
 }
@@ -872,7 +914,8 @@ void BtsListener::fillTimeLeft(BtsChannelInfo &c) const {
     const BtsStatus *s = btsReading(c);
     const auto plan = plans_.find({c.key, c.testId});
     c.hasPlan = plan != plans_.end();
-    if (!s || !c.hasPlan) return;
+    if (const auto n = totals_.find({c.key, c.testId}); n != totals_.end()) c.cyclesInTotal = n->second;
+    if (!s) return;
     const BtsTile tile = btsTile(c);
     if (tile == BtsTile::Finished) {
         c.left.state = TimeLeft::Finished;
@@ -885,12 +928,22 @@ void BtsListener::fillTimeLeft(BtsChannelInfo &c) const {
     const QVector<StepRun> &runs = runsOf(t);
     const Test::LeftAt at{s->cycle, s->step, s->stepCode, qint64(s->stepTime / 60), t.runsVersion};
     if (!t.leftAt || !(*t.leftAt == at)) {
-        t.left = timeLeft(plan->second, s->cycle, s->step, newareStep(s->stepCode), s->stepTime, runs);
+        const CycStep kind = newareStep(s->stepCode);
+        t.left = c.hasPlan ? timeLeft(plan->second, s->cycle, s->step, kind, s->stepTime, runs) : TimeLeft{};
+        // no schedule, or one that was changed since: the last cycles tell
+        if (t.left.state == TimeLeft::NoPlan || t.left.state == TimeLeft::NoMatch)
+            if (const TimeLeft x = timeLeftFromCycles(c.cyclesInTotal, s->cycle, s->step, kind, s->stepTime, runs); x.state != TimeLeft::NoPlan)
+                t.left = x;
+        t.stepLeft = stepLeft(s->step, kind, s->stepTime, runs);
         t.leftAt = at;
     }
     c.left = t.left;
+    c.stepLeft = t.stepLeft;
     c.leftFrom = s == &c.status ? c.statusTime : c.lastRecordTime;   // of this reading, also after a stop and restart
-    if ((tile == BtsTile::Stopped || tile == BtsTile::Protected) && c.left.state != TimeLeft::NoMatch) c.left.state = TimeLeft::NotRunning;
+    if ((tile == BtsTile::Stopped || tile == BtsTile::Protected) && c.left.state != TimeLeft::NoMatch) {
+        if (c.left.state != TimeLeft::NoPlan) c.left.state = TimeLeft::NotRunning;
+        c.stepLeft = {};
+    }
 }
 
 const BtsChannelInfo *BtsListener::channel(const BtsChannelKey &k) const {
@@ -912,6 +965,66 @@ quint64 BtsListener::version(const BtsTestKey &k) const {
 QStringList BtsListener::mergedFiles(const BtsTestKey &k) const {
     const auto it = tests_.find(k);
     return it == tests_.end() ? QStringList() : it->second.files;
+}
+
+// the smallest delay (arrival minus the unit's time, ms) heard around that hour of the computer's clock
+std::optional<qint64> BtsListener::delayAt(quint32 ip, qint64 hour) const {
+    const auto c = clocks_.find(ip);
+    std::optional<qint64> d;
+    if (c == clocks_.end()) return d;
+    for (qint64 h = hour - 1; h <= hour + 1; ++h)
+        if (const auto x = c->second.constFind(h); x != c->second.constEnd() && (!d || *x < *d)) d = *x;
+    return d;
+}
+
+// When each record was made, by the computer's clock (its temperature is the nearest reading): the cycler's time plus the
+// smallest delay around that hour. NaN where it is not certain: the test time shows where the cycler's or a file's clock was
+// set (or the test paused), and only a record heard without delay ties the records around it to the computer's clock.
+// A record without the cycler's time counts from its arrival.
+QVector<double> BtsListener::madeAt(quint32 ip, const Test &t) const {
+    constexpr qint64 kNear = 60000;
+    struct Tie { int part = -1; qint64 d = 0; bool late = false; };
+    // part: records without a jump between the cycler's time and the test time; late: a delayed record lies between
+    const qsizetype n = qsizetype(t.rows.size());
+    QVector<double> made(n, std::nan(""));
+    QVector<int> part(n, 0);
+    QVector<Tie> before(n), after(n);
+    QVector<const Row *> rows;
+    rows.reserve(n);
+    Tie tie;
+    double start = std::nan("");
+    int now = 0;
+    for (const auto &kv : t.rows) {
+        const Row &r = kv.second;
+        const qsizetype k = rows.size();
+        rows << &r;
+        if (r.atMs && r.t > 0) {
+            const double s = double(r.atMs) - r.t * 1000;
+            if (std::abs(s - start) > kNear) ++now;
+            start = s;
+        }
+        part[k] = now;
+        if (r.heard > 0 && !r.atMs) made[k] = r.heard * 1000;
+        if (r.heard > 0 && r.atMs) {
+            tie.late = true;
+            if (const auto d = delayAt(ip, qint64(r.heard / 3600)); d && r.heard * 1000 - double(r.atMs + *d) <= kNear) {
+                made[k] = std::min(r.heard * 1000, double(r.atMs + *d));
+                tie = {now, *d};
+            }
+        }
+        before[k] = tie;
+    }
+    tie = {};
+    for (qsizetype k = n; k-- > 0;) {
+        if (std::isfinite(made[k]) && rows[k]->atMs) tie = before[k];
+        after[k] = tie;
+        if (std::isfinite(made[k]) || !rows[k]->atMs) continue;
+        if (rows[k]->heard > 0) tie.late = true;
+        const bool b = before[k].part == part[k], a = after[k].part == part[k];
+        if (a && b ? std::abs(after[k].d - before[k].d) <= kNear : (a || b) && !(rows[k]->heard > 0) && !(a ? after[k] : before[k]).late)
+            made[k] = double(rows[k]->atMs + (a ? after[k].d : before[k].d));
+    }
+    return made;
 }
 
 CyclerData BtsListener::data(const BtsTestKey &k) const {
@@ -937,6 +1050,7 @@ CyclerData BtsListener::data(const BtsTestKey &k) const {
         if (r.cycle != lastCycle || r.step != lastStep || r.stepT < lastStepT) ++count;
         lastCycle = r.cycle, lastStep = r.step, lastStepT = r.stepT;
         d.seq << kv.first;
+        d.atMs << r.atMs;
         d.cycle << r.cycle;
         d.step << r.step;
         d.stepCount << count;
@@ -949,6 +1063,18 @@ CyclerData BtsListener::data(const BtsTestKey &k) const {
         d.qDischarge << r.qd;
         d.eCharge << r.ec;
         d.eDischarge << r.ed;
+    }
+    // temperatures: the file's own where it has any, else one thermometer's
+    const bool own = std::any_of(t.rows.begin(), t.rows.end(), [](const auto &kv) { return std::isfinite(kv.second.temp); });
+    if (own) {
+        for (const auto &kv : t.rows) d.temp << kv.second.temp;
+    } else if (temperatures_ && !temperatures_->isEmpty()) {
+        const TemperatureLog::Series s = temperatures_->best(madeAt(k.ch.ip, t));
+        if (s.found) d.temp = s.celsius, d.tempPlace = s.atCell ? QStringLiteral("cell") : QStringLiteral("room"), d.tempSensor = s.name;
+    }
+    if (temperatures_ && !temperatures_->isEmpty()) {
+        const TemperatureLog::Series s = temperatures_->humidity(madeAt(k.ch.ip, t));
+        if (s.found) d.humidity = s.celsius, d.humidityFrom = s.name + (s.atCell ? QStringLiteral(", at the cell") : QStringLiteral(", room"));
     }
     if (t.fileStarted.isValid()) {
         d.started = t.fileStarted;
@@ -1106,6 +1232,8 @@ bool BtsListener::mergeInto(const BtsTestKey &k, const CyclerData &file, bool by
     Test &t = found->second;
     std::optional<qint64> cycleOffset;
     QVector<double> timeOffsets;
+    const bool dated = file.atMs.size() == n;
+    QVector<qint64> clockOffsets;   // the unit's clock minus the file's times, for the records in both
     int overlap = 0;
     qint64 last = 0;
     for (qsizetype j = 0; j < n; ++j) {
@@ -1126,6 +1254,7 @@ bool BtsListener::mergeInto(const BtsTestKey &k, const CyclerData &file, bool by
         // a record heard without its test time reads 0 (12-21, upstairs: such rows among the others put the offsets
         // millions of seconds apart and refused every file); only times heard count
         if (h.t > 0) timeOffsets << h.t - file.t[j];
+        if (dated && h.atMs && file.atMs[j]) clockOffsets << h.atMs - file.atMs[j];
     }
     // the time check needs times: without any (or with one alone among several records in both) only a file named
     // after this test is taken
@@ -1146,6 +1275,18 @@ bool BtsListener::mergeInto(const BtsTestKey &k, const CyclerData &file, bool by
     std::sort(timeOffsets.begin(), timeOffsets.end());
     if (timeOffsets.last() - timeOffsets.first() > 2.0) return false;
     const double tOff = timeOffsets[timeOffsets.size() / 2];
+    std::sort(clockOffsets.begin(), clockOffsets.end());
+    qint64 clockOff = clockOffsets.isEmpty() ? 0 : clockOffsets[clockOffsets.size() / 2];
+    if (dated && clockOffsets.isEmpty() && file.atMs.last()) {
+        // no record in both: the test time tells whether the file has the cycler's clock or the computer's. With neither
+        // its records get no temperature (madeAt)
+        const auto h = std::find_if(t.rows.cbegin(), t.rows.cend(), [](const auto &kv) { return kv.second.heard > 0 && kv.second.atMs && kv.second.t > 0; });
+        if (h != t.rows.cend()) {
+            const double off = (double(h->second.atMs) - h->second.t * 1000) - (double(file.atMs.last()) - (file.t.last() + tOff) * 1000);
+            const auto d = delayAt(k.ch.ip, qint64(h->second.heard / 3600));
+            if (std::abs(off) > 60000 && d && std::abs(off + double(*d)) <= 60000) clockOff = -*d;
+        }
+    }
     const qsizetype start = std::max<qsizetype>(0, n - RowLimit);
     for (qsizetype j = start; j < n; ++j) {
         const qint64 cycle = file.cycle[j];
@@ -1156,11 +1297,14 @@ bool BtsListener::mergeInto(const BtsTestKey &k, const CyclerData &file, bool by
     }
     const auto channel = channels_.find(k.ch);
     forgetFile(k, file.path);
+    int fileDirection = 0;
     for (qsizetype j = start; j < n; ++j) {
         const quint32 seq = quint32(file.seq[j]);
         if (const auto hr = t.rows.find(seq); hr != t.rows.end()) {
             // a record heard without its test time takes the file's
             // (only with an offset from times heard, so it is the same offset later merges find)
+            if (file.temp.size() == file.size()) hr->second.temp = file.temp[j];
+            if (dated && !hr->second.atMs && file.atMs[j]) hr->second.atMs = file.atMs[j] + clockOff;
             if (timed && hr->second.t <= 0 && file.t[j] > 0 &&
                 (!hr->second.fromFile || hr->second.source.endsWith(QStringLiteral(".raw"))))
                 hr->second.t = std::max(0.0, file.t[j] + tOff);
@@ -1178,6 +1322,8 @@ bool BtsListener::mergeInto(const BtsTestKey &k, const CyclerData &file, bool by
         r.qd = file.qDischarge[j];
         r.ec = file.eCharge[j];
         r.ed = file.eDischarge[j];
+        if (file.temp.size() == file.size()) r.temp = file.temp[j];
+        if (dated && file.atMs[j]) r.atMs = file.atMs[j] + clockOff;
         r.source = file.path;
         r.fromFile = true;
         t.rows[seq] = r;
@@ -1186,7 +1332,7 @@ bool BtsListener::mergeInto(const BtsTestKey &k, const CyclerData &file, bool by
             t.windowed = true;
         }
         if (channel != channels_.end() && channel->second.testId == k.testId)
-            observeVoltage(channel->second.observedVoltage, r.v);
+            observeStep(channel->second, fileDirection, r.kind, r.v);
     }
     if (!file.path.isEmpty() && !file.path.endsWith(QStringLiteral(".raw")) && t.files.size() < 64) t.files << file.path;
     if (!file.instrument.isEmpty() || file.activeMassG > 0 || !file.barcode.isEmpty() ||

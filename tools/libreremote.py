@@ -7,6 +7,8 @@ The program must run with --remote (or Settings > Remote control ticked). The wi
   libreremote.py [--program LibreEchem] '{"cmd":"status"}'
   libreremote.py status | list
   libreremote.py click Connect             {"cmd":"click","text":"Connect"}
+  libreremote.py texts                     every label of the window: numbers, findings, checks
+  libreremote.py '{"cmd":"click","text":"Add step","item":"GITT pulses"}'   a button with a menu
   libreremote.py set "Scan rate" 50        {"cmd":"set","label":"Scan rate","value":"50"}
   libreremote.py menu File Open            {"cmd":"menu","path":["File","Open"]}
   libreremote.py open a.DTA b.DTA          {"cmd":"open","files":[absolute paths]}
@@ -55,7 +57,7 @@ def request(args):
     cmd, rest = args[0], args[1:]
     if cmd.startswith("{"):
         return json.loads(cmd)
-    if cmd in ("status", "list"):
+    if cmd in ("status", "list", "texts"):
         return {"cmd": cmd}
     if cmd == "click":
         return {"cmd": "click", "text": " ".join(rest)}

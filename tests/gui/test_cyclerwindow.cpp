@@ -1,12 +1,17 @@
-// LibreCycler's window with the instrument menu: files only at the start, a simulated cell and a simulated cycler, the
+// LibreCycler's window with the instrument menu: no instrument at the start, a simulated cell and a simulated cycler, the
 // choice locked while they run.
+#include "core/zipwriter.h"
 #include "app/instrumentmenu.h"
+#include "app/plot.h"
 #include "app/theme.h"
+#include "app/thermo.h"
 #include "core/btslive.h"
 #include "core/cycfile.h"
 #include "core/cycleplan.h"
 #include "cycler/cyclerwindow.h"
 #include "cycler/livedialog.h"
+#include "cycler/remote.h"
+#include "cycler/remoteclient.h"
 #include "cycler/runview.h"
 #include "cycler/teststore.h"
 
@@ -14,12 +19,14 @@
 #include <QAbstractSpinBox>
 #include <QClipboard>
 #include <QInputDialog>
+#include <QDialogButtonBox>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMenu>
 #include <QPushButton>
 #include <QSettings>
 #include <QStandardPaths>
+#include <QStackedWidget>
 #include <QTabBar>
 #include <QTabWidget>
 #include <QTableWidget>
@@ -28,7 +35,11 @@
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QTreeWidget>
+#include <QMessageBox>
+#include <QTimer>
 #include <QtTest>
+#include "coloursof.h"
+#include "app/theme.h"
 #include <cmath>
 
 using namespace echem;
@@ -69,7 +80,7 @@ class CyclerWindowTest : public QObject {
     }
     static void simulate(CyclerWindow &w, int channels, double speed) {
         w.startSimulatedCycler(channels, speed);
-        QTRY_VERIFY_WITH_TIMEOUT(tile(w, "1-4") && shows(tile(w, "1-4"), "≈"), 60000);
+        QTRY_VERIFY_WITH_TIMEOUT(tile(w, "1-4") && shows(tile(w, "1-4"), "Test remaining: "), 60000);
     }
 
     // a test of n cycles, numbered from first: rest, constant-current charge, rest, discharge
@@ -100,16 +111,27 @@ class CyclerWindowTest : public QObject {
         return d;
     }
 
-    // the laptop's screen is 1536x864; the desktop's bars, the title and the frame take their part of it
-    static constexpr int kWidth = 1520, kHeight = 790;
+    // the screens are 1536x864 and 1366x768; the desktop's bars, the title and the frame take their part of them. The least
+    // width stays well below: other systems' fonts are up to a tenth wider
+    static constexpr int kWidth = 1520, kHeight = 790, kSmallWidth = 1366, kSmallHeight = 700, kWiderFonts = 60;
     static void fits(CyclerWindow &w, const QString &what) {
         QCoreApplication::processEvents();
         const QSize least = w.minimumSizeHint();
-        QVERIFY2(least.width() <= kWidth && least.height() <= kHeight,
+#ifdef Q_OS_LINUX
+        const int most = kSmallWidth - kWiderFonts;
+#else
+        const int most = kSmallWidth;
+#endif
+        QVERIFY2(least.width() <= most && least.height() <= kSmallHeight,
                  qPrintable(QStringLiteral("%1 needs %2x%3").arg(what).arg(least.width()).arg(least.height())));
-        w.resize(kWidth, kHeight);
+        fitsAt(w, what, {kSmallWidth, kSmallHeight});
+        if (!QTest::currentTestFailed()) fitsAt(w, what, {kWidth, kHeight});
+    }
+    static void fitsAt(CyclerWindow &w, const QString &tab, const QSize &size) {
+        const QString what = QStringLiteral("%1 at %2").arg(tab).arg(size.width());
+        w.resize(size);
         QCoreApplication::processEvents();
-        QCOMPARE(w.size(), QSize(kWidth, kHeight));
+        QCOMPARE(w.size(), size);
         for (int k = 0; k < 3; ++k) QCoreApplication::sendPostedEvents(nullptr, QEvent::LayoutRequest);   // a live run's new texts
         // the right panel's fields one under the other, not over each other
         for (auto *f : w.findChild<QWidget *>("sidePanel")->findChildren<QWidget *>()) {
@@ -118,6 +140,13 @@ class CyclerWindowTest : public QObject {
                 if (o != f && o->isVisible() && o->geometry().intersects(f->geometry()))
                     QFAIL(qPrintable(QStringLiteral("%1: fields of the right panel over each other").arg(what)));
             QVERIFY2(f->parentWidget()->rect().contains(f->geometry()), qPrintable(what + ": a field of the right panel is cut"));
+        }
+        for (auto *b : w.findChildren<QTabBar *>("runPlots")) {   // every plot's tab in view
+            if (!b->isVisible()) continue;
+            int end = 0;
+            for (int k = 0; k < b->count(); ++k)
+                if (b->isTabVisible(k)) end = b->tabRect(k).right();
+            QVERIFY2(b->tabRect(0).left() >= 0 && end < b->width(), qPrintable(QStringLiteral("%1: tabs %2 wide in %3").arg(what).arg(b->sizeHint().width()).arg(b->width())));
         }
         // no text cut: labels, buttons, fields and the plot tabs as wide as what they say
         for (auto *c : w.findChildren<QWidget *>()) {
@@ -170,6 +199,37 @@ private slots:
         QVERIFY(!button(w, "measure")->isEnabled());
         QCOMPARE(w.findChild<QTabWidget *>("runTabs")->count(), 2);   // the data stay
     }
+    // Settings > Appearance in the running window: every view's colours as in a window that began in that theme
+    void themeInTheRunningWindow() {
+        const auto open = [](CyclerWindow &w) {
+            w.show();
+            menu(w)->choose(InstrumentMenu::simulatorKey());
+            button(w, "measure")->click();
+            QTRY_VERIFY_WITH_TIMEOUT(menu(w)->isEnabled(), 60000);
+        };
+        const auto views = [](CyclerWindow &w) { return w.findChild<QTabBar *>("runPlots"); };
+        Theme::apply(qApp, "light");
+        QVector<QStringList> light, dark;
+        {
+            CyclerWindow w;
+            open(w);
+            QVERIFY(views(w));
+            for (int v = 0; v < views(w)->count(); ++v) views(w)->setCurrentIndex(v), QTest::qWait(20), light << coloursOf(w);
+        }
+        Theme::apply(qApp, "dark");
+        CyclerWindow w;
+        open(w);
+        for (int v = 0; v < views(w)->count(); ++v) views(w)->setCurrentIndex(v), QTest::qWait(20), dark << coloursOf(w);
+        QVERIFY(dark.size() > 3 && dark.first() != light.first());
+        for (int v = 0; v < views(w)->count(); ++v) {   // changed there and back in each view
+            views(w)->setCurrentIndex(v);
+            QTest::qWait(20);
+            Theme::apply(qApp, "light");
+            QCOMPARE(differ(coloursOf(w), light[v]), QString());
+            Theme::apply(qApp, "dark");
+            QCOMPARE(differ(coloursOf(w), dark[v]), QString());
+        }
+    }
     void simulatedCycler() {
         CyclerWindow w;
         w.show();
@@ -193,7 +253,7 @@ private slots:
             w.show();
             simulate(w, 8, 36000);
             QWidget *t = tile(w, "1-4");
-            QVERIFY(shows(t, "test 204") && shows(t, "cycles left") && !shows(t, "·  "));
+            QVERIFY(shows(t, "Test 204") && shows(t, " remaining: ") && !shows(t, "·  "));
             QVERIFY(!tile(w, "37-1-4"));   // one unit: no unit number
             nameCell(t, {5, 5}, "not kept", false);
             QVERIFY(!shows(tile(w, "1-4"), "not kept"));
@@ -203,9 +263,9 @@ private slots:
             QVERIFY(tile(w, "1-4")->toolTip().contains(name.toHtmlEscaped()) && !tile(w, "1-4")->toolTip().contains("<b>"));
             auto *list = w.findChild<QTableWidget *>("channelList");
             QCOMPARE(list->item(3, 0)->text(), "1-4 · " + name);
-            QVERIFY(QRegularExpression("^\\d+-[1-4]$").match(list->item(3, 3)->text()).hasMatch());
-            QVERIFY(list->item(3, 10)->text().toInt() > 0);
-            QVERIFY(list->item(3, 11)->text().contains("≈"));
+            QVERIFY(QRegularExpression("^\\d+, [1-4]$").match(list->item(3, 3)->text()).hasMatch());
+            QVERIFY(list->item(3, 13)->text().toInt() > 0);
+            QVERIFY(list->item(3, 11)->text().contains(" d"));
 
             button(w, "stop")->click();
             QTRY_VERIFY_WITH_TIMEOUT(menu(w)->isEnabled(), 10000);
@@ -215,7 +275,7 @@ private slots:
             QCOMPARE(tabs->tabText(1), QString("1-4 · " + name).replace("&", "&&"));
             QVERIFY(tabs->tabToolTip(1).contains("Unit 37 · channel 1-4") && tabs->tabToolTip(1).contains("Test 204"));
             auto *run = qobject_cast<RunView *>(tabs->widget(1));
-            QVERIFY(run->findChild<QLabel *>("timeLeft")->text().contains("cycles left"));
+            QVERIFY(run->findChild<QLabel *>("timeLeft")->text().contains(" remaining: "));
             QCOMPARE(run->cell(), name);
             QVERIFY(run->aiSummary().startsWith("# Battery cycling test: " + name));
             // renamed from the tab; a long name is cut in the tab only
@@ -231,7 +291,7 @@ private slots:
         simulate(w, 8, 36000);
         QVERIFY(shows(tile(w, "1-4"), name));
         nameCell(tile(w, "1-4"), {5, 5}, "");
-        QVERIFY(!shows(tile(w, "1-4"), "·"));
+        for (const auto *l : tile(w, "1-4")->findChildren<QLabel *>()) QVERIFY(!l->isVisible() || !l->text().startsWith("·"));
         button(w, "stop")->click();
         QTRY_VERIFY_WITH_TIMEOUT(menu(w)->isEnabled(), 10000);
     }
@@ -315,6 +375,145 @@ private slots:
         QCOMPARE(again.findChild<QTabWidget *>("runTabs")->tabText(1), QStringLiteral("run · A-3"));
     }
 
+    // the cycler's Excel export opens in its own tab; another workbook does not, and nothing is lost
+    void excelExport() {
+        auto book = [this](const QString &name, const QString &rows) {
+            QFile f(home_.filePath(name));
+            if (!f.open(QIODevice::WriteOnly)) return QString();
+            ZipWriter z(&f);
+            z.add("xl/workbook.xml", "<workbook><sheets><sheet name=\"record\" sheetId=\"1\" r:id=\"rId1\"/></sheets></workbook>");
+            z.add("xl/_rels/workbook.xml.rels", "<Relationships><Relationship Id=\"rId1\" Target=\"worksheets/sheet1.xml\"/></Relationships>");
+            z.add("xl/worksheets/sheet1.xml", ("<worksheet><sheetData>" + rows + "</sheetData></worksheet>").toUtf8());
+            z.finish();
+            return f.fileName();
+        };
+        auto row = [](int n, const QStringList &cells) {
+            QString s = QStringLiteral("<row r=\"%1\">").arg(n);
+            for (int c = 0; c < cells.size(); ++c) s += QStringLiteral("<c r=\"%1%2\" t=\"inlineStr\"><is><t>%3</t></is></c>").arg(QChar('A' + c)).arg(n).arg(cells[c]);
+            return s + "</row>";
+        };
+        QString rows = row(1, {"Cycle Index", "Step Index", "Step Type", "Time", "Current(A)", "Voltage(V)", "Capacity(Ah)"});
+        int n = 1;
+        for (int c = 1; c <= 3; ++c)
+            for (int half = 0; half < 2; ++half)
+                for (int k = 0; k < 10; ++k)
+                    rows += row(++n, {QString::number(c), QString::number(half + 1), half ? "CC DChg" : "CC Chg", QStringLiteral("00:%1:00").arg(k, 2, 10, QChar('0')),
+                                      half ? "-0.001" : "0.001", QString::number(3.5 + 0.01 * k), QString::number(1e-3 * k / 60, 'f', 8)});
+        const QString good = book("export.xlsx", rows), other = book("other.xlsx", row(1, {"Name", "Price"}) + row(2, {"a", "b"}));
+        CyclerWindow w;
+        w.show();
+        auto *tabs = w.findChild<QTabWidget *>("runTabs");
+        w.openFiles({good});
+        QCOMPARE(tabs->tabText(tabs->count() - 1), QStringLiteral("export"));
+        auto *run = qobject_cast<RunView *>(tabs->widget(tabs->count() - 1));
+        QVERIFY(run);
+        QCOMPARE(run->exportData().size(), 60);
+        const int count = tabs->count();
+        QString said;
+        QTimer t;
+        connect(&t, &QTimer::timeout, this, [&] {
+            if (auto *b = qobject_cast<QMessageBox *>(QApplication::activeModalWidget())) said = b->text(), b->accept();
+        });
+        t.start(20);
+        w.openFiles({other});
+        QTest::qWait(60);
+        for (auto *l : w.findChildren<QLabel *>()) said += l->text();
+        QCOMPARE(tabs->count(), count);
+        QVERIFY2(said.contains("no record sheet"), qPrintable(said.left(300)));
+    }
+
+    // the tab Temperature: with temperatures only; against time or per cycle; gone again with data that hold none
+    void temperatures() {
+        QSettings().clear();
+        Theme::apply(qApp, "dark");       // the program's own font: a computer without fonts has no usable text widths
+        CyclerData d = cycled(1, 12);
+        QString error;
+        const auto open = [&](CyclerWindow &w, const QString &name) {
+            const QString path = home_.filePath(name);
+            QVERIFY2(writeCyclerCsv(path, d, &error), qPrintable(error));
+            w.openFiles({path});
+        };
+        CyclerWindow w;
+        w.show();
+        const auto run = [&] { return qobject_cast<RunView *>(w.findChild<QTabWidget *>("runTabs")->currentWidget()); };
+        const auto offered = [&] {
+            auto *v = run()->findChild<QTabBar *>("runPlots");
+            return v->isTabVisible(v->count() - 1) && v->tabText(v->count() - 1) == QLatin1String("Temperature");
+        };
+        open(w, "none.csv");
+        QVERIFY(!offered());
+        d.temp.fill(-328, d.size());   // a file without a sensor
+        open(w, "no-sensor.csv");
+        QVERIFY(!offered());
+        for (int k = 0; k < d.size(); ++k) d.temp[k] = 45 + 0.4 * std::sin(k / 40.0) + 0.1 * std::sin(k * 1.7);
+        for (const char *place : {"", "room", "cell"}) {
+            d.tempPlace = QString::fromLatin1(place);
+            open(w, QStringLiteral("temperatures-%1.csv").arg(place));
+            QVERIFY(offered());
+            auto *v = run()->findChild<QTabBar *>("runPlots");
+            v->setCurrentIndex(v->count() - 1);
+            auto *against = run()->findChild<QComboBox *>("temperatureAgainst");
+            QVERIFY(against->isVisible());
+            for (int k = 0; k < 2; ++k) {
+                against->setCurrentIndex(k);
+                emit against->activated(k);
+                fits(w, "temperature");
+                if (QTest::currentTestFailed()) return;
+                const auto s = run()->findChild<Plot *>()->series();
+                QVERIFY(!s.isEmpty());
+                QStringList names;
+                for (const auto &x : s) names << x.label;
+                const QString all = names.join('|');
+                QCOMPARE(all.contains("At the cell"), d.tempPlace == "cell");
+                QCOMPARE(all.contains("Room"), d.tempPlace == "room");
+                if (k == 0) QVERIFY2(all.contains(temperatureText(temperatureMean(d.temp))), qPrintable(all));
+                else QCOMPARE(s[2].pts.size(), 12);
+            }
+        }
+        CyclerData part = run()->data();   // readings for half of the records: said, with the sensor's name
+        for (int k = 0; k < part.size(); k += 2) part.temp[k] = kNaN;
+        part.tempPlace = QStringLiteral("cell"), part.tempSensor = QStringLiteral("chamber");
+        run()->setData(part, {});
+        auto *against = run()->findChild<QComboBox *>("temperatureAgainst");
+        for (int k = 0; k < 2; ++k) {
+            against->setCurrentIndex(k);
+            emit against->activated(k);
+            QString all;
+            for (const auto &x : run()->findChild<Plot *>()->series()) all += x.label + '|';
+            QVERIFY2(all.contains("chamber, at the cell") && all.contains(QStringLiteral("|readings at %1 of %2 records").arg(part.size() / 2).arg(part.size())), qPrintable(all));
+        }
+        CyclerData bare = run()->data();   // the same run without temperatures: another view, the tab gone
+        bare.temp.clear();
+        run()->setData(bare, {});
+        QVERIFY(!offered());
+        QCOMPARE(run()->findChild<QTabBar *>("runPlots")->currentIndex(), 0);
+    }
+
+    // readings are logged while a session runs: not after Stop, after its end, or after a start that failed
+    void temperatureLogEnds() {
+        QTemporaryDir dir;
+        CyclerWindow w;
+        auto *thermo = static_cast<ThermoLabel *>(w.findChild<QLabel *>("thermometer"));
+        const auto log = std::make_shared<TemperatureLog>();
+        w.startSimulatedCycler(8, 100);
+        thermo->setLog(log);   // as for a cycler on the network
+        auto *stop = w.findChild<QPushButton *>("stop");
+        QVERIFY(stop && stop->isEnabled());
+        stop->click();
+        QTRY_VERIFY(!thermo->logging());
+        w.startSimulatedCycler(8, 0);   // as fast as possible: ends by itself
+        thermo->setLog(log);
+        QTRY_VERIFY_WITH_TIMEOUT(!thermo->logging(), 60000);
+        LiveSession::Options o;
+        o.source = LiveSession::Network;
+        o.iface = QStringLiteral("no-such-interface");
+        o.port = 502;
+        o.recordDir = dir.path();
+        QTimer::singleShot(300, qApp, [] { if (QWidget *m = QApplication::activeModalWidget()) m->close(); });
+        w.startSession(o);
+        QVERIFY(!thermo->logging());
+    }
+
     void fitsTheScreen_data() {
         QTest::addColumn<QString>("theme");
         QTest::newRow("dark") << "dark";
@@ -345,10 +544,14 @@ private slots:
             auto *run = qobject_cast<RunView *>(w.findChild<QTabWidget *>("runTabs")->currentWidget());
             QVERIFY(run);
             auto *views = run->findChild<QTabBar *>("runPlots");
+            fits(w, name);
+            for (const QSize &size : {QSize(kSmallWidth, kSmallHeight), QSize(kWidth, kHeight)}) {
             QVector<QRect> first;
             for (int k = 0; k < views->count(); ++k) {
+                if (QTest::currentTestFailed()) return;
+                if (!views->isTabVisible(k)) continue;   // (Temperature, without any)
                 views->setCurrentIndex(k);
-                fits(w, name + ", " + views->tabText(k));
+                fitsAt(w, name + ", " + views->tabText(k), size);
                 if (QTest::currentTestFailed()) return;
                 QVERIFY2(views->width() >= views->sizeHint().width(), qPrintable(name + ": the plot tabs are cut"));
                 // no column of the table of cycles under its scroll bar, no quantity's name cut
@@ -365,11 +568,18 @@ private slots:
                              qPrintable(name + ": " + values->item(r, 0)->text()));
                 // the row under the plot stays where it is
                 QVector<QRect> row;
-                for (auto *c : run->findChild<QWidget *>("runSettings")->findChildren<QWidget *>(Qt::FindDirectChildrenOnly)) row << QRect(c->mapTo(&w, QPoint()), c->size());
+                auto *settings = run->findChild<QWidget *>("runSettings");
+                for (auto *part : settings->findChildren<QWidget *>(Qt::FindDirectChildrenOnly)) {
+                    row << QRect(part->mapTo(&w, QPoint()), part->size());
+                    QVERIFY2(settings->rect().contains(part->geometry()), qPrintable(name + ": the row under the plot is cut"));
+                    if (!qobject_cast<QStackedWidget *>(part))   // (the tab's own settings)
+                        for (auto *c : part->findChildren<QWidget *>(Qt::FindDirectChildrenOnly)) row << QRect(c->mapTo(&w, QPoint()), c->size());
+                }
                 if (first.isEmpty()) first = row;
                 QCOMPARE(row, first);
                 QTest::qWait(shots.isEmpty() ? 0 : 200);
-                shot(w, QStringLiteral("%1-%2").arg(name).arg(k + 1));
+                shot(w, QStringLiteral("%1-%2%3").arg(name).arg(k + 1).arg(size.width() == kSmallWidth ? "-small" : ""));
+            }
             }
         };
         w.openFiles({path});
@@ -401,39 +611,11 @@ private slots:
         if (!shots.isEmpty()) live.grab().save(QStringLiteral("%1/%2-dialog.png").arg(shots, theme));
     }
 
-    // a running test whose schedule is not known: its tile says what to do; a stopped or protected one, one no longer
-    // heard and one with a known schedule do not
+    // a running test whose schedule is not known: its tile asks for nothing, its page says "unknown"
     void scheduleNotKnown_data() {
         QTest::addColumn<QString>("theme");
         QTest::newRow("dark") << "dark";
         QTest::newRow("light") << "light";
-    }
-    // eight channels have larger text: whole at every width too
-    void scheduleNotKnownEightChannels() {
-        QSettings().clear();
-        Theme::apply(qApp, "dark");
-        BtsSimOptions o;
-        o.channels = 8, o.cycles = 30;
-        const QByteArray capture = simulatedBtsCapture(o);
-        QFile f(home_.filePath("eight.pcapng"));
-        QVERIFY(f.open(QIODevice::WriteOnly) && f.write(capture) == capture.size());
-        f.close();
-        TestStore::setSimulated(false);
-        TestStore::setNoPlan(TestStore::id(o.testKey(4)));
-        CyclerWindow w;
-        w.show();
-        w.startReplay(f.fileName(), 72000);
-        QTRY_VERIFY_WITH_TIMEOUT(tile(w, "1-4") && shows(tile(w, "1-4"), "no schedule in the file"), 60000);
-        for (int width = 800; width < 2700; width += 15) {
-            w.resize(width, kHeight);
-            QCoreApplication::processEvents();
-            const int hidden = w.findChild<QScrollArea *>("tileScroll")->horizontalScrollBar()->maximum();
-            QVERIFY2(hidden == 0, qPrintable(QStringLiteral("%1 px at %2, tile %3").arg(hidden).arg(width).arg(tile(w, "1-4")->width())));
-            auto *l = tile(w, "1-4")->findChild<QLabel *>("timeLeftMissing");
-            QVERIFY2(l->fontMetrics().horizontalAdvance(l->text()) <= l->width(), qPrintable(QString::number(width)));
-        }
-        button(w, "stop")->click();
-        QTRY_VERIFY_WITH_TIMEOUT(menu(w)->isEnabled(), 10000);
     }
     void scheduleNotKnown() {
         QFETCH(QString, theme);
@@ -451,37 +633,54 @@ private slots:
         known.channel = btsChannelLabel(o.testKey(3).ch);
         known.testId = int(o.testKey(3).testId);
         TestStore::setPlan(TestStore::id(known), plan);   // as opening its .ndax does
-        TestStore::setNoPlan(TestStore::id(o.testKey(4)));
         CyclerWindow w;
         w.show();
         w.resize(kWidth, kHeight);
         w.startReplay(f.fileName(), 72000);
-        QTRY_VERIFY_WITH_TIMEOUT(tile(w, "1-3") && shows(tile(w, "1-3"), "cycles left") && shows(tile(w, "1-5"), "Protection") &&
-                                     shows(tile(w, "2-4"), "no data"), 60000);
-        const auto missing = [&](const QString &number) {
-            auto *l = tile(w, number)->findChild<QLabel *>("timeLeftMissing");
-            return l->isVisible() ? l->text() : QString();
-        };
-        const QString ask = QStringLiteral("Time left: open the .ndax file");
-        for (const char *n : {"1-2", "1-6", "2-1", "3-8"}) {
-            QCOMPARE(missing(n), ask);
-            auto *l = tile(w, n)->findChild<QLabel *>("timeLeftMissing");
-            QVERIFY(l->width() >= l->sizeHint().width());
-            QVERIFY(tile(w, n)->rect().contains(QRect(l->mapTo(tile(w, n), QPoint()), l->size())));
+        QTRY_VERIFY_WITH_TIMEOUT(tile(w, "1-3") && shows(tile(w, "1-3"), " remaining: ") && shows(tile(w, "1-5"), "Protection") &&
+                                     shows(tile(w, "2-4"), "Not heard for"), 60000);
+        for (const char *n : {"1-1", "1-2", "1-5", "3-8"})
+            for (const char *unit : {" V", " mA"}) QVERIFY2(shows(tile(w, n), unit), n);
+        QTRY_VERIFY(shows(tile(w, "1-2"), " mAh") && shows(tile(w, "1-2"), " mWh"));
+        // the time elapsed, of the step and of the test: running, stopped, protection, not heard
+        QTRY_VERIFY(shows(tile(w, "1-2"), "Step remaining: ") && shows(tile(w, "1-2"), "Step elapsed: ") && shows(tile(w, "1-2"), "Test elapsed: "));
+        QTRY_VERIFY(shows(tile(w, "1-3"), "Test remaining: "));
+        for (const char *n : {"1-5"}) QVERIFY2(shows(tile(w, n), "Test elapsed: ") && !shows(tile(w, n), "remaining"), n);   // protection (stopped and finished: test_btslive)
+        QVERIFY(!shows(tile(w, "2-4"), "elapsed") && !shows(tile(w, "2-4"), "remaining"));
+        for (const char *n : {"1-2", "1-6", "2-1", "3-8"}) {   // no schedule known: nothing is asked for on the tile
+            QVERIFY(!shows(tile(w, n), "ndax") && !shows(tile(w, n), "Time remaining"));
             QCOMPARE(tile(w, n)->height(), tile(w, "1-3")->height());
         }
         // all 24 channels in view
         auto *scroll = qobject_cast<QScrollArea *>(tile(w, "1-2")->window()->findChild<QScrollArea *>("tileScroll"));
         QVERIFY(scroll);
         QVERIFY2(scroll->verticalScrollBar()->maximum() == 0, qPrintable(QStringLiteral("%1 px too high").arg(scroll->verticalScrollBar()->maximum())));
-        QCOMPARE(missing("1-4"), QStringLiteral("Time left: no schedule in the file"));
-        for (const char *n : {"1-1", "1-3", "1-5", "2-4"}) QCOMPARE(missing(n), QString());   // stopped, known, protected, not heard
         const QString shots = qEnvironmentVariable("LIBRECYCLER_SHOTS");
         if (!shots.isEmpty()) QVERIFY(w.grab().save(QStringLiteral("%1/%2-schedule-unknown.png").arg(shots, theme)));
         QTest::mouseDClick(tile(w, "1-2"), Qt::LeftButton);
-        QTRY_COMPARE_WITH_TIMEOUT(w.findChild<QLabel *>("timeLeft")->text(), ask, 5000);
+        auto *left = w.findChild<QLabel *>("timeLeft");
+        QTRY_VERIFY_WITH_TIMEOUT(left->text().startsWith("Step remaining: ") && left->text().contains("\nTest elapsed: "), 5000);
+        auto *total = w.findChild<QLineEdit *>("cyclesInTotal");
+        QVERIFY(total->isVisible() && total->text().isEmpty());
+        QTest::keyClicks(total, "30");
+        QTest::keyClick(total, Qt::Key_Return);
+        QTRY_VERIFY_WITH_TIMEOUT(left->text().contains("Cycles remaining: "), 5000);
+        qInfo().noquote() << left->text();
+        QCOMPARE(TestStore::cyclesInTotal(TestStore::id(o.testKey(2))), 30);
+        QCOMPARE(TestStore::cyclesInTotal(TestStore::id(o.testKey(3))), 0);
+        QTRY_VERIFY(shows(tile(w, "1-2"), " remaining: "));
+        for (int width : {w.minimumSizeHint().width(), 1366, 1536}) {   // nothing of it cut
+            w.resize(width, kHeight);
+            QCoreApplication::processEvents();
+            QCoreApplication::sendPostedEvents();
+            QVERIFY2(left->width() >= left->sizeHint().width() && left->height() >= left->sizeHint().height(), qPrintable(QStringLiteral("%1 px: %2").arg(width).arg(left->text())));
+            QVERIFY(total->width() >= total->fontMetrics().horizontalAdvance("99999") + 8);
+            if (!shots.isEmpty()) QVERIFY(w.grab().save(QStringLiteral("%1/%2-run-total-%3.png").arg(shots, theme).arg(width)));
+        }
+        if (!shots.isEmpty()) QVERIFY(w.grab().save(QStringLiteral("%1/%2-run-unknown.png").arg(shots, theme)));
         // one channel's schedule does not serve another with the same test number
-        QVERIFY(shows(tile(w, "1-2"), "test 202") && shows(tile(w, "1-3"), "test 202"));
+        QVERIFY(shows(tile(w, "1-2"), " · cycle ") && shows(tile(w, "1-2"), " · step "));
+        QVERIFY(shows(tile(w, "1-2"), "Test 202") && shows(tile(w, "1-3"), "Test 202"));
         QVERIFY(TestStore::plan(TestStore::id(o.testKey(2))).isEmpty());
         // the narrowest tiles there are
         w.findChild<QTabWidget *>("runTabs")->setCurrentIndex(0);
@@ -489,16 +688,120 @@ private slots:
             w.resize(width, kHeight);
             QCoreApplication::processEvents();
             QCOMPARE(scroll->horizontalScrollBar()->maximum(), 0);
-            for (const char *n : {"1-2", "1-4"}) {
-                auto *l = tile(w, n)->findChild<QLabel *>("timeLeftMissing");
-                QVERIFY2(l->fontMetrics().horizontalAdvance(l->text()) <= l->width(), qPrintable(QStringLiteral("%1 at %2").arg(l->text()).arg(width)));
-            }
+            QCoreApplication::sendPostedEvents();   // (the layout after a new text)
+            w.grab();
+            for (const char *n : {"1-1", "1-2", "1-3", "1-5", "2-4", "3-8"})
+                for (const auto *l : tile(w, n)->findChildren<QLabel *>())
+                    if (l->property("cut").toBool() || (l->isVisible() && l->minimumSizeHint().width() > 0 && l->width() < l->sizeHint().width()))
+                        QFAIL(qPrintable(QStringLiteral("window %1, tile %2 (%3 px): \"%4\" is cut").arg(width).arg(n).arg(tile(w, n)->width()).arg(l->text())));
         }
         button(w, "stop")->click();
         QTRY_VERIFY_WITH_TIMEOUT(menu(w)->isEnabled(), 10000);
     }
 
     // LIBRECYCLER_SHOTS=folder: pictures of the overview, the list and the tabs, named, in both themes
+    // driven from outside: every control has a command; every command answers, wrong arguments are refused
+    void driven() {
+        QSettings().clear();
+        qputenv("LIBRECYCLER_REMOTE", "librecycler-test-" + QByteArray::number(QCoreApplication::applicationPid()));
+        CyclerWindow w;
+        w.show();
+        CyclerRemote &r = *w.remote();
+        const auto run = [&](const QString &line) {
+            QStringList a = line.split(' ', Qt::SkipEmptyParts);
+            const QString c = a.takeFirst();
+            return r.handle({{"cmd", c}, {"args", QJsonArray::fromStringList(a)}, {"cwd", home_.path()}});
+        };
+        const auto good = [&](const QString &line) {
+            const QJsonObject o = run(line);
+            if (!o["ok"].toBool()) qWarning().noquote() << line << QJsonDocument(o).toJson(QJsonDocument::Compact);
+            return o["ok"].toBool();
+        };
+        const auto covered = [&] { const QStringList l = r.uncovered(); if (!l.isEmpty()) qWarning().noquote() << l.join('\n'); return l.isEmpty(); };
+        QVERIFY(covered());
+        for (const char *c : {"", "nonsense", "help nonsense", "page x", "close", "view Fade", "table", "save a.csv", "export a.xlsx", "copy", "zoom all", "set mass 1", "cyclerange 1 2", "channels", "channel 1-1",
+                              "open", "open not-there.csv", "replay not-there.pcapng", "listen no-such-interface", "simulate 9", "simulate 8 5", "schedule rate -5", "schedule cycles 1.5", "stop", "theme pink", "points x",
+                              "name 1-1 A", "cycles 1-1 5", "picture", "instrument x", "thermometer none place cell"}) {
+            const QJsonObject o = *c ? run(c) : r.handle({});
+            QVERIFY2(!o["ok"].toBool() && !o["error"].toString().isEmpty(), c);
+        }
+        for (const char *c : {"help", "help page methods", "help about", "state", "instrument Simulator", "schedule cycles 20", "tiles", "list", "tiles", "theme light", "points on", "points off", "folder", "name cell A 1", "picture w.png"}) QVERIFY2(good(c), c);
+        QVERIFY(!good("picture w.png") && good("picture w.png --replace"));
+        QCOMPARE(run("schedule")["cycles"].toInt(), 20);
+
+        QVERIFY(good("simulate 8 600"));
+        QVERIFY(!good("simulate 8") && !good("clear") && !good("quit"));
+        const auto channel = [&](const QString &n) { for (const auto &v : run("channels")["channels"].toArray()) if (v.toObject()["channel"].toString() == n) return v.toObject(); return QJsonObject(); };
+        QTRY_VERIFY_WITH_TIMEOUT(!run("channels")["channels"].toArray().isEmpty(), 20000);
+        QString n;
+        const auto heard = [&] {
+            for (const auto &v : run("channels")["channels"].toArray()) if (v.toObject().contains("elapsed_s")) { n = v.toObject()["channel"].toString(); return true; }
+            return false;
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(heard(), 20000);
+        QVERIFY(channel(n).contains("voltage_V") && channel(n).contains("current_mA") && channel(n)["elapsed_s"].isDouble() && channel(n)["elapsed_s"].toDouble() > 0);
+        QVERIFY(good("name " + n + " Cell A"));
+        QCOMPARE(channel(n)["name"].toString(), QString("Cell A"));
+        QVERIFY(!good("cycles " + n + " many"));
+        if (run("cycles " + n + " 200")["ok"].toBool()) QCOMPARE(channel(n)["cycles_in_total"].toInt(), 200);
+        QTRY_VERIFY_WITH_TIMEOUT(run("channel " + n)["ok"].toBool(), 20000);
+        QTRY_VERIFY_WITH_TIMEOUT(run("table")["ok"].toBool(), 20000);
+        QVERIFY(covered());
+        QVERIFY(good("stop"));
+        QTRY_VERIFY_WITH_TIMEOUT(!run("state")["running"].toBool(), 10000);
+        for (const char *c : {"table values", "table cycles", "view Voltage", "zoom 0 1 2 4", "zoom all", "set mass 12", "set reference first", "set reference formation", "set temperature cycle", "copy",
+                              "name page Cell B", "save t.csv", "save t.csv --replace", "export t.xlsx", "export t.md", "close", "page Overview", "clear"}) QVERIFY2(good(c), c);
+        for (const char *f : {"t.csv", "t.xlsx", "t.md"}) QVERIFY(QFileInfo(home_.filePath(f)).size() > 100);
+        QVERIFY(good("open t.csv") && good("open --join t.csv") && covered());
+
+        // over the socket: broken JSON, a command that is too long, a second window
+        QString why;
+        QVERIFY2(r.listen(&why), qPrintable(why));
+        CyclerWindow second;
+        QVERIFY(!second.remote()->listen(&why) && !why.isEmpty());
+        QLocalSocket s;
+        s.connectToServer(cyclerSocketName());
+        s.write("no json\n{\"cmd\":\"state\"}\n");
+        QStringList got;
+        QTRY_VERIFY((s.canReadLine() ? got << QString::fromUtf8(s.readLine()) : got).size() == 2);
+        QVERIFY(got[0].contains("No JSON") && got[1].contains("\"ok\":true"));
+        s.write(QByteArray((1 << 20) + 10, 'x'));
+        QTRY_VERIFY(s.canReadLine());
+        QVERIFY(s.readLine().contains("too long"));
+
+        // nothing is changed under an open dialog
+        QTimer::singleShot(200, this, [&] {
+            QWidget *d = QApplication::activeModalWidget();
+            got = {d ? "open" : "", run("close")["error"].toString(), run("state")["ok"].toBool() ? "yes" : "no"};
+            if (d) d->close();
+        });
+        QMessageBox(QMessageBox::Information, "x", "x", QMessageBox::Ok, &w).exec();
+        QCOMPARE(got, (QStringList{"open", "A dialog is open. Close it first.", "yes"}));
+        QVERIFY(good("quit"));
+        QTRY_VERIFY(!w.isVisible());
+        qunsetenv("LIBRECYCLER_REMOTE");
+    }
+
+    // the dialog "Cycles in total" of the tile's menu: OK keeps the number, Cancel does not
+    void cyclesDialog() {
+        const QString id = QStringLiteral("cycles-dialog-test"), shots = qEnvironmentVariable("LIBRECYCLER_SHOTS");
+        QWidget parent;
+        for (const bool accept : {true, false}) {
+            bool found = false;
+            QTimer::singleShot(200, this, [&] {
+                auto *d = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+                if (!d) return;
+                if (auto *s = d->findChild<QAbstractSpinBox *>()) if (auto *e = s->findChild<QLineEdit *>()) found = true, e->setText(accept ? "150" : "99");
+                if (!found) if (auto *e = d->findChild<QLineEdit *>()) found = true, e->setText(accept ? "150" : "99");
+                if (accept && !shots.isEmpty()) d->grab().save(shots + "/cycles-dialog.png");
+                accept ? d->accept() : d->reject();
+            });
+            QCOMPARE(TestStore::askCycles(&parent, id, "1-6, test 123"), accept);
+            QVERIFY(found);
+            QCOMPARE(TestStore::cyclesInTotal(id), 150);
+        }
+    }
+
     void screenshots() {
         const QString dir = qEnvironmentVariable("LIBRECYCLER_SHOTS");
         if (dir.isEmpty()) QSKIP("LIBRECYCLER_SHOTS not set");

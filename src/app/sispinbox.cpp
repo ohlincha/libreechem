@@ -34,6 +34,14 @@ QString number(double m, int significant) {
     }
     return t == QLatin1String("-0") ? QStringLiteral("0") : t;
 }
+// 28800 -> "8 h 0 min", 90 -> "1 min 30 s"; exact to the millisecond, so that a value read back is the same
+QString timeText(double s) {
+    const qint64 ms = std::llround(s * 1e3), h = ms / 3600000, min = ms / 60000 % 60;
+    const double sec = (ms % 60000) / 1e3;
+    const QString rest = sec > 0 ? QLatin1Char(' ') + number(sec, 5) + QStringLiteral(" s") : QString();
+    if (h) return QStringLiteral("%1 h %2 min").arg(h).arg(min) + rest;
+    return min ? QStringLiteral("%1 min").arg(min) + rest : number(sec, 5) + QStringLiteral(" s");
+}
 }  // namespace
 
 SiSpinBox::SiSpinBox(QWidget *parent) : QDoubleSpinBox(parent) {
@@ -82,7 +90,8 @@ void SiSpinBox::hint(const QString &text) {
         }
         Q_UNUSED(base);
     } else if (!text.trimmed().isEmpty()) {
-        w = QStringLiteral("Not a number%1: type e.g. 100k, 1e5 or 0.5m").arg(base_.isEmpty() ? QString() : QStringLiteral(" in ") + base_);
+        w = timeUnit_ > 0 ? QStringLiteral("Not a duration: type e.g. 8 h 30 min, 90 s or 0.5 h")
+                          : QStringLiteral("Not a number%1: type e.g. 100k, 1e5 or 0.5m").arg(base_.isEmpty() ? QString() : QStringLiteral(" in ") + base_);
         bad = true;
     }
     warning_ = w;
@@ -127,6 +136,8 @@ void SiSpinBox::setSuffix(const QString &suffix) {
     extra_.clear();
     scale_ = 1;
     const QString s = suffix.trimmed();
+    timeUnit_ = s == QLatin1String("h") ? 3600 : s == QLatin1String("min") ? 60 : s == QLatin1String("s") ? 1 : s == QLatin1String("ms") ? 1e-3 : 0;
+    if (timeUnit_ >= 60) setDecimals(12);   // "20 s" in a field of minutes stays 20 s
     const int sp = int(s.indexOf(QLatin1Char(' ')));
     const QString unit = sp < 0 ? s : s.left(sp);
     extra_ = sp < 0 ? QString() : s.mid(sp);
@@ -156,6 +167,8 @@ QString SiSpinBox::si(double v, const QString &baseUnit, int significant) {
 
 QString SiSpinBox::textFromValue(double value) const {
     if (!specialValueText().isEmpty() && value == minimum()) return specialValueText();
+    if (timeUnit_ >= 60 && value >= 0 && value * timeUnit_ >= 1e-3) return timeText(value * timeUnit_);
+    if (timeUnit_ > 0 && value * timeUnit_ >= 60) return timeText(value * timeUnit_);
     if (base_.isEmpty()) return suffix_.isEmpty() ? number(value, 6) : number(value, 6) + suffix_;
     if (value == 0) return QStringLiteral("0") + suffix_;   // zero in the field's own unit: "0 mV"
     return si(value * scale_, base_) + extra_;
@@ -178,6 +191,19 @@ bool SiSpinBox::parse(const QString &text, double *out) const {
     double v = m.captured(1).toDouble(&ok);
     if (!ok) return false;
     QString unit = m.captured(2).trimmed();
+    if (timeUnit_ > 0 && !unit.isEmpty()) {
+        static const QRegularExpression whole(QStringLiteral("^(?:(?:\\d+\\.?\\d*|\\.\\d+)\\s*(?:h|min|s)\\s*)+$")),
+            part(QStringLiteral("(\\d+\\.?\\d*|\\.\\d+)\\s*(h|min|s)"));
+        if (whole.match(t).hasMatch()) {
+            double sum = 0;
+            for (auto i = part.globalMatch(t); i.hasNext();) {
+                const auto p = i.next();
+                sum += p.captured(1).toDouble() * (p.captured(2) == QLatin1String("h") ? 3600 : p.captured(2) == QLatin1String("min") ? 60 : 1);
+            }
+            *out = sum / timeUnit_;
+            return true;
+        }
+    }
     if (base_.isEmpty()) {   // no prefixes: the number, with or without the field's unit
         if (!unit.isEmpty() && unit != suffix_.trimmed()) return false;
         *out = v;
@@ -208,6 +234,8 @@ double SiSpinBox::valueFromText(const QString &text) const {
 QValidator::State SiSpinBox::validate(QString &input, int &) const {
     double v = 0;
     if (parse(input, &v)) return v >= minimum() && v <= maximum() ? QValidator::Acceptable : QValidator::Intermediate;
+    static const QRegularExpression time(QStringLiteral("^[\\d.,\\shmins]*$"));
+    if (timeUnit_ > 0 && time.match(input).hasMatch()) return QValidator::Intermediate;
     // part-way through typing: a number, maybe a prefix, maybe part of the unit
     static const QRegularExpression partial(QStringLiteral("^\\s*[-+]?[\\d.,]*([eE][-+]?\\d*)?\\s*[pnuµmkMG]?\\S*\\s*\\S*$"));
     return partial.match(input).hasMatch() ? QValidator::Intermediate : QValidator::Invalid;

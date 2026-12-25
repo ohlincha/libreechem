@@ -53,6 +53,7 @@ QBrush tileBackground(BtsTile tile, std::optional<double> level, bool stale, con
     const auto shade = [stale](QColor color) { return stale ? dimmed(color) : color; };
     const auto *colors = fillColors(tile);
     if (!colors) return shade(tile == BtsTile::Rest ? restColor : inactiveColor);
+    if (!level) return shade(colors->atLevel);   // the range is not known (yet): one colour, no level
 
     QLinearGradient fill(rect.topLeft(), rect.bottomLeft());
     const double edge = level ? 1 - *level : 1;
@@ -71,14 +72,8 @@ QString reading(double x, int digits, const QString &unit) {
     return std::isfinite(x) ? QStringLiteral("%1 %2").arg(x, 0, 'f', digits).arg(unit) : QStringLiteral("—");
 }
 
-QString duration(double seconds) {
-    if (!std::isfinite(seconds) || seconds < 0) return QStringLiteral("—");
-    const auto s = qint64(seconds);
-    return QStringLiteral("%1:%2:%3").arg(s / 3600).arg(s / 60 % 60, 2, 10, QLatin1Char('0')).arg(s % 60, 2, 10, QLatin1Char('0'));
-}
-
 struct ChannelText {
-    QString number, cell, test, state, cycleStep, type, voltage, current, capacity, energy, time, last, stale;
+    QString number, cell, test, state, cycleStep, place, type, voltage, current, capacity, energy, last, stale;
     BtsTile tile;
     std::optional<double> level;
     LeftText left;
@@ -90,12 +85,13 @@ struct ChannelText {
         const auto *s = btsReading(c);
         state = btsTileName(tile);
         if (tile == BtsTile::Protected) state.prepend(QStringLiteral("⚠ "));
-        if (btsStale(c, now)) stale = QStringLiteral("no data for %1").arg(durationText(now - btsLastHeard(c)));
+        stale = btsStale(c, now) ? QStringLiteral("not heard for %1").arg(elapsedText(now - btsLastHeard(c))) : QString();
         const bool readings = s && tile != BtsTile::NoData && tile != BtsTile::Idle;
         const bool hasStep = readings && s->step > 0;
         const auto kind = s ? newareStep(s->stepCode) : CycStep::Other;
         if (hasStep) {
-            cycleStep = QStringLiteral("%1-%2").arg(s->cycle).arg(s->step);
+            cycleStep = QStringLiteral("%1, %2").arg(s->cycle).arg(s->step);
+            place = QStringLiteral("cycle %1 · step %2").arg(s->cycle).arg(s->step);
             type = s->stepCode == kNewareEndStep ? QStringLiteral("End") : stepName(kind);
         } else {
             cycleStep = dash;
@@ -111,8 +107,7 @@ struct ChannelText {
                                  kind != CycStep::Rest && kind != CycStep::Ocv && kind != CycStep::Pause;
         capacity = accumulated ? reading(registerValue(s->qCharge, s->qDischarge) * 1e3, 3, QStringLiteral("mAh")) : dash;
         energy = accumulated ? reading(registerValue(s->eCharge, s->eDischarge) * 1e3, 3, QStringLiteral("mWh")) : dash;
-        time = hasStep ? duration(s->stepTime) : dash;
-        last = c.lastRecord.isValid() ? c.lastRecord.toString(QStringLiteral("MM-dd HH:mm:ss")) : dash;
+        last = c.lastRecord.isValid() ? QLocale::c().toString(c.lastRecord, QStringLiteral("d MMM HH:mm:ss")) : dash;
     }
 };
 
@@ -132,6 +127,77 @@ protected:
         p.setPen(palette().color(foregroundRole()));
         p.drawText(contentsRect(), Qt::AlignLeft | Qt::AlignVCenter, fontMetrics().elidedText(text(), Qt::ElideRight, contentsRect().width()));
     }
+};
+
+// a text with a shorter form for where it does not fit
+class ShortLabel : public QLabel {
+public:
+    using QLabel::QLabel;
+    void setForms(const QString &text, const QString &less) {
+        if (text == this->text() && less == less_) return;
+        less_ = less;
+        setText(text);
+        updateGeometry();
+    }
+    QSize sizeHint() const override { return {width(text()), QLabel::sizeHint().height()}; }
+    QSize minimumSizeHint() const override { return {std::min(width(less_), width(text())), QLabel::minimumSizeHint().height()}; }
+
+protected:
+    void paintEvent(QPaintEvent *) override {
+        QPainter p(this);
+        p.setPen(palette().color(foregroundRole()));
+        p.drawText(rect(), Qt::AlignLeft | Qt::AlignVCenter, width(text()) <= QWidget::width() ? text() : less_);
+    }
+
+private:
+    int width(const QString &t) const { return fontMetrics().horizontalAdvance(t) + 1; }
+    QString less_;
+};
+
+// Two times: what remains at the left, bold; what has elapsed at the right. Where both do not fit: tighter units, then smaller letters,
+// then the elapsed one is left out (it is in the tooltip). No label is ever cut
+class TimesLabel : public QLabel {
+public:
+    using QLabel::QLabel;
+    void setTimes(const QString &remaining, const QString &elapsed, bool strong = true) {
+        if (remaining == left_ && elapsed == right_ && strong == strong_) return;
+        left_ = remaining, right_ = elapsed, strong_ = strong;
+        setText(remaining.isEmpty() || elapsed.isEmpty() ? remaining + elapsed : remaining + QStringLiteral("  ") + elapsed);
+        update();
+    }
+    QSize minimumSizeHint() const override { return {0, QLabel::minimumSizeHint().height()}; }
+    QSize sizeHint() const override { return {0, QLabel::sizeHint().height()}; }
+
+protected:
+    void paintEvent(QPaintEvent *) override {
+        QPainter p(this);
+        p.setPen(palette().color(foregroundRole()));
+        QString l = left_, r = right_;
+        QFont bold = font(), normal = font();
+        if (strong_) bold.setWeight(QFont::DemiBold);
+        const int full = font().pixelSize();
+        const auto fits = [&](int size) {
+            bold.setPixelSize(size), normal.setPixelSize(size);
+            return QFontMetrics(bold).horizontalAdvance(l) + QFontMetrics(normal).horizontalAdvance(r) + (l.isEmpty() || r.isEmpty() ? 0 : 8) <= width();
+        };
+        bool good = full > 12 && fits(full);   // (small tiles: all with tight units, not some)
+        if (!good) l = tightUnits(l), r = tightUnits(r);
+        for (int size = full; !good && size >= 10; --size) good = fits(size);
+        if (!good && !l.isEmpty()) {
+            r.clear();
+            for (int size = full; !good && size >= 10; --size) good = fits(size);
+        }
+        setProperty("cut", !good);   // (these two for the tests)
+        setProperty("leftOut", r.isEmpty() && !right_.isEmpty());
+        p.setFont(bold);
+        p.drawText(rect(), Qt::AlignLeft | Qt::AlignVCenter, l);
+        p.setFont(normal);
+        p.drawText(rect(), Qt::AlignRight | Qt::AlignVCenter, r);
+    }
+
+private:
+    QString left_, right_;
+    bool strong_ = true;
 };
 } // namespace
 
@@ -154,7 +220,7 @@ public:
         top->setSpacing(6);
         name_ = make<QLabel>(fontSize_ + (compact ? 3 : 5), true);
         cell_ = make<ElidedLabel>(fontSize_ + (compact ? 1 : 2), true);
-        test_ = make<QLabel>(fontSize_ - (compact ? 2 : 3), false);
+        test_ = make<ShortLabel>(fontSize_ - (compact ? 2 : 3), false);
         state_ = make<QLabel>(fontSize_, true);
         cell_->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Preferred);
         top->addWidget(name_);
@@ -163,24 +229,19 @@ public:
         top->addStretch(1);
         top->addWidget(state_);
         layout->addLayout(top, 0, 0, 1, 2);
-        step_ = label(layout, 1, 0, false);
-        time_ = label(layout, 1, 1, false);
+        // the cycle and step beside the test's number; below, the step's time and the test's
+        step_ = fit(layout, 1);
         voltage_ = label(layout, 2, 0, true);
         current_ = label(layout, 2, 1, true);
         capacity_ = label(layout, 3, 0, false);
         energy_ = label(layout, 3, 1, false);
-        cycles_ = label(layout, 4, 0, false);
-        left_ = label(layout, 4, 1, false);
-        missing_ = make<ElidedLabel>(fontSize_, false);   // in the place of both
-        layout->addWidget(missing_, 4, 0, 1, 2);
-        missing_->setObjectName(QStringLiteral("timeLeftMissing"));
-        missing_->setStyleSheet(QStringLiteral("color: %1").arg(staleTextColor.name()));
-        missing_->hide();
-        staleLabel_ = label(layout, 5, 0, true, 2);
-        staleLabel_->hide();
+        elapsed_ = fit(layout, 4);
+        gap_ = label(layout, 5, 0, false);   // instead of the step's line, below: all tiles are equally high
+        gap_->setText(QStringLiteral(" "));
+        gap_->hide();
     }
 
-    void updateText(const ChannelText &c, bool leftRow) {
+    void updateText(const ChannelText &c) {
         const bool stale = !c.stale.isEmpty();
         if (tile_ != c.tile || stale_ != stale || level_ != c.level) {
             tile_ = c.tile;
@@ -191,7 +252,7 @@ public:
         const QString textStyle = stale ? QStringLiteral("color: %1").arg(staleTextColor.name())
                                         : QStringLiteral("color: white");
         if (name_->styleSheet() != textStyle) {
-            for (auto *l : {name_, static_cast<QLabel *>(cell_), test_, step_, time_, voltage_, current_, capacity_, energy_, cycles_, left_, staleLabel_})
+            for (auto *l : {name_, static_cast<QLabel *>(cell_), static_cast<QLabel *>(test_), static_cast<QLabel *>(step_), voltage_, current_, capacity_, energy_, static_cast<QLabel *>(elapsed_)})
                 l->setStyleSheet(textStyle);
         }
         const QString stateStyle = c.tile == BtsTile::Protected ? QStringLiteral("color: %1").arg(protectionColor.name())
@@ -200,29 +261,31 @@ public:
         setLabel(name_, c.number);
         setLabel(cell_, c.cell.isEmpty() ? QString() : QStringLiteral("· ") + c.cell);
         cell_->setVisible(!c.cell.isEmpty());
-        setLabel(test_, QStringLiteral("test %1").arg(c.test));
+        const QString test = QStringLiteral("Test %1").arg(c.test);
+        test_->setForms(c.place.isEmpty() ? test : QStringLiteral("%1 · %2").arg(test, c.place), c.place.isEmpty() ? test : c.place);
         setLabel(state_, c.state);
-        setLabel(step_, c.type.isEmpty() ? c.cycleStep : QStringLiteral("%1  %2").arg(c.cycleStep, c.type));
-        setLabel(time_, c.time);
         setLabel(voltage_, c.voltage);
         setLabel(current_, c.current);
-        setLabel(capacity_, c.capacity);
-        setLabel(energy_, c.energy);
-        setLabel(cycles_, c.left.cycles);
-        setLabel(left_, stale ? c.stale : c.left.time);   // (no time is given for a channel not heard)
-        setLabel(missing_, c.left.missing);
-        // in every tile or in none: they stay equally high
-        for (QLabel *l : {cycles_, left_}) l->setVisible(leftRow && c.left.missing.isEmpty());
-        missing_->setVisible(leftRow && !c.left.missing.isEmpty());
-        setLabel(staleLabel_, c.stale);
-        staleLabel_->setVisible(stale && !leftRow);
+        // the cycler counts both from the start of the step
+        const auto ofStep = [](const QString &t) { return t == QStringLiteral("—") ? t : QStringLiteral("Step: ") + t; };
+        setLabel(capacity_, ofStep(c.capacity));
+        setLabel(energy_, ofStep(c.energy));
+        const QString stepElapsed = labelled("Step elapsed", c.left.stepElapsed), testElapsed = labelled("Test elapsed", c.left.testElapsed);
+        const QString left = !c.left.testRemaining.isEmpty() ? labelled("Test remaining", c.left.testRemaining) : labelled("Cycles remaining", c.left.cycles);
+        // without anything that remains the lines move up, and the two elapsed ones share the last
+        const bool two = !c.left.stepRemaining.isEmpty() || (!stale && !left.isEmpty());
+        step_->setTimes(labelled("Step remaining", c.left.stepRemaining), stepElapsed);
+        step_->setVisible(two);
+        gap_->setVisible(!two);
+        if (stale) elapsed_->setTimes(c.stale.left(1).toUpper() + c.stale.mid(1), QString());
+        else elapsed_->setTimes(two ? left : stepElapsed, testElapsed, two);
         const QString state = stale ? QStringLiteral("%1 · %2").arg(c.state, c.stale) : c.state;
         const QString name = c.cell.isEmpty() ? c.number : QStringLiteral("%1 · %2").arg(c.number, c.cell);
         setAccessibleName(QStringLiteral("%1 · Test %2 · %3").arg(name, c.test, state));
         const QString tip = plainTip({QStringLiteral("Channel %1").arg(name), QStringLiteral("Test %1").arg(c.test),
-                                      QStringLiteral("%1 · %2").arg(state, step_->text()), QStringLiteral("%1 · %2").arg(c.voltage, c.current),
-                                      QStringLiteral("Capacity %1 · Energy %2").arg(c.capacity, c.energy),
-                                      QStringLiteral("Step time %1").arg(c.time), c.left.line(), c.left.tip});
+                                      c.place.isEmpty() ? state : QStringLiteral("%1 · %2 · %3").arg(state, c.place, c.type), QStringLiteral("%1 · %2").arg(c.voltage, c.current),
+                                      QStringLiteral("Step capacity %1 · Step energy %2").arg(c.capacity, c.energy),
+                                      c.left.lines().value(0), c.left.lines().value(1), c.left.tip});
         if (tip != toolTip()) setToolTip(tip);
     }
 
@@ -267,12 +330,20 @@ private:
         return l;
     }
 
+    TimesLabel *fit(QGridLayout *layout, int row) {
+        auto *l = make<TimesLabel>(fontSize_, false);
+        layout->addWidget(l, row, 0, 1, 2);
+        return l;
+    }
+
     int fontSize_;
     BtsTile tile_ = BtsTile::NoData;
     std::optional<double> level_;
     bool stale_ = false;
     ElidedLabel *cell_;
-    QLabel *name_, *test_, *state_, *step_, *time_, *voltage_, *current_, *capacity_, *energy_, *cycles_, *left_, *missing_, *staleLabel_;
+    TimesLabel *step_, *elapsed_;
+    ShortLabel *test_;
+    QLabel *gap_, *name_, *state_, *voltage_, *current_, *capacity_, *energy_;
 };
 
 ChannelOverview::ChannelOverview(QWidget *parent) : QWidget(parent) {
@@ -306,8 +377,8 @@ ChannelOverview::ChannelOverview(QWidget *parent) : QWidget(parent) {
     entry(restColor.lighter(180), QStringLiteral("■"), QStringLiteral("Rest"));
     entry(QColor("#737d8c"), QStringLiteral("□"), QStringLiteral("Finished / stopped / idle / no data"));
     entry(protectionColor, QStringLiteral("⚠"), QStringLiteral("Protection"));
-    entry(staleTextColor, QStringLiteral("◩"), QStringLiteral("Stale (>3 min)"));
-    entries << QStringLiteral("Fill height = voltage within range");
+    entry(staleTextColor, QStringLiteral("◩"), QStringLiteral("Not heard (> 3 min)"));
+    entries << QStringLiteral("Fill: voltage in the test's range");
     legend_->setText(entries.join(QStringLiteral("&nbsp;&nbsp;&nbsp; ")));
     legend_->setWordWrap(true);
     legend_->hide();
@@ -329,9 +400,10 @@ ChannelOverview::ChannelOverview(QWidget *parent) : QWidget(parent) {
     scroll->setWidget(tiles_);
     pages_->addWidget(scroll);
 
-    const QStringList headers{QStringLiteral("Channel"), QStringLiteral("Test"), QStringLiteral("State"), QStringLiteral("Cycle-step"),
-                              QStringLiteral("Step type"), QStringLiteral("V"), QStringLiteral("mA"), QStringLiteral("mAh"),
-                              QStringLiteral("mWh"), QStringLiteral("Step time"), QStringLiteral("Cycles left"), QStringLiteral("Time left"), QStringLiteral("Last record")};
+    const QStringList headers{QStringLiteral("Channel"), QStringLiteral("Test"), QStringLiteral("State"), QStringLiteral("Cycle, step"),
+                              QStringLiteral("Step type"), QStringLiteral("Voltage\n(V)"), QStringLiteral("Current\n(mA)"), QStringLiteral("Step\ncapacity\n(mAh)"), QStringLiteral("Step\nenergy\n(mWh)"),
+                              QStringLiteral("Step\nremaining"), QStringLiteral("Step\nelapsed"), QStringLiteral("Test\nremaining"),
+                              QStringLiteral("Test\nelapsed"), QStringLiteral("Cycles\nremaining"), QStringLiteral("Last record\n(cycler's\nclock)")};
     list_ = new QTableWidget(0, headers.size(), pages_);
     list_->setObjectName(QStringLiteral("channelList"));
     list_->setHorizontalHeaderLabels(headers);
@@ -339,8 +411,8 @@ ChannelOverview::ChannelOverview(QWidget *parent) : QWidget(parent) {
     list_->setEditTriggers(QAbstractItemView::NoEditTriggers);
     list_->setSelectionBehavior(QAbstractItemView::SelectRows);
     list_->setSelectionMode(QAbstractItemView::SingleSelection);
-    list_->setStyleSheet(QStringLiteral("QTableWidget, QHeaderView::section { font-size: 12px; } QTableWidget::item { padding: 1px 4px; }"
-                                        " QHeaderView::section { padding: 5px 5px; }"));
+    list_->setStyleSheet(QStringLiteral("QTableWidget, QHeaderView::section { font-size: 11px; } QTableWidget::item { padding: 1px 2px; }"
+                                        " QHeaderView::section { padding: 4px 2px; }"));
     list_->verticalHeader()->setMinimumSectionSize(20);
     list_->verticalHeader()->setDefaultSectionSize(25);   // 24 channels without scrolling
     list_->horizontalHeader()->setMinimumSectionSize(30);
@@ -411,7 +483,7 @@ void ChannelOverview::resizeEvent(QResizeEvent *event) {
 
 // the tiles of up to 16 channels have larger text
 int ChannelOverview::fitColumns(int width, int channels) {
-    const int fit = (width - 40) / (channels > 16 ? 225 : 260);
+    const int fit = (width - 40) / (channels > 8 ? 285 : 340);
     return fit >= 8 ? 8 : std::clamp(fit, 1, 4);
 }
 
@@ -433,19 +505,17 @@ void ChannelOverview::setChannels(const QVector<BtsChannelInfo> &channels, doubl
     withUnit_ = btsSeveralUnits(channels_);
     QVector<ChannelText> texts;
     for (const auto &info : channels_) texts << ChannelText(info, now, withUnit_);
-    const bool leftRow = std::any_of(texts.cbegin(), texts.cend(), [](const auto &t) { return !t.left.cycles.isEmpty() || !t.left.missing.isEmpty(); });
     int selected = -1;
     for (int r = 0; r < channels_.size(); ++r) {
         const auto &info = channels_[r];
         if (hadSelection && info.key == old) selected = r;
         const ChannelText &c = texts[r];
-        cards_.at(info.key)->updateText(c, leftRow);
-        const QString state = c.stale.isEmpty() ? c.state : QStringLiteral("%1 · %2").arg(c.state, c.stale);
-        const QString unknown = c.left.tip.isEmpty() ? QStringLiteral("—") : QStringLiteral("unknown");
+        cards_.at(info.key)->updateText(c);
+        const QString state = c.stale.isEmpty() ? c.state : c.stale.left(1).toUpper() + c.stale.mid(1);
         const auto number = [](const QString &reading) { return reading.section(QLatin1Char(' '), 0, 0); };   // the unit is in the header
         const QStringList vals{c.cell.isEmpty() ? c.number : QStringLiteral("%1 · %2").arg(c.number, shortened(c.cell, 20)), c.test, state, c.cycleStep, c.type, number(c.voltage), number(c.current), number(c.capacity),
-                               number(c.energy), c.time, c.left.count.isEmpty() ? unknown : c.left.count,
-                               !c.left.time.isEmpty() ? c.left.time : c.left.halted ? QStringLiteral("—") : unknown, c.last};
+                               number(c.energy),
+                               c.left.stepRemaining, c.left.stepElapsed, c.left.testRemaining, c.left.testElapsed, c.left.cycles, c.last};
         for (int col = 0; col < vals.size(); ++col) {
             auto *item = list_->item(r, col);
             if (!item) {
@@ -453,7 +523,7 @@ void ChannelOverview::setChannels(const QVector<BtsChannelInfo> &channels, doubl
                 list_->setItem(r, col, item);
             }
             if (item->text() != vals[col]) item->setText(vals[col]);
-            if (col == 0 || col == 10 || col == 11) {
+            if (col == 0 || col == 9 || col == 11 || col == 13) {
                 const QString tip = col == 0 ? c.cell.isEmpty() ? QString() : plainTip({c.number, c.cell}) : c.left.tip.isEmpty() ? QString() : plainTip({c.left.tip});
                 if (item->toolTip() != tip) item->setToolTip(tip);
             }
@@ -488,7 +558,9 @@ void ChannelOverview::contextMenu(int row, const QPoint &at) {
     const QString barcode = channels_[row].barcode;
     auto *menu = new QMenu(this);
     menu->setAttribute(Qt::WA_DeleteOnClose);
-    menu->addAction(QStringLiteral("Name cell…"), this, [this, key, barcode] { emit nameRequested(key, barcode); });
+    menu->addAction(QStringLiteral("Name cell…"), this, [this, key, barcode] { emit nameRequested(key, barcode); })->setProperty("commands", "name");
+    if (const auto &c = channels_[row]; !c.hasPlan || c.left.state == TimeLeft::NoMatch || c.left.fromCycles)
+        menu->addAction(QStringLiteral("Cycles in total…"), this, [this, key] { emit cyclesRequested(key); })->setProperty("commands", "cycles");
     menu->popup(at);
 }
 

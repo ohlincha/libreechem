@@ -695,7 +695,7 @@ StepVoltageLimits readStepVoltageLimits(const QByteArray &raw) {
 }
 
 // The schedule: step types, loops (Start_Step, Cycle_Count: how many times the loop's steps run in all; checked on
-// finished blocks of the lab's files) and time limits in ms. Anything that is not a plain list of steps from 1 with
+// finished blocks of recorded files) and time limits in ms. Anything that is not a plain list of steps from 1 with
 // loops back (a jump on a condition, another first step) gives no schedule rather than a wrong one.
 CyclePlan readStepPlan(const QByteArray &raw) {
     QXmlStreamReader x(decodeXml(raw));
@@ -1026,6 +1026,8 @@ void fill(QVector<Rec> &r, bool timeIsStep, CyclerData *out) {
     for (const Rec &x : r)
         if (!std::isnan(x.temp)) { anyTemp = true; break; }
     if (anyTemp) out->temp.resize(n);
+    constexpr qint64 noTime = std::numeric_limits<qint64>::min();
+    if (std::any_of(r.begin(), r.end(), [](const Rec &x) { return x.tsMs != noTime; })) out->atMs.resize(n);
     QSet<int> unknown;
     double stepStart = 0, offset = 0;
     for (int k = 0; k < n; ++k) {
@@ -1052,7 +1054,10 @@ void fill(QVector<Rec> &r, bool timeIsStep, CyclerData *out) {
         out->eCharge[k] = std::fabs(x.ec) / 1000;
         out->eDischarge[k] = std::fabs(x.ed) / 1000;
         if (anyTemp) out->temp[k] = x.temp;
+        // (tsLocal or not: tsMs is ms since 1970 either way; see started below)
+        if (!out->atMs.isEmpty()) out->atMs[k] = x.tsMs != noTime ? x.tsMs : 0;
     }
+    out->checkTemperatures();
     // timeIsStep: the file stores time within each step; the test time adds the steps up
     for (int s : std::as_const(unknown))
         out->assumptions << QStringLiteral("Unknown step status code %1 (shown as Other).").arg(s);

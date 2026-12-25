@@ -1,4 +1,4 @@
-// The lab's analyses, each with the checks that stop a wrong number from being reported.
+// The analyses, each with the checks that stop a wrong number from being reported.
 // A result carries its value only when no Stop finding stands (reportable()).
 #pragma once
 
@@ -36,6 +36,23 @@ struct Intercept {
 // bulkArc: for a polymer or solid electrolyte the bulk is the arc (R ∥ geometric capacitance): read at its end
 Intercept readIntercept(const Spectrum &s, bool bulkArc = false);
 Findings checkBlockingCell(const EisData &e, const Intercept &x);   // the spectrum suits a resistance reading
+// how far off the resistance may be (ohm): the points next to the reading; only for a spectrum without frequencies, where
+// neither a Kramers-Kronig check nor a fit can tell
+double interceptError(const EisData &e, const Intercept &x);
+
+// ---- resistances on both sides of an arc without the frequencies: the circle through its points. R‖Q is a circle in the
+// Nyquist plot whatever its frequencies (its centre below the axis for a CPE), so the crossings are R0 and R0 + R1.
+struct ArcCircle {
+    bool ok = false;
+    QString why;                     // not ok: in words
+    double left = kNaN, leftErr = 0, right = kNaN, rightErr = 0;   // ohm, the crossings with the real axis
+    double cx = kNaN, cy = kNaN, radius = kNaN;   // the circle, in Z' and -Z''
+    double residual = 0;             // rms distance of the points from it, as a fraction of the radius
+    int points = 0;
+};
+// the errors: the points' scatter, and how far the crossings move with the part of the falling side that is used (a
+// diffusion tail or a second process pulls it)
+ArcCircle arcCircle(const Spectrum &s);
 
 // ---- calibration: cell constant (1/cm) from a KCl standard
 // KCl conductivity at temperature T (°C) for a standard labelled sigma25 (S/cm at 25 °C); NaN outside 0–35 °C.
@@ -82,6 +99,7 @@ struct BruceVincentInput {
 };
 struct BruceVincentDetail {
     FitResult fitBefore, fitAfter;
+    ArcCircle circleBefore, circleAfter;   // instead of the fit, for a spectrum without frequencies
     double fminBefore = 0, fmaxBefore = 0, fminAfter = 0, fmaxAfter = 0;
     double rb0 = kNaN, ri0 = kNaN, rbss = kNaN, riss = kNaN, i0 = kNaN, i0measured = kNaN, iss = kNaN, dV = kNaN;
     double relaxTau = kNaN;      // s, the current's relaxation time

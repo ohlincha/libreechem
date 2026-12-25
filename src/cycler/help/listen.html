@@ -11,8 +11,8 @@ available in this version.)</p>
 <li>Choose <b>Neware BTS cycler</b> at the top left and press <b>Start live session…</b>.</li>
 <li>Choose <b>Listen</b>. The interface on which the cycler's traffic (port 8001) is seen is chosen for you when it
 can be found within a few seconds; otherwise choose the network card the cycler is connected to.</li>
-<li>Press <b>Start listening</b>. The Overview groups channels by unit and sub-unit. Channels are marked
-<b>Stale</b> after three minutes without status or records. Use <b>List</b> for a table.</li>
+<li>Press <b>Start listening</b>. The Overview groups channels by unit and sub-unit. Channels not heard for
+three minutes are dimmed and say so. Use <b>List</b> for a table.</li>
 <li>Double-click a channel or select it and press <b>Open run</b>. Each run updates in its own tab.</li>
 <li><b>Stop</b> ends listening. <b>Clear</b> empties the Overview.</li>
 </ol>
@@ -20,30 +20,30 @@ can be found within a few seconds; otherwise choose the network card the cycler 
 <p>Tile fill shows voltage between the step cut-offs when available, or between the lowest and highest voltages
 observed for the current test. Charge is blue, CV charge is lighter blue, discharge is red, and rest is grey.
 Finished and stopped channels are dark. Protection has an amber border and a warning sign.
-Stale tiles are dimmed and show the time since the last data arrived.</p>
+Dimmed tiles show how long nothing was heard from the channel (<b>Not heard for</b>). Capacity and energy on a tile count from the start of the step.</p>
 <p>Channels are named as in BTS: <b>1-6</b> is sub-unit 1, channel 6; with more than one cycler unit the unit's number
-comes first (24-1-6). <b>216-2</b> is cycle 216, step 2 of the schedule. The test number is in small print, and in the
-tooltip of a tab.</p>
+comes first (24-1-6). Test, cycle and step stand beside it in
+small print; the test number also in the tooltips.</p>
 
 <h3>Cell names</h3>
 <p>Right-click a tile, a row of the list or a tab and choose <b>Name cell…</b>. The name follows the channel's number
 ("1-6 · A-3") and is used in the copied result, the LibreCycler record and the Excel file. It belongs to the test: a
 new test on the channel has no name. A barcode entered in BTS is used until a name is typed.</p>
 
-<h3>Cycles and time left</h3>
-<p>From the test's schedule and the duration of its last cycles; always an estimate. A cell that fades gets shorter
-cycles, and the estimate follows that trend. When less than about half of the test has run, or steps at a current not used yet are
-left, a range is given instead of one time. It shows</p>
+<h3>Cycles and time remaining</h3>
+<p>Always an estimate. A cell that fades gets shorter cycles, and the estimate follows that trend.</p>
 <ul>
-<li><b>"Time left: open the .ndax file" on the tile and the run, "unknown" in the list</b> when the schedule is not known. It is known when
-LibreCycler was listening while the test was started, or once the test's .ndax file (any export of it) has been opened with
-File ▸ Open; it is then kept for that channel's test. BTS's own .ndc files do not hold it. Channels with the same test number can run
-different schedules, so each needs its own file.</li>
-<li><b>cycles only</b> until a charge and a discharge have finished, and when the channel is paused, stopped or no longer heard.</li>
-<li><b>"Time left: open a new .ndax file"</b> when the channel is not where the schedule says it can be (the schedule was changed during the test).</li>
+<li><b>The running step</b> ("Step remaining: 1 h 25 min", "Step elapsed: 8 h 44 min"): from the same step in the test's last cycles, heard or read from BTS's
+own files. A range is given when those cycles differ. Nothing is shown in a test's first cycle, or when the current was
+changed.</li>
+<li><b>The whole test</b> ("Test remaining: 41 d", "Test elapsed: 12 d 4 h", "Cycles remaining: 118"): type <b>Cycles in total</b> on the run's page, or right-click
+the channel in the overview. The number counts as the cycler does (the cycle on the tile). It is kept for that test; empty means unknown.</li>
+<li><b>When LibreCycler was listening as the test was started</b>, it knows the schedule: cycles and time remaining are then
+shown without typing anything. If less than about half of the test has run, or steps at a current not used yet are left, a range
+is given.</li>
+<li>A channel that is paused, stopped or no longer heard shows no time remaining.</li>
 </ul>
-<p>After a change of the schedule during a test (for example more cycles), open a new .ndax export of it: until then the
-numbers follow the old schedule.</p>
+<p>If the schedule is changed during the test, the last cycles count.</p>
 
 <h3>Records before listening and missed records</h3>
 <p>Only the records sent while LibreCycler listens are heard. The records made earlier (and any missed while the PC
@@ -81,4 +81,6 @@ with "Restrict driver access to Administrators", run LibreCycler as administrato
 </ul>
 <p>The network card is opened without promiscuous mode, so its settings are not changed and the cycler's connection
 is not interrupted.</p>
+<h3>USB thermometer</h3>
+<p>A USB thermometer (USB 0c45:7401, 7402 or 7403) is found by itself, its reading shown in the bar at the bottom and logged with the records while listening. It measures the air beside the cell, not the cell. A sensor inside the stick warms itself by a few degrees: use a short USB extension cable; the offset corrects the rest. A thermocouple reader's probe (7403) is a sensor of its own, at the cell unless set otherwise. It reads above 0 °C only and is not yet checked against known temperatures: compare it with a thermometer, set the offset. The reader's own temperature never counts as the cell's. Name, place (in the room, or at the cell in its chamber) and offset: File ▸ USB thermometer. A record takes the reading nearest in time, at most a minute away; temperatures in the cycler's own file are kept instead.</p>
 </body></html>

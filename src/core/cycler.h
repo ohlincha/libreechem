@@ -81,8 +81,16 @@ struct CyclerData {
     QVector<double> eCharge;   // Wh
     QVector<double> eDischarge;// Wh
     QVector<double> temp;      // °C from an auxiliary sensor (empty if none)
+    QString tempPlace;        // of temp: "cell" or "room" (a USB thermometer); empty: the vendor file's own sensor
+    QString tempSensor;       // the USB thermometer's name (empty: not known)
+    QVector<double> humidity;  // %RH beside the cell, of a USB thermometer that has it (empty if none)
+    QString humidityFrom;     // that thermometer: "name, room" or "name, at the cell"
+    QVector<qint64> atMs;      // when each record was made, by the instrument's clock (ms since 1970, 0: unknown; empty if none)
     QVector<qint64> seq;       // the instrument's record number (empty if unknown; else one per record)
 
+    bool hasTemperatures() const { return !temp.isEmpty() && temp.size() == v.size(); }
+    // after reading a file: values no sensor measures become NaN; without any other the column goes
+    void checkTemperatures();
     int size() const { return int(v.size()); }
     bool isEmpty() const { return v.isEmpty(); }
 };

@@ -5,9 +5,11 @@
 #include <QHash>
 #include <QRegularExpression>
 #include "app/pages.h"
+#include "app/exportquestion.h"
 #include "app/transientpages.h"
 #include "app/corrosionpages.h"
 #include "app/extrapages.h"
+#include "core/xytext.h"
 #include "core/cv.h"
 #include "core/sequence.h"
 
@@ -163,6 +165,13 @@ FileKind fileKind(const QString &path) {
             tag = QString::fromLatin1(head.mid(k + 5, e < 0 ? -1 : e - k - 5)).trimmed().section('\t', 0, 0).toUpper();
         }
     }
+    if (tag.isEmpty() && isXyText(path)) {
+        try {
+            const Kind k = xyKind(path);
+            tag = k == Kind::Impedance ? QStringLiteral("EIS") : k == Kind::Curve ? loadCurve(path).meta.experiment : QString();
+        } catch (const LoadError &) {
+        }
+    }
     if (tag.isEmpty()) return {};
     if (tag == QLatin1String("MOTTSCHOTTKY")) return {QStringLiteral("ms"), QStringLiteral("a Mott–Schottky record"), QStringLiteral("Mott–Schottky")};
     if (tag == QLatin1String("DPV") || tag == QLatin1String("SWV"))
@@ -221,6 +230,7 @@ FileSlot::FileSlot(Want want, QWidget *parent) : QWidget(parent), want_(want) {
 }
 
 void FileSlot::setPath(const QString &p) {
+    askAboutExports(window(), {p});
     path_ = p;
     const QString name = displayName(p);
     button_->setText(p.isEmpty() ? QStringLiteral("Open…") : fontMetrics().elidedText(name, Qt::ElideMiddle, 260));
@@ -506,9 +516,9 @@ QString circuitText(const QComboBox *c) {
     return i >= 0 ? c->itemData(i).toString() : c->currentText().trimmed().remove(' ');
 }
 
-bool tryLoad(const QString &path, EisData *e, QString *err) {
+bool tryLoad(const QString &path, EisData *e, QString *err, Frequencies need = Frequencies::Needed) {
     try {
-        *e = loadImpedance(path);
+        *e = loadImpedance(path, need);
         return true;
     } catch (const LoadError &x) {
         *err = x.message();
@@ -913,6 +923,7 @@ public:
             return {View{QStringLiteral("Nyquist"), {}, QStringLiteral("Z' (Ω)"), QStringLiteral("−Z'' (Ω)"), false, false, true,
                          QStringLiteral("Open the spectrum of the cell")}};
         QVector<View> v = spectrumViews(e_, kk_, nullptr, nullptr, 0, 0);
+        if (e_.noFrequency) v = {spectrumViews(e_, KkResult{}, nullptr, nullptr, 0, 0)[0]};
         const Intercept x = readIntercept(e_.s, kind_->currentIndex() == 1);
         if (x.r > 0) v[0].series << Plot::Series{{QPointF(x.r, 0)}, cFit, false, true, QStringLiteral("R read here"), {}, {}};
         zoomOnIntercept(&v[0], {x.r});
@@ -934,7 +945,7 @@ protected:
             if (!slot_->path().isEmpty()) result_.findings << stopFinding(error_);
             return;
         }
-        kk_ = linKK(e_.s);
+        kk_ = e_.noFrequency ? KkResult{} : linKK(e_.s);
         if (useK_->isChecked()) kUsed_ = k.text;
         result_ = conductivity(e_, thick_->value() * 1e-4, area_->value(), useK_->isChecked() ? k.k : 0, kind_->currentIndex() == 1);
     }
@@ -1035,6 +1046,7 @@ public:
     QVector<FileSlot *> slots_() const override { return {}; }
     void openFiles(const QStringList &files) override {
         errors_.clear();
+        askAboutExports(window(), files);
         for (const QString &p : files) addFile(p);
         recompute();
     }
@@ -1136,7 +1148,7 @@ private:
     void addFile(const QString &p) {
         EisData e;
         QString err;
-        if (!tryLoad(p, &e, &err)) {
+        if (!tryLoad(p, &e, &err, Frequencies::Optional)) {
             errors_ << err;
             return;
         }
@@ -1203,7 +1215,7 @@ public:
                 EisData &e = s == before_ ? b_ : a_;
                 QString &err = s == before_ ? errB_ : errA_;
                 err.clear();
-                (s == before_ ? okB_ : okA_) = tryLoad(path, &e, &err);
+                (s == before_ ? okB_ : okA_) = tryLoad(path, &e, &err, Frequencies::Optional);
                 recompute();
             });
         connect(curve_, &FileSlot::changed, this, [this](const QString &path) {
@@ -1285,13 +1297,12 @@ public:
                 QStringLiteral("Spectrum before: %1").arg(before_->path()), QStringLiteral("Polarisation: %1").arg(curve_->path()),
                 QStringLiteral("Spectrum after: %1").arg(after_->path()), QStringLiteral("Circuit: %1").arg(circuitDisplay(circuitText(circuit_))),
                 QStringLiteral("Initial current: %1").arg(i0_->currentText()),
-                QStringLiteral("Fit ranges: before %1–%2 Hz, after %3–%4 Hz").arg(d_.fminBefore, 0, 'g', 3).arg(d_.fmaxBefore, 0, 'g', 3)
-                    .arg(d_.fminAfter, 0, 'g', 3).arg(d_.fmaxAfter, 0, 'g', 3)};
+                QStringLiteral("Fit ranges: before %1, after %2").arg(rangeText(b_, d_.fminBefore, d_.fmaxBefore), rangeText(a_, d_.fminAfter, d_.fmaxAfter))};
     }
     QVector<View> views() const override {
         View ny{QStringLiteral("Spectra"), {}, QStringLiteral("Z' (Ω)"), QStringLiteral("−Z'' (Ω)"), false, false, true,
                 QStringLiteral("Open the spectra before and after the polarisation")};
-        auto add = [&](const EisData &e, const FitResult &f, double lo, double hi, const QColor &col, const QString &name) {
+        auto add = [&](const EisData &e, const FitResult &f, const ArcCircle &a, double lo, double hi, const QColor &col, const QString &name) {
             Plot::Series s{{}, col, false, true, name, {}, {}};
             for (int i = 0; i < e.s.freq.size(); ++i) {
                 s.pts << QPointF(e.s.z[i].real(), -e.s.z[i].imag());
@@ -1309,9 +1320,19 @@ public:
                 }
                 ny.series << l;
             }
+            if (a.ok) {   // no frequencies: the circle, from axis to axis
+                Plot::Series l{{}, col.darker(140), true, false, QString(), {}, {}};
+                const double from = std::atan2(-a.cy, a.left - a.cx), to = std::atan2(-a.cy, a.right - a.cx);
+                const double start = from < to ? from + 2 * M_PI : from;   // over the top
+                for (int k = 0; k <= 200; ++k) {
+                    const double w = start + (to - start) * k / 200;
+                    l.pts << QPointF(a.cx + a.radius * std::cos(w), a.cy + a.radius * std::sin(w));
+                }
+                ny.series << l;
+            }
         };
-        if (okB_) add(b_, d_.fitBefore, d_.fminBefore, d_.fmaxBefore, cData, QStringLiteral("Before"));
-        if (okA_) add(a_, d_.fitAfter, d_.fminAfter, d_.fmaxAfter, cFit, QStringLiteral("After"));
+        if (okB_) add(b_, d_.fitBefore, d_.circleBefore, d_.fminBefore, d_.fmaxBefore, cData, QStringLiteral("Before"));
+        if (okA_) add(a_, d_.fitAfter, d_.circleAfter, d_.fminAfter, d_.fmaxAfter, cFit, QStringLiteral("After"));
         View cv = okC_ ? curveView(c_, QStringLiteral("Polarisation"))
                        : View{QStringLiteral("Polarisation"), {}, QStringLiteral("Time (s)"), QStringLiteral("Current"), false, false, false,
                               QStringLiteral("Open the current–time curve")};
@@ -1357,6 +1378,9 @@ protected:
     }
 
 private:
+    static QString rangeText(const EisData &e, double lo, double hi) {
+        return e.noFrequency ? QStringLiteral("circle through the arc (no frequencies)") : QStringLiteral("%1–%2 Hz").arg(lo, 0, 'g', 3).arg(hi, 0, 'g', 3);
+    }
     QCheckBox *cell_;
     FileSlot *before_, *curve_, *after_;
     QComboBox *circuit_, *i0_;
@@ -1559,6 +1583,7 @@ public:
     QVector<FileSlot *> slots_() const override { return {}; }
     void openFiles(const QStringList &files) override {
         errors_.clear();
+        askAboutExports(window(), files);
         for (const QString &p : files) addFile(p);
         recompute();
     }

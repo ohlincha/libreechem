@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <functional>
 #include <cmath>
+#include <map>
 #include <optional>
 
 namespace echem {
@@ -1188,9 +1189,8 @@ Result cycling(const CyclingInput &in, CyclingDetail *detail) {
         }
         // temperature
         if (d.temp.size() == n) {
-            double tmin = INFINITY, tmax = -INFINITY;
-            for (double t : d.temp)
-                if (std::isfinite(t)) tmin = std::min(tmin, t), tmax = std::max(tmax, t);
+            const TemperatureMean tm = temperatureMean(d.temp);
+            const double tmin = tm.lowest, tmax = tm.highest;
             if (tmax - tmin > 5)
                 r.findings << make(Finding::Warning, QStringLiteral("The temperature varied from %1 to %2 °C during the test.").arg(tmin, 0, 'f', 1).arg(tmax, 0, 'f', 1),
                                    QStringLiteral("Capacity and resistance depend on temperature: use a climate chamber, or report the range."));
@@ -1542,6 +1542,24 @@ QVector<Dqdv> dqdv(const CyclerData &d, int cycle, double dv) {
     return out;
 }
 
+QVector<CycleTemperature> cycleTemperatures(const CyclerData &d) {
+    QVector<CycleTemperature> v;
+    if (!d.hasTemperatures() || d.cycle.size() != d.size()) return v;
+    std::map<int, QVector<double>> of;
+    for (int k = 0; k < d.size(); ++k)
+        if (std::isfinite(d.temp[k])) of[d.cycle[k]] << d.temp[k];
+    for (const auto &[cycle, t] : of) v << CycleTemperature{cycle, temperatureMean(t)};
+    return v;
+}
+
+void CyclerData::checkTemperatures() {
+    if (tempPlace.isEmpty())   // (a thermometer of ours: as it was read)
+        for (double &t : temp)
+            if (!isTemperature(t)) t = kNaN;
+    const TemperatureMean m = temperatureMean(temp);
+    if (!std::isfinite(m.mean) || (tempPlace.isEmpty() && noSensor(m))) temp.clear();
+}
+
 CyclerData joinRuns(QVector<CyclerData> parts) {
     parts.erase(std::remove_if(parts.begin(), parts.end(), [](const CyclerData &p) { return p.isEmpty(); }), parts.end());
     if (parts.isEmpty()) return {};
@@ -1576,13 +1594,16 @@ CyclerData joinRuns(QVector<CyclerData> parts) {
         cat(o.qDischarge, x.qDischarge);
         cat(o.eCharge, x.eCharge);
         cat(o.eDischarge, x.eDischarge);
-        const bool temps = !o.temp.isEmpty() && x.temp.size() == x.size();   // only when every part has the sensor
+        const bool temps = !o.temp.isEmpty() && x.temp.size() == x.size() && x.tempPlace == o.tempPlace && x.tempSensor == o.tempSensor;   // only when every part has the sensor
         if (temps) cat(o.temp, x.temp);
         else o.temp.clear();
+        if (o.humidity.size() == o.v.size() - x.size() && x.humidity.size() == x.size() && x.humidityFrom == o.humidityFrom) cat(o.humidity, x.humidity);
+        else o.humidity.clear();
         o.assumptions << QStringLiteral("Joined: %1 continues from cycle %2.").arg(x.path.section(QLatin1Char('/'), -1)).arg(cOff + (x.cycle.isEmpty() ? 1 : x.cycle.first()));
     }
     if (o.temp.size() != o.size()) o.temp.clear();
-    if (parts.size() > 1) o.seq.clear();   // record numbers of different runs do not continue
+    if (o.humidity.size() != o.size()) o.humidity.clear(), o.humidityFrom.clear();
+    if (parts.size() > 1) o.atMs.clear(), o.seq.clear();   // record numbers of different runs do not continue
     return o;
 }
 

@@ -1,4 +1,5 @@
 // The pages of the physical-electrochemistry and battery-material analyses (see extrapages.h).
+#include "app/exportquestion.h"
 #include "app/extrapages.h"
 
 #include "core/arrhenius.h"
@@ -186,6 +187,7 @@ public:
     QVector<FileSlot *> slots_() const override { return {}; }
     void openFiles(const QStringList &files) override {
         errors_.clear();
+        askAboutExports(window(), files);
         for (const QString &f : files) {
             try {
                 for (const Curve &c : splitByRate(loadCurve(f))) {
@@ -1031,6 +1033,11 @@ public:
             files << FileCheck{d.meta.path, takes(), QStringLiteral("an impedance spectrum")};
         return files;
     }
+    bool usesTemperatureOf(const QString &path) const override {
+        for (int k = 0; k < data_.size(); ++k)
+            if (data_[k].meta.path == path) return sourceOf(k) != QLatin1String("entered");
+        return false;
+    }
     QVector<FileSlot *> slots_() const override { return {}; }
     void openFiles(const QStringList &files) override {
         errors_.clear();
@@ -1039,7 +1046,7 @@ public:
                 const EisData e = loadImpedance(f);
                 data_ << e;
                 const double t = temperatureOf(e.meta);
-                table_->addRow(f, std::isfinite(t) ? QString::number(t, 'g', 5) : QString());
+                table_->addRow(f, textOf(data_.last().meta, t));
             } catch (const LoadError &e) {
                 errors_ << e.message();
             }
@@ -1058,7 +1065,7 @@ public:
         View ar = view(QStringLiteral("Arrhenius"), QStringLiteral("1000/T (1/K)"), QStringLiteral("σ (S/cm)"), empty, false, true);
         View ny = view(QStringLiteral("Spectra"), QStringLiteral("Z' (Ω)"), QStringLiteral("−Z'' (Ω)"), empty);
         ny.equal = true;
-        View tab = tableView(QStringLiteral("Temperatures"), {QStringLiteral("File"), QStringLiteral("T (°C)"), QStringLiteral("R (Ω)"),
+        View tab = tableView(QStringLiteral("Values"), {QStringLiteral("File"), QStringLiteral("T (°C)"), QStringLiteral("Temperature is"), QStringLiteral("R (Ω)"),
                                                               QStringLiteral("σ (mS/cm)")},
                              empty);
         if (data_.isEmpty()) return {ar, ny, tab};
@@ -1074,7 +1081,7 @@ public:
         Plot::Series pts = series(cData, false, true, QStringLiteral("Measured"));
         double xlo = INFINITY, xhi = -INFINITY;
         for (int k = 0; k < d_.tK.size(); ++k) {
-            tab.tableRows << QStringList{QFileInfo(data_[k].meta.path).fileName(), fmt(d_.tK[k] - 273.15, 4), fmt(d_.r[k], 4), d_.relative ? QStringLiteral("—") : fmt(d_.sigma[k] * 1e3, 4)};
+            tab.tableRows << QStringList{QFileInfo(data_[k].meta.path).fileName(), sourceOf(k) == QLatin1String("entered") ? fmt(tempOf(k), 4) : textOf(data_[k].meta, tempOf(k)), sourceOf(k), fmt(d_.r[k], 4), d_.relative ? QStringLiteral("—") : fmt(d_.sigma[k] * 1e3, 4)};
             if (!d_.used.value(k)) continue;
             const double x = 1000 / d_.tK[k];
             pts.pts << QPointF(x, d_.sigma[k]);
@@ -1098,6 +1105,16 @@ public:
 
 protected:
     QString firstFile() const override { return data_.isEmpty() ? QString() : data_.first().meta.path; }
+    // °C as everywhere else: measured to 0.1, set as it was typed
+    static QString textOf(const Meta &m, double celsius) {
+        if (!std::isfinite(celsius)) return {};
+        const auto s = cellTemperature(m).source;
+        return s == CellTemperature::Cell || s == CellTemperature::Room ? QString::number(celsius, 'f', 1) : QString::number(celsius, 'g', 5);
+    }
+    QString sourceOf(int k) const {
+        const CellTemperature c = cellTemperature(data_[k].meta);   // (a typed value is not measured, however close)
+        return std::isfinite(table_->value(k)) || c.source == CellTemperature::None ? QStringLiteral("entered") : c.text();
+    }
     double tempOf(int k) const {
         const double v = table_->value(k);
         return std::isfinite(v) ? v : temperatureOf(data_[k].meta);
@@ -1108,7 +1125,7 @@ protected:
         if (data_.isEmpty()) return;
         ArrheniusInput in;
         in.spectra = data_;
-        for (int k = 0; k < data_.size(); ++k) in.tempC << tempOf(k);
+        for (int k = 0; k < data_.size(); ++k) in.tempC << table_->value(k);   // (NaN: the file's own)
         in.thicknessCm = thick_->value() > 0 ? thick_->value() * 1e-4 : kNaN;
         in.areaCm2 = area_->value() > 0 ? area_->value() : kNaN;
         in.cellConstantPerCm = k_->value();

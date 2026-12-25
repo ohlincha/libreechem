@@ -2,6 +2,7 @@
 // An x-y plot (QPainter): series of markers and/or lines, log axes, equal scaling (Nyquist), points marked as
 // failing a check (a red ring), and a readout of the point under the mouse.
 #include <QColor>
+#include <functional>
 #include <QPointF>
 #include <QVector>
 #include <QWidget>
@@ -29,6 +30,8 @@ public:
     };
     explicit Plot(QWidget *parent = nullptr);
     void setSeries(const QVector<Series> &s);
+    const QVector<Series> &series() const { return m_s; }
+    void renewColours(const std::function<QColor(const QColor &)> &to);   // the theme changed
     void setRightLabel(const QString &label);
     void setInteractionEnabled(bool enabled) { m_interactive = enabled; }
     void resetView();

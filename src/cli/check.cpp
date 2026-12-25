@@ -23,14 +23,17 @@
 //   echemcheck --kinetics [--corroding --b MV] FILE    exchange current (or icorr) from the charge-transfer resistance
 //   echemcheck --simulate KEY DIR   the simulator's run of a Set up sequence, written to DIR: tafel, lpr, cycpol, corpot,
 //                                 rde, mottschottky, kinetics, or an analysis page's help topic (drt, cdl, pulse, gitt, ...)
+//   echemcheck --thermometers     every interface of a USB thermometer (USB 0c45:7401 to 7403), and three readings
 //   --drt, --cdl, --electron-transfer, --anson, --pulse, --gitt, --arrhenius: see checkextra.cpp
 //   Exit status: 0 done; 1 a file could not be read; 2 usage; 3 a result is not reportable (its values are withheld)
+#include "core/xytext.h"
 #include "core/checks.h"
 #include "core/corrosion.h"
 #include "core/sequence.h"
 #include "core/cv.h"
 #include "core/measure.h"
 #include "core/methods.h"
+#include "core/thermometer.h"
 #include "core/transients.h"
 
 #include <QCoreApplication>
@@ -38,11 +41,57 @@
 #include <QFileInfo>
 #include <QDir>
 #include <QTextStream>
+#include <QThread>
 
 using namespace echem;
 
 // the modes of the analyses in extrapages (checkextra.cpp): returns the exit status, or −1 when args name none of them
 int extraModes(QStringList args, QTextStream &out);
+
+// Asks nothing of a device that is not a known sensor. (Plain ASCII: a Windows console's code page)
+static int thermometers(QTextStream &out) {
+    const auto usb = usbThermometers();
+    const std::atomic_bool stop{false};
+    const QVector<ThermoInfo> all = usb->list();
+    int read = 0;
+    for (const ThermoInfo &s : all) {
+        out << (s.product.isEmpty() ? QStringLiteral("(no name)") : s.product) << "   0c45:" << QString::number(s.pid, 16) << ", key "
+            << s.key << ", " << s.about << "\n";
+        if (!isThermometer(s)) {
+            out << (s.command ? "    not used: not a known thermometer's name\n" : "    not used: not the command interface\n");
+            continue;
+        }
+        QString error;
+        const auto port = usb->open(s, &error);
+        if (!port) {
+            out << "    " << (error.isEmpty() ? QStringLiteral("cannot be opened") : error) << "\n";
+            continue;
+        }
+        double correction = 0;
+        if (s.internal()) {
+            const QByteArray r = port->askCorrection(stop);
+            correction = probeCorrection(s.pid, r);
+            out << "    probe correction " << correction << " deg C   (" << (r.isEmpty() ? QStringLiteral("no reply") : QString::fromLatin1(r.toHex(' '))) << ")\n";
+        }
+        for (int k = 0; k < 3; ++k) {
+            if (k) QThread::msleep(1000);
+            const QByteArray r = port->ask(stop);
+            const double c = decodeThermometer(s.pid, r);
+            out << "    " << (std::isfinite(c) ? QString::number(c, 'f', 2) + (s.internal() ? QStringLiteral(" deg C, the box itself") : QStringLiteral(" deg C")) : QStringLiteral("no reading")) << "   ("
+                << (r.isEmpty() ? QStringLiteral("no reply") : QString::fromLatin1(r.toHex(' '))) << ")\n";
+            const QVector<int> probes = probeValues(s.pid, r);
+            for (int n = 0; n < probes.size(); ++n) {
+                const double t = probeCelsius(n, probes[n], correction);
+                out << "        probe " << n + 1 << ": " << probes[n] << " as sent"
+                    << (std::isfinite(t) ? QStringLiteral(", %1 deg C").arg(t, 0, 'f', 2) : QStringLiteral(", no temperature")) << "\n";
+            }
+            out.flush();
+            read += std::isfinite(c);
+        }
+    }
+    if (all.isEmpty()) out << "No USB thermometer (USB 0c45:7401, 7402, 7403) found.\n";
+    return read ? 0 : 1;
+}
 
 int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
@@ -61,6 +110,34 @@ int main(int argc, char **argv) {
     bool doFit = fitEach || !exportDir.isEmpty();
     int status = 0;
     QTextStream out(stdout);
+    // text exports: what the file does not say, the same for every file of the command
+    XyAnswer said;
+    double dvMv = kNaN;
+    bool any = false;
+    auto take = [&args](const char *name) {
+        const int k = int(args.indexOf(QLatin1String(name)));
+        if (k < 0 || k + 1 >= args.size()) return QString();
+        const QString v = args[k + 1];
+        args.remove(k, 2);
+        return v;
+    };
+    if (const QString v = take("--scan-rate"); !v.isEmpty()) said.scanRate = v.toDouble() * 1e-3, any = true;
+    if (const QString v = take("--set-current"); !v.isEmpty()) said.current = v.toDouble() * 1e-3, any = true;
+    if (const QString v = take("--export-curve"); !v.isEmpty()) {
+        any = true;
+        if (v == QLatin1String("iv")) said.x = XyAnswer::XPotential, said.y = XyAnswer::YCurrent;
+        else if (v == QLatin1String("it")) said.x = XyAnswer::XTime, said.y = XyAnswer::YCurrent;
+        else if (v == QLatin1String("et")) said.x = XyAnswer::XTime, said.y = XyAnswer::YPotential;
+        else {
+            QTextStream(stderr) << "--export-curve takes iv, it or et\n";
+            return 2;
+        }
+    }
+    if (const QString v = take("--dv"); !v.isEmpty()) dvMv = v.toDouble();
+    if (any)
+        for (const QString &p : args)
+            if (isXyText(p)) setXyAnswer(p, said);
+    if (args == QStringList{QStringLiteral("--thermometers")}) return thermometers(out);
     auto print = [&out](const Findings &f) {
         for (const Finding &x : f) {
             out << "  " << levelName(x.level) << ": " << x.text << "\n";
@@ -70,9 +147,10 @@ int main(int argc, char **argv) {
     if (args.size() == 4 && args[0] == QLatin1String("--bv")) {
         try {
             BruceVincentInput in;
-            in.before = loadImpedance(args[1]);
+            in.before = loadImpedance(args[1], Frequencies::Optional);
             in.polarisation = loadCurve(args[2]);
-            in.after = loadImpedance(args[3]);
+            in.after = loadImpedance(args[3], Frequencies::Optional);
+            if (dvMv > 0) in.dV = dvMv * 1e-3;
             in.symmetricMetalCell = symmetric;
             in.metal = metalLi ? QStringLiteral("Li") : QStringLiteral("Na");
             BruceVincentDetail d;
@@ -302,7 +380,7 @@ int main(int argc, char **argv) {
         try {
             if (mode == QLatin1String("--macmullin")) {
                 MacMullinInput in;
-                for (int n = 0; n < args.size(); ++n) in.measurements << Layered{loadImpedance(args[n]), n + 1};
+                for (int n = 0; n < args.size(); ++n) in.measurements << Layered{loadImpedance(args[n], Frequencies::Optional), n + 1};
                 in.layerThicknessCm = thickUm * 1e-4;
                 in.areaCm2 = area;
                 in.sigma0 = sigma0 * 1e-3;
@@ -315,7 +393,7 @@ int main(int argc, char **argv) {
             for (const QString &p : args) {
                 int st = 0;
                 if (mode == QLatin1String("--conductivity")) {
-                    st = report(conductivity(loadImpedance(p), thickUm * 1e-4, area, std::isfinite(k) ? k : 0, bulkArc), p);
+                    st = report(conductivity(loadImpedance(p, Frequencies::Optional), thickUm * 1e-4, area, std::isfinite(k) ? k : 0, bulkArc), p);
                 } else {   // instrument check: a sweep (every current range) or a spectrum (bandwidth)
                     const double t = std::isfinite(tol) ? tol / 100 : 0.005;
                     st = report(kindOf(p) == Kind::Impedance ? resistorCheckAc(loadImpedance(p), ohm, t) : resistorCheckDc(loadCurve(p), ohm, t), p);
@@ -340,6 +418,9 @@ int main(int argc, char **argv) {
                "       echemcheck --corrosion [--ru OHM] [--ba MV --bc MV | --b MV] FILE...\n"
                "       echemcheck --rde [--electrons N --conc MM | --d CM2S --conc MM] FILE...\n"
                "       echemcheck --mott-schottky [--eps E] FILE...\n       echemcheck --kinetics [--corroding --b MV] FILE\n"
+               "       text exports (what the file does not say): --scan-rate MV_S, --export-curve iv|it|et (current-potential,\n"
+               "         current-time, potential-time), --set-current MA; with --bv: --dv MV\n"
+               "       echemcheck --thermometers   (the USB thermometers and three readings of each)\n"
                "       echemcheck --simulate KEY DIR   (tafel, lpr, cycpol, corpot, rde, mottschottky, kinetics, or a page topic)\n";
         return 2;
     }
@@ -349,7 +430,18 @@ int main(int argc, char **argv) {
         try {
             switch (kindOf(path)) {
             case Kind::Impedance: {
-                const EisData e = loadImpedance(path);
+                const EisData e = loadImpedance(path, Frequencies::Optional);
+                if (e.noFrequency) {
+                    f << Finding{Finding::Note, QStringLiteral("No frequencies in the export."), QStringLiteral("Open the .DTA file or export the Bode panel, too.")};
+                    const ArcCircle a = arcCircle(e.s);
+                    const Intercept x = readIntercept(e.s);
+                    f << Finding{Finding::Note, a.ok ? QStringLiteral("Resistance %1 ± %2 Ω at the high-frequency end, %3 ± %4 Ω at the arc's end.")
+                                                           .arg(a.left, 0, 'g', 4).arg(a.leftErr, 0, 'g', 2).arg(a.right, 0, 'g', 4).arg(a.rightErr, 0, 'g', 2)
+                                                     : QStringLiteral("Resistance %1 ± %2 Ω at the high-frequency end; %3.")
+                                                           .arg(x.r, 0, 'g', 4).arg(interceptError(e, x), 0, 'g', 2).arg(a.why), {}};
+                    what = QStringLiteral("impedance without frequencies, %1 points").arg(e.s.z.size());
+                    break;
+                }
                 f = checkSpectrum(e, linKK(e.s));
                 what = QStringLiteral("impedance, %1 points").arg(e.s.freq.size());
                 if (intercept) {

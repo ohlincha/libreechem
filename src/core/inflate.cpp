@@ -2,6 +2,7 @@
 
 #include "zipwriter.h"   // crc32
 
+#include <algorithm>
 #include <QFile>
 #include <cstring>
 
@@ -10,8 +11,11 @@ namespace echem {
 namespace {
 
 constexpr qint64 kEntryLimit = 128 * 1024 * 1024;
+constexpr qint64 kChunk = 4 * 1024 * 1024;   // streamed output is handed on in pieces of about this size
 constexpr qint64 kArchiveLimit = 256 * 1024 * 1024;
 constexpr quint64 kEntryCount = 4096;
+constexpr qint64 kStreamLimit = 2048LL * 1024 * 1024;   // one streamed entry: more than Excel's million rows need
+constexpr qint64 kStreamedArchive = 1024LL * 1024 * 1024;   // the packed file, when its entries are streamed
 
 // ---- bit reader (deflate packs bits least-significant first) ----
 struct Bits {
@@ -123,8 +127,19 @@ bool fail(QString *error, const QString &msg) {
     return false;
 }
 
-bool inflateCodes(Bits &b, QByteArray &out, const Huffman &lit, const Huffman &dist, qint64 limit, QString *error) {
+// a full chunk goes to the sink; the last 32 KB, the furthest a match reaches back, stay
+bool handOn(QByteArray &out, qint64 &given, const InflateSink &sink, QString *error) {
+    if (out.size() < kChunk) return true;
+    if (!sink(out.constData() + given, out.size() - given)) return fail(error, QStringLiteral("stopped"));
+    out.remove(0, out.size() - 32768);
+    given = out.size();
+    return true;
+}
+
+bool inflateCodes(Bits &b, QByteArray &out, const Huffman &lit, const Huffman &dist, qint64 limit, QString *error,
+                  const InflateSink *sink = nullptr, qint64 *given = nullptr) {
     for (;;) {
+        if (sink && !handOn(out, *given, *sink, error)) return false;
         const int sym = lit.decode(b);
         if (sym < 0) return fail(error, sym == -1 ? QStringLiteral("deflate data ends early")
                                                   : QStringLiteral("invalid deflate code"));
@@ -156,10 +171,11 @@ bool inflateCodes(Bits &b, QByteArray &out, const Huffman &lit, const Huffman &d
 
 }  // namespace
 
-bool inflateRaw(const QByteArray &in, QByteArray *out, QString *error, qint64 sizeHint) {
+static bool inflateTo(const QByteArray &in, QByteArray *out, QString *error, qint64 sizeHint, const InflateSink *sink) {
     out->clear();
-    if (sizeHint > kEntryLimit) return fail(error, QStringLiteral("deflate output exceeds its limit"));
-    const qint64 limit = sizeHint < 0 ? kEntryLimit : sizeHint;
+    qint64 given = 0;
+    if (!sink && sizeHint > kEntryLimit) return fail(error, QStringLiteral("deflate output exceeds its limit"));
+    const qint64 limit = sink ? 2 * kChunk : sizeHint < 0 ? kEntryLimit : sizeHint;
     Bits b{reinterpret_cast<const uchar *>(in.constData()), in.size()};
     struct Fixed {
         Huffman lit, dist;
@@ -179,6 +195,7 @@ bool inflateRaw(const QByteArray &in, QByteArray *out, QString *error, qint64 si
     const Huffman &fixedLit = fixed.lit, &fixedDist = fixed.dist;
     int last = 0;
     do {
+        if (sink && !handOn(*out, given, *sink, error)) return false;
         last = b.get(1);
         const int type = b.get(2);
         if (last < 0 || type < 0) return fail(error, QStringLiteral("deflate data ends early"));
@@ -194,7 +211,7 @@ bool inflateRaw(const QByteArray &in, QByteArray *out, QString *error, qint64 si
             out->append(reinterpret_cast<const char *>(b.p + b.pos), len);
             b.pos += len;
         } else if (type == 1) {
-            if (!inflateCodes(b, *out, fixedLit, fixedDist, limit, error)) return false;
+            if (!inflateCodes(b, *out, fixedLit, fixedDist, limit, error, sink, &given)) return false;
         } else if (type == 2) {
             const int hlit = b.get(5), hdist = b.get(5), hclen = b.get(4);
             if (hlit < 0 || hdist < 0 || hclen < 0) return fail(error, QStringLiteral("deflate data ends early"));
@@ -237,12 +254,22 @@ bool inflateRaw(const QByteArray &in, QByteArray *out, QString *error, qint64 si
             Huffman lit, dist;
             if (!lit.build(lengths, nlen) || !dist.build(lengths + nlen, ndist))
                 return fail(error, QStringLiteral("bad deflate code lengths"));
-            if (!inflateCodes(b, *out, lit, dist, limit, error)) return false;
+            if (!inflateCodes(b, *out, lit, dist, limit, error, sink, &given)) return false;
         } else {
             return fail(error, QStringLiteral("invalid deflate block type"));
         }
     } while (!last);
+    if (sink && out->size() > given && !(*sink)(out->constData() + given, out->size() - given)) return fail(error, QStringLiteral("stopped"));
     return true;
+}
+
+bool inflateRaw(const QByteArray &in, QByteArray *out, QString *error, qint64 sizeHint) {
+    return inflateTo(in, out, error, sizeHint, nullptr);
+}
+
+bool inflateStream(const QByteArray &in, const InflateSink &sink, QString *error) {
+    QByteArray window;   // what is not handed on yet, after the 32 KB a match can reach back
+    return inflateTo(in, &window, error, -1, &sink);
 }
 
 // ---- zip ----
@@ -263,15 +290,16 @@ quint64 u64(const QByteArray &d, qint64 o) {
 bool ZipReader::open(const QString &path, QString *error) {
     QFile f(path);
     if (!f.open(QIODevice::ReadOnly)) return fail(error, QStringLiteral("cannot open %1").arg(path));
-    if (f.size() > kArchiveLimit) return fail(error, QStringLiteral("zip archive exceeds its size limit"));
-    return setData(f.read(kArchiveLimit + 1), error);
+    const qint64 limit = streamed_ ? kStreamedArchive : kArchiveLimit;
+    if (f.size() > limit) return fail(error, QStringLiteral("zip archive exceeds its size limit"));
+    return setData(f.read(limit + 1), error);
 }
 
 bool ZipReader::setData(const QByteArray &data, QString *error) {
     data_ = data;
     entries_.clear();
     const qint64 n = data_.size();
-    if (n > kArchiveLimit) return fail(error, QStringLiteral("zip archive exceeds its size limit"));
+    if (n > (streamed_ ? kStreamedArchive : kArchiveLimit)) return fail(error, QStringLiteral("zip archive exceeds its size limit"));
     // end of central directory: 22 bytes + comment of up to 65535
     qint64 eocd = -1;
     for (qint64 o = n - 22; o >= 0 && o >= n - 22 - 65535; --o) {
@@ -339,9 +367,10 @@ bool ZipReader::setData(const QByteArray &data, QString *error) {
             }
             if (!found) return fail(error, QStringLiteral("corrupt Zip64 entry %1").arg(e.name));
         }
-        if (e.size > kEntryLimit || e.size > kArchiveLimit - totalSize)
+        // the size of what is read into memory; a stream needs only its chunk (read() refuses a large entry)
+        if (!streamed_ && (e.size > kEntryLimit || e.size > kArchiveLimit - totalSize))
             return fail(error, QStringLiteral("zip output exceeds its size limit"));
-        totalSize += e.size;
+        if (!streamed_) totalSize += e.size;
         entries << e;
         o += 46 + nameLen + extraLen + commentLen;
     }
@@ -361,7 +390,8 @@ int ZipReader::find(const QString &name) const {
     return -1;
 }
 
-bool ZipReader::read(const QString &name, QByteArray *out, QString *error) const {
+// an entry's packed bytes (not copied)
+bool ZipReader::raw(const QString &name, QByteArray *data, const Entry **entry, QString *error) const {
     const int k = find(name);
     if (k < 0) return fail(error, QStringLiteral("%1 not in the archive").arg(name));
     const Entry &e = entries_[k];
@@ -371,18 +401,53 @@ bool ZipReader::read(const QString &name, QByteArray *out, QString *error) const
     if (e.flags & 1) return fail(error, QStringLiteral("%1 is encrypted").arg(name));
     const qint64 start = lo + 30 + u16(data_, lo + 26) + u16(data_, lo + 28);
     if (start > data_.size() || e.compressedSize > data_.size() - start) return fail(error, QStringLiteral("zip entry %1 is cut short").arg(name));
-    const QByteArray raw = QByteArray::fromRawData(data_.constData() + start, e.compressedSize);
-    if (e.method == 0) {
-        if (e.compressedSize != e.size) return fail(error, QStringLiteral("%1: wrong stored size").arg(name));
-        *out = QByteArray(raw.constData(), raw.size());
-    } else if (e.method == 8) {
-        QString why;
-        if (!inflateRaw(raw, out, &why, e.size)) return fail(error, QStringLiteral("%1: %2").arg(name, why));
-    } else {
-        return fail(error, QStringLiteral("%1: zip compression method %2 not supported").arg(name).arg(e.method));
+    if (e.method != 0 && e.method != 8) return fail(error, QStringLiteral("%1: zip compression method %2 not supported").arg(name).arg(e.method));
+    if (e.method == 0 && e.compressedSize != e.size) return fail(error, QStringLiteral("%1: wrong stored size").arg(name));
+    *data = QByteArray::fromRawData(data_.constData() + start, e.compressedSize);
+    *entry = &e;
+    return true;
+}
+
+bool ZipReader::read(const QString &name, QByteArray *out, QString *error) const {
+    QByteArray packed;
+    const Entry *e = nullptr;
+    if (!raw(name, &packed, &e, error)) return false;
+    QString why;
+    if (e->method == 0) *out = QByteArray(packed.constData(), packed.size());
+    else if (!inflateRaw(packed, out, &why, e->size)) return fail(error, QStringLiteral("%1: %2").arg(name, why));
+    if (out->size() != e->size) return fail(error, QStringLiteral("%1: wrong unpacked size").arg(name));
+    if (crc32(*out) != e->crc) return fail(error, QStringLiteral("%1: CRC check failed").arg(name));
+    return true;
+}
+
+qint64 ZipReader::streamTotal(qint64 packed) { return std::max(2 * kStreamLimit, 100 * packed); }
+
+bool ZipReader::stream(const QString &name, const InflateSink &sink, QString *error) const {
+    QByteArray packed;
+    const Entry *e = nullptr;
+    if (!raw(name, &packed, &e, error)) return false;
+    if (e->size > kStreamLimit) return fail(error, QStringLiteral("%1 exceeds the size limit of 2 GB").arg(name));
+    qint64 total = 0;
+    bool over = false;
+    quint32 crc = 0;
+    const qint64 most = streamTotal(data_.size());   // also when an entry is read again
+    const InflateSink counted = [&](const char *d, qint64 n) {
+        total += n;
+        handed_ += n;
+        if ((over = handed_ > most)) return false;
+        if (total > e->size) return false;   // more than the archive says
+        crc = crc32(QByteArray::fromRawData(d, n), crc);
+        return sink(d, n);
+    };
+    QString why;
+    if (e->method == 0) {
+        if (!counted(packed.constData(), packed.size()) && !over) return fail(error, QStringLiteral("%1: stopped").arg(name));
+    } else if (!inflateStream(packed, counted, &why) && !over) {
+        return fail(error, QStringLiteral("%1: %2").arg(name, why));
     }
-    if (out->size() != e.size) return fail(error, QStringLiteral("%1: wrong unpacked size").arg(name));
-    if (crc32(*out) != e.crc) return fail(error, QStringLiteral("%1: CRC check failed").arg(name));
+    if (over) return fail(error, QStringLiteral("the archive exceeds the size limit of %1 GB unpacked").arg(most >> 30));
+    if (total != e->size) return fail(error, QStringLiteral("%1: wrong unpacked size").arg(name));
+    if (crc != e->crc) return fail(error, QStringLiteral("%1: CRC check failed").arg(name));
     return true;
 }
 

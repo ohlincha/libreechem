@@ -50,7 +50,7 @@ jobs:
                    /usr/share/icons/hicolor/256x256/apps/io.github.ohlincha.dtaconverter.png /usr/share/doc/dta-converter/copyright \
                    /usr/bin/LibreEchem /usr/bin/echemcheck /usr/bin/g1010run /usr/share/applications/io.github.ohlincha.libreechem.desktop \
                    /usr/share/icons/hicolor/256x256/apps/io.github.ohlincha.libreechem.png /usr/lib/udev/rules.d/60-libreechem.rules \
-                   /usr/share/doc/libreechem/copyright /usr/bin/LibreCycler /usr/share/applications/io.github.ohlincha.librecycler.desktop \
+                   /usr/share/doc/libreechem/copyright /usr/bin/LibreCycler /usr/bin/librecycler-cli /usr/share/applications/io.github.ohlincha.librecycler.desktop \
                    /usr/share/icons/hicolor/256x256/apps/io.github.ohlincha.librecycler.png /usr/share/doc/librecycler/copyright; do
             test -e "$f" || { echo "missing: $f"; exit 1; }
           done
@@ -164,7 +164,7 @@ jobs:
             LIBREECHEM_SIM_SPEED=20000 LIBREECHEM_SHOT=shot2.png,15 "$APP/Contents/MacOS/LibreEchem"
           test -s shot2.png
           APP=dist-mac/LibreCycler.app
-          macdeployqt "$APP" -libpath="$QT_ROOT_DIR/lib"
+          macdeployqt "$APP" -executable="$APP/Contents/MacOS/librecycler-cli" -libpath="$QT_ROOT_DIR/lib"
           cp "$QT_ROOT_DIR/plugins/platforms/libqoffscreen.dylib" "$APP/Contents/PlugIns/platforms/"
           install_name_tool -add_rpath @loader_path/../../Frameworks "$APP/Contents/PlugIns/platforms/libqoffscreen.dylib"
           codesign --force --deep --sign - "$APP"

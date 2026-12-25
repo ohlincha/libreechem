@@ -146,6 +146,17 @@ void Runner::writeRecord(const QString &status) const {
     }
 }
 
+void Runner::pass(int k, const Point &p) {
+    const auto s = sensors();
+    if (!std::equal(s.begin(), s.end(), told_.begin(), told_.end(), [](const TempSensor &a, const TempSensor &b) {
+            return a.key == b.key && a.atCell == b.atCell && a.name == b.name;
+        })) {
+        told_ = s;
+        emit sensorsSeen(s);
+    }
+    emit point(k, p);
+}
+
 bool Runner::runStep(int k, Step s, const QString &file, const QString &title, QVector<Point> *pts) {
     emit stepStarted(k, title);
     const QString path = QDir(folder_).filePath(file);
@@ -157,6 +168,7 @@ bool Runner::runStep(int k, Step s, const QString &file, const QString &title, Q
     // no file for a step stopped before its first point; a step cut short by Stop is marked as aborted in its file
     auto save = [&] {
         if (pts->isEmpty()) return true;
+        s.sensors = sensors();
         QString e;
         if (writeDta(path, s, *pts, cell_.name + QStringLiteral(" · ") + title, ocp_, cell_.notes(), inst_->name(), &e,
                      stopAll_ && !pts->isEmpty()))
@@ -165,13 +177,14 @@ bool Runner::runStep(int k, Step s, const QString &file, const QString &title, Q
         if (error_.isEmpty()) error_ = e;
         return false;
     };
-    const bool ok = inst_->run(
-        s, ocp_,
+    const Step run = s;
+    const bool ok = instrument().run(
+        run, ocp_,
         [&](const Point &p) {
             // a hold continued after a spectrum starts where it stopped: no point twice
             if (s.kind != Technique::Eis && s.kind != Technique::Sweep && !pts->isEmpty() && !(p.t > pts->last().t)) return;
             *pts << p;
-            emit point(k, p);
+            pass(k, p);
             if (saved.elapsed() > 3000) {
                 save();
                 saved.restart();
@@ -206,6 +219,7 @@ bool Runner::runRates(int k, Step s, const QString &file, QVector<Point> *pts) {
     auto write = [&](const QString &p, const QVector<Point> &v, const QVector<double> &rates, bool aborted) {
         if (v.isEmpty()) return true;
         Step w = s;
+        w.sensors = sensors();
         if (!rates.isEmpty()) w.rate = rates.first();
         w.rates = rates.size() > 1 ? rates : QVector<double>{};
         QString e;
@@ -222,10 +236,10 @@ bool Runner::runRates(int k, Step s, const QString &file, QVector<Point> *pts) {
     RateRun rr;
     QString err;
     const bool ok = runSweepRates(
-        *inst_, s, ocp_,
+        instrument(), s, ocp_,
         [&](const Point &p) {
             current << p;
-            emit point(k, p);
+            pass(k, p);
             if (saved.elapsed() > 3000) {
                 QVector<double> rs = keptRates;
                 if (ri < all.size()) rs << all[ri];
@@ -404,6 +418,7 @@ void Runner::work() {
             if (stopAll_ && !pts.isEmpty()) {
                 Step w = part;
                 w.areaCm2 = cell_.areaCm2;
+                w.sensors = sensors();
                 QString werr;
                 if (!writeDta(QDir(folder_).filePath(file), w, pts, cell_.name + QStringLiteral(" · ") + q.step.name, ocp_,
                               cell_.notes(), inst_->name(), &werr, true))

@@ -31,7 +31,17 @@ jobs:
       - uses: ilammy/msvc-dev-cmd@v1
       - run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
       - run: cmake --build build
-      - run: ctest --test-dir build --output-on-failure
+      - name: Tests   # (window programs write nothing to the console: a failed one is run again into a file)
+        run: |
+          ctest --test-dir build --output-on-failure
+          if ($LASTEXITCODE -ne 0) {
+            $env:QT_QPA_PLATFORM = "offscreen"
+            foreach ($t in (Get-Content build\Testing\Temporary\LastTestsFailed.log | % { ($_ -split ":")[1] })) {
+              & "build\$t.exe" -o "$t.txt,txt" 2>&1 | Out-Host
+              Get-Content "$t.txt" | Select-String -NotMatch "^PASS" | Out-Host
+            }
+            exit 1
+          }
 
   macos:
     runs-on: macos-15

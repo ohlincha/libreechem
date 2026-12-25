@@ -21,6 +21,7 @@ struct StepRun {
     CycStep kind = CycStep::Other;
     double seconds = 0;      // step time at its last record
     bool complete = false;   // the next step's first record followed without a gap
+    double current = 0;      // A, the largest
 };
 QVector<StepRun> stepRuns(const CyclerData &d);
 
@@ -38,6 +39,7 @@ struct TimeLeft {
     int cycles = 0;          // cycles not begun yet (a cycle begins with the schedule's first kind of half)
     double seconds = 0;      // the estimate
     double low = 0, high = 0;// its likely range
+    bool fromCycles = false; // from the last cycles alone, no schedule: cycles as typed (-1: number not known)
     bool newCurrents = false;// some steps left run at a current not run yet
     bool certain() const { return state == Estimated && high <= 1.5 * low; }   // one number says it; else the range
 };
@@ -45,8 +47,23 @@ struct TimeLeft {
 // where the test is: the cycler's cycle (from 1), step (from 1) and the time spent in that step
 TimeLeft timeLeft(const CyclePlan &plan, int cycle, int step, CycStep kind, double stepSeconds, const QVector<StepRun> &runs);
 
+// The running step, from its last runs in this test (no schedule needed): seconds left. Nothing in the first cycle, for a
+// current not run before, or once the step has taken longer than any of them.
+struct StepLeft {
+    bool known = false;
+    CycStep kind = CycStep::Other;
+    double low = 0, high = 0;
+};
+StepLeft stepLeft(int step, CycStep kind, double stepSeconds, const QVector<StepRun> &runs);
+// What remains between two bounds: the middle, no finer than the bounds are apart ("23 min", "1 h 25 min", "2 d 5 h", "41 d");
+// the range where it is wider than a factor of two ("2 to 7 d")
+QString remainingText(double low, double high);
+
+// The end of a test whose schedule is not known, from its last cycles and the number of cycles in all (the cycler's own count)
+TimeLeft timeLeftFromCycles(int cyclesInTotal, int cycle, int step, CycStep kind, double stepSeconds, const QVector<StepRun> &runs);
+
 QString durationText(double seconds);         // "25 min", "14 h", "12 days"
-QString cyclesLeftText(const TimeLeft &t);    // "34 cycles left", "last cycle"; empty if not known
-QString timeLeftText(const TimeLeft &t);      // "≈ 12 days", "≈ 8–16 days"; empty if not known
+QString cyclesLeftText(const TimeLeft &t);    // "34 cycles", "last cycle"; empty if not known
+QString timeLeftText(const TimeLeft &t);      // "12 d", "8 to 17 d"; empty if not known
 
 }  // namespace echem

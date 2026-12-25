@@ -5,6 +5,7 @@
 //
 // Feed it TCP segments (both directions, any order; retransmissions and lost packets are handled) and read back the
 // channels' state and, per test, a growing CyclerData in the same form the file readers give.
+#include "core/thermometer.h"
 #include "core/cycleplan.h"
 #include "core/cycler.h"
 #include "core/pcapfile.h"
@@ -159,10 +160,16 @@ struct BtsChannelInfo {
     double lastRecordTime = 0;   // capture time of the last record
     double lastHeardTime = 0;    // includes retransmissions
     VoltageRange observedVoltage;
+    // The end of a charge and of a discharge have been seen: only then is observedVoltage the range of the test, and not just what
+    // came since the program began to listen
+    bool chargeEnd = false, dischargeEnd = false;
+    int direction = 0;   // of the last value: 1 charge, -1 discharge, 0 neither
     StepVoltageLimits voltageLimits;
     QString barcode;             // of the current test, from its file
     bool hasPlan = false;        // its schedule is known
     TimeLeft left;               // of the current test
+    StepLeft stepLeft;           // of the running step
+    int cyclesInTotal = 0;       // typed by the user (0: not known)
     double leftFrom = 0;         // capture time the estimate counts from
 };
 
@@ -178,6 +185,10 @@ std::optional<double> btsVoltageLevel(const BtsChannelInfo &c);
 // no status or record heard for longer than `after` seconds, by the capture clock `now` (s since 1970)
 bool btsStale(const BtsChannelInfo &c, double now, double after = 180);
 double btsLastHeard(const BtsChannelInfo &c);
+// How long the current test has run (s): the time in its latest record, else that of the status message, whose field is not sure
+// (some units send no time there); NaN: not known
+double btsTestSeconds(const BtsChannelInfo &c);
+QString elapsedText(double seconds);   // "12 d 4 h", "5 h 20 min"; empty if not known
 constexpr int kNewareEndStep = 6;   // step type "End": the schedule has finished
 
 // records missing from a test: seq from..to (inclusive)
@@ -216,6 +227,8 @@ public:
     const BtsChannelInfo *channel(const BtsChannelKey &k) const;
     QVector<BtsTestKey> tests() const;
     // the test's records so far, sorted by sequence number; version() changes whenever they do
+    // readings of a thermometer beside the cells, put to the records by time in data()
+    void setTemperatures(std::shared_ptr<const TemperatureLog> log) { temperatures_ = std::move(log); }
     CyclerData data(const BtsTestKey &k) const;
     quint64 version(const BtsTestKey &k) const;
     QVector<BtsGap> gaps(const BtsTestKey &k) const;
@@ -236,6 +249,7 @@ public:
     // the test's schedule: from its file, the message that started it, or set here (kept from an earlier session)
     void setPlan(const BtsTestKey &key, const CyclePlan &plan);
     CyclePlan plan(const BtsTestKey &key) const;
+    void setCyclesInTotal(const BtsTestKey &key, int cycles);   // 0: not known
     QStringList mergedFiles(const BtsTestKey &k) const;
     BtsStats stats() const;
     // a test heard whose first records (from before listening began) are still missing
@@ -250,7 +264,9 @@ private:
         int cycle = 0, step = 0;
         CycStep kind = CycStep::Other;
         double t = 0, stepT = 0, v = 0, i = 0, qc = 0, qd = 0, ec = 0, ed = 0;
-        qint64 atMs = 0;   // the unit's clock, ms since 1970 as local wall time (0: unknown)
+        qint64 atMs = 0;   // the unit's clock, ms since 1970 (0: unknown); a file's record: moved to that clock
+        double temp = std::nan("");   // °C, the file's own
+        double heard = 0;     // capture time (0: from a file)
         QString source;
         bool fromFile = false;
     };
@@ -290,6 +306,7 @@ private:
         };
         mutable std::optional<LeftAt> leftAt;
         mutable TimeLeft left;
+        mutable StepLeft stepLeft;
         mutable quint64 runsVersion = 0;   // goes up with each new run and each rebuild
     };
     static void addRun(const Test &t, quint32 seq, const Row &row);
@@ -319,7 +336,14 @@ private:
     std::map<BtsChannelKey, BtsChannelInfo> channels_;
     std::map<BtsTestKey, Test> tests_;
     std::map<BtsTestKey, CyclePlan> plans_;
+    std::map<BtsTestKey, int> totals_;
     std::map<std::pair<quint32, QByteArray>, CyclePlan> sentPlans_;   // (unit's address, identifier): waiting for their start
+    std::shared_ptr<const TemperatureLog> temperatures_;
+    // The clocks: a record carries the cycler's time and arrives by the computer's. Per cycler unit and hour of the
+    // computer's clock the smallest arrival minus the cycler's time (ms): a record sent late only makes it larger.
+    std::map<quint32, QMap<qint64, qint64>> clocks_;
+    std::optional<qint64> delayAt(quint32 ip, qint64 hour) const;
+    QVector<double> madeAt(quint32 ip, const Test &t) const;   // ms by the computer's clock, one per record; NaN: not certain
     BtsStats stats_;
     QMap<QString, BtsUnknown> unknown_;
     bool unknownChanged_ = false;

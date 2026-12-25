@@ -28,6 +28,13 @@ struct CycleRow {
     double tStart = 0, tEnd = 0;   // s
 };
 
+// the temperatures of each cycle that has any (mean, lowest and highest of its records)
+struct CycleTemperature {
+    int cycle = 0;
+    TemperatureMean t;
+};
+QVector<CycleTemperature> cycleTemperatures(const CyclerData &d);
+
 struct CyclingInput {
     CyclerData data;
     double massG = 0;           // active material, g (0: from the file, or none)

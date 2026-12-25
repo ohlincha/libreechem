@@ -26,6 +26,7 @@ LiveSession::~LiveSession() { stop(); }
 
 bool LiveSession::start(QString *error) {
     stop_ = false;
+    listener_.setTemperatures(o_.temperatures);
     if (o_.source == Network) {
         if (!cap_.open(o_.iface, o_.port, error)) return false;
     } else if (o_.source == Replay) {
@@ -218,6 +219,8 @@ void LiveSession::run() {
         if (stop_) break;
         {
             std::lock_guard<std::mutex> g(mx_);
+            if (o_.source == Simulated && o_.temperatures)   // the simulated room: 23 °C, a degree up and down in a day
+                o_.temperatures->add(qint64(p.time * 1000), 23 + std::sin(p.time * 6.283185307 / 86400));
             listener_.add(p);
             replayTime_ = std::max(replayTime_, p.time);
         }
@@ -281,6 +284,10 @@ std::optional<LiveSession::TestSnapshot> LiveSession::testSnapshot(
         snap.fileProblems = files_->problems();
     }
     return snap;
+}
+void LiveSession::setCyclesInTotal(const BtsTestKey &k, int cycles) {
+    std::lock_guard<std::mutex> g(mx_);
+    listener_.setCyclesInTotal(k, cycles);
 }
 void LiveSession::setPlan(const BtsTestKey &k, const CyclePlan &plan, bool replace) {
     std::lock_guard<std::mutex> g(mx_);

@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <map>
+#include <optional>
 
 namespace echem {
 
@@ -122,9 +123,10 @@ QVector<StepRun> stepRuns(const CyclerData &d) {
         // (cycles are counted by the reader and can change inside a step: not a new run)
         if (k == 0 || d.step[k] != d.step[k - 1] || d.kind[k] != d.kind[k - 1] || d.stepT[k] < d.stepT[k - 1]) {
             if (k > 0) out.last().complete = (!numbered || d.seq[k] == d.seq[k - 1] + 1) && d.kind[k] != CycStep::Pause;
-            out << StepRun{d.step[k], d.kind[k], 0, false};
+            out << StepRun{d.step[k], d.kind[k], 0, false, 0};
         }
         out.last().seconds = d.stepT[k];
+        out.last().current = std::max(out.last().current, std::abs(d.i[k]));
     }
     return out;
 }
@@ -270,6 +272,132 @@ TimeLeft timeLeft(const CyclePlan &plan, int cycle, int step, CycStep kind, doub
 }
 
 namespace {
+// Did the schedule change between these two runs of a step? A fading cell or its first cycles change it by less.
+bool sameStep(const StepRun &a, const StepRun &b) {
+    if (a.kind != b.kind) return false;
+    if (a.current > 0 && b.current > 0 && std::abs(std::log(a.current / b.current)) > 0.1) return false;
+    return !(a.complete && b.complete && a.seconds > 0 && b.seconds > 0 && std::abs(std::log(a.seconds / b.seconds)) > 0.5);
+}
+
+// the finished runs of a step, the latest first, as far back as nothing was changed. The present run is the last in `runs`
+// if its records have come
+QVector<StepRun> lastRuns(int step, CycStep kind, double stepSeconds, const QVector<StepRun> &runs, int most) {
+    QVector<StepRun> out;
+    std::optional<StepRun> next;
+    int k = int(runs.size()) - 1;
+    if (k >= 0 && runs[k].step == step && runs[k].kind == kind && runs[k].seconds <= stepSeconds + 1) {
+        if (stepSeconds > 60) next = runs[k];   // (the first records may be from before the current was reached)
+        --k;
+    }
+    for (; k >= 0 && out.size() < most; --k) {
+        const StepRun &r = runs[k];
+        if (r.step != step) continue;
+        if (r.kind != kind || (next && !sameStep(r, *next))) break;
+        if (!r.complete || !(r.seconds > 0)) continue;
+        out << r;
+        next = r;
+    }
+    return out;
+}
+}  // namespace
+
+StepLeft stepLeft(int step, CycStep kind, double stepSeconds, const QVector<StepRun> &runs) {
+    StepLeft r;
+    r.kind = kind;
+    if (step < 1 || !(isCharge(kind) || isDischarge(kind) || kind == CycStep::Rest) || !std::isfinite(stepSeconds)) return r;
+    const QVector<StepRun> last = lastRuns(step, kind, stepSeconds, runs, 3);
+    if (last.isEmpty()) return r;
+    // the next one if the change from run to run goes on, and the last ones
+    const double next = std::max(0.0, last.first().seconds + (last.size() > 1 ? (last.first().seconds - last.last().seconds) / double(last.size() - 1) : 0));
+    double low = next, high = next;
+    for (const StepRun &s : last) low = std::min(low, s.seconds), high = std::max(high, s.seconds);
+    const double gone = std::max(0.0, stepSeconds);
+    if (gone >= high) return r;
+    r.known = true;
+    r.low = std::max(0.0, low - gone);
+    r.high = high - gone;
+    return r;
+}
+
+TimeLeft timeLeftFromCycles(int total, int cycle, int step, CycStep kind, double stepSeconds, const QVector<StepRun> &runs) {
+    TimeLeft r;
+    if (total < 1 || cycle < 1 || cycle > total || step < 1) return r;
+    r.fromCycles = true;
+    r.cycles = total - cycle;
+    if (kind == CycStep::Pause) {
+        r.state = TimeLeft::Paused;
+        return r;
+    }
+    r.state = TimeLeft::CyclesOnly;
+    int end = int(runs.size());
+    if (end > 0 && runs[end - 1].step == step && runs[end - 1].kind == kind && runs[end - 1].seconds <= stepSeconds + 1) --end;
+    // one cycle back: from this step's last run to now; the cycler counts a cycle each time the steps go back
+    if (lastRuns(step, kind, stepSeconds, runs, 1).isEmpty()) return r;
+    int from = end - 1;
+    while (from >= 0 && runs[from].step != step) --from;
+    if (from < 0) return r;
+    int backs = 0, first = step, lastStep = step;
+    double period = 0;
+    std::map<int, CycStep> kinds;
+    std::map<int, StepRun> like;
+    for (int k = from; k < end; ++k) {
+        const int after = k + 1 < end ? runs[k + 1].step : step;
+        if (after <= runs[k].step) ++backs;
+        if (!runs[k].complete && k + 1 < end) return r;
+        period += runs[k].seconds;
+        kinds[runs[k].step] = runs[k].kind;
+        like[runs[k].step] = runs[k];
+        first = std::min(first, runs[k].step), lastStep = std::max(lastStep, runs[k].step);
+    }
+    if (backs < 1 || !(period > 0) || lastStep > 1000) return r;
+    // the cycles before it: is this one like them?
+    double sum = 0, lapse = 0;
+    int cycles = 0;
+    bool whole = false;   // the present cycle is not
+    for (int k = end - 1, after = step; k >= 0 && cycles < 20 && runs[k].complete; --k) {
+        if (const auto l = like.find(runs[k].step); l != like.end() && !sameStep(runs[k], l->second)) break;   // the schedule before a change
+        if (after <= runs[k].step) {   // this run was the last of its cycle
+            if (whole) sum += lapse, ++cycles;
+            whole = true;
+            lapse = 0;
+        }
+        lapse += runs[k].seconds;
+        after = runs[k].step;
+    }
+    const double mean = cycles >= 5 ? sum / cycles : period / backs;
+    if (backs > 1 || (cycles >= 5 && std::abs(std::log(mean * backs / period)) > 0.15)) {
+        // cycles of several kinds in turn: the mean one
+        double gone = std::max(0.0, stepSeconds);
+        for (int k = end - 1; k >= 0 && runs[k].step < (k + 1 < end ? runs[k + 1].step : step); --k) gone += runs[k].seconds;
+        r.state = TimeLeft::Estimated;
+        r.seconds = r.cycles * mean + std::max(0.0, mean - gone);
+        r.low = 0.8 * r.seconds, r.high = 1.25 * r.seconds;
+        return r;
+    }
+    // the same steps again and again: as with a schedule of these steps, with what is known of trend and scatter
+    CyclePlan plan;
+    for (int s = 1; s <= lastStep; ++s) {
+        const auto k = kinds.find(s);
+        if (k == kinds.end()) plan << PlanStep{CycStep::Rest, false, false, 0, 0, 0, 1e-6};   // not run in these cycles
+        else plan << PlanStep{k->second, false, false, 0, 0, 0, 0};
+    }
+    plan << PlanStep{CycStep::Other, true, false, first, total, 0, 0} << PlanStep{CycStep::Other, false, true, 0, 0, 0, 0};
+    QVector<StepRun> alike;
+    for (const auto &[s, k] : kinds) {
+        QVector<StepRun> h = lastRuns(s, k, s == step ? stepSeconds : 0, runs, 1000);
+        std::reverse(h.begin(), h.end());
+        alike += h;
+    }
+    const TimeLeft t = timeLeft(plan, cycle, step, kind, stepSeconds, alike);
+    if (t.state != TimeLeft::Estimated) return r;
+    const int left = r.cycles;
+    r = t;
+    r.fromCycles = true;
+    r.cycles = left;
+    return r;
+}
+
+namespace {
 QString one(double x) { return QString::number(x, 'f', x < 9.95 ? 1 : 0); }
 struct Unit { double seconds; const char *name; };
 Unit unitFor(double s) { return s < 3600 ? Unit{60, "min"} : s < 2 * 86400 ? Unit{3600, "h"} : Unit{86400, "days"}; }
@@ -284,20 +412,42 @@ QString durationText(double seconds) {
     return QStringLiteral("%1 %2").arg(in(seconds, u), QLatin1String(u.name));
 }
 
+// "23 min", "1 h 25 min", "2 d 5 h"
+static QString spanText(double seconds, double grid) {
+    const auto min = qint64(std::round(std::max(grid, std::round(seconds / grid) * grid) / 60)), h = min / 60;
+    if (min < 60) return QStringLiteral("%1 min").arg(min);
+    if (h < 24) return min % 60 ? QStringLiteral("%1 h %2 min").arg(h).arg(min % 60) : QStringLiteral("%1 h").arg(h);
+    return h % 24 ? QStringLiteral("%1 d %2 h").arg(h / 24).arg(h % 24) : QStringLiteral("%1 d").arg(h / 24);
+}
+
+QString remainingText(double low, double high) {
+    if (!std::isfinite(low) || !std::isfinite(high) || high < 0) return {};
+    if (high < 60) return QStringLiteral("< 1 min");
+    low = std::max(0.0, low);
+    const double hour = 3600, day = 24 * hour, middle = (low + high) / 2, wide = high - low;
+    if (high > 2 * low && high >= 120) {   // no middle to rely on
+        const double unit = high < hour ? 60 : high < 2 * day ? hour : day;
+        const auto name = QLatin1String(unit == 60 ? "min" : unit == hour ? "h" : "d");
+        const qint64 a = std::llround(low / unit), b = std::max<qint64>(1, std::llround(high / unit));
+        if (a < 1) return QStringLiteral("< %1 %2").arg(std::max<qint64>(b, 2)).arg(name);
+        return a == b ? QStringLiteral("%1 %2").arg(b).arg(name) : QStringLiteral("%1 to %2 %3").arg(a).arg(b).arg(name);
+    }
+    double grid = middle < hour ? 60 : middle < day ? 300 : hour;
+    if (wide >= 2 * day) grid = day;
+    else if (wide >= 2 * hour) grid = hour;
+    else if (wide >= hour) grid = std::max(grid, 1800.0);
+    return spanText(middle, grid);
+}
+
 QString cyclesLeftText(const TimeLeft &t) {
     if (t.state == TimeLeft::NoPlan || t.state == TimeLeft::NoMatch || t.state == TimeLeft::Finished) return {};
-    return t.cycles == 0 ? QStringLiteral("last cycle") : t.cycles == 1 ? QStringLiteral("1 cycle left")
-                                                                         : QStringLiteral("%1 cycles left").arg(t.cycles);
+    return t.cycles == 0 ? QStringLiteral("last cycle") : t.cycles == 1 ? QStringLiteral("1 cycle")
+                                                                         : QStringLiteral("%1 cycles").arg(t.cycles);
 }
 
 QString timeLeftText(const TimeLeft &t) {
     if (t.state != TimeLeft::Estimated) return {};
-    if (t.certain()) return QStringLiteral("≈ %1").arg(durationText(t.seconds));
-    const Unit u = unitFor(t.high);
-    const bool whole = t.high / u.seconds >= 9.95;
-    const QString hi = in(t.high, u), lo = whole ? QString::number(std::round(t.low / u.seconds)) : in(t.low, u);
-    return lo == hi ? QStringLiteral("≈ %1 %2").arg(hi, QLatin1String(u.name))
-                    : QStringLiteral("≈ %1–%2 %3").arg(lo, hi, QLatin1String(u.name));
+    return remainingText(t.low, t.high);
 }
 
 }  // namespace echem

@@ -20,13 +20,15 @@ QString engineering(double v, const QString &unit, int digits) {
 
 QString duration(double s) {
     if (!std::isfinite(s)) return QStringLiteral("–");
-    if (s >= 3600) {
-        const double h = s / 3600;
-        return std::abs(h - std::round(h)) < 0.01 ? QStringLiteral("%1 h").arg(std::lround(h)) : QStringLiteral("%1 h").arg(h, 0, 'f', 1);
-    }
-    if (s >= 60) return QStringLiteral("%1 min").arg(std::lround(s / 60));
-    if (s < 1) return QStringLiteral("%1 s").arg(s, 0, 'g', 2);   // a sample period of 0.05 s
-    return QStringLiteral("%1 s").arg(std::lround(s));
+    // two units, never decimals of an hour or a minute
+    const auto two = [](qint64 a, const char *ua, qint64 b, const char *ub) {
+        const QString t = QStringLiteral("%1 ").arg(a) + QLatin1String(ua);
+        return b ? t + QStringLiteral(" %1 ").arg(b) + QLatin1String(ub) : t;
+    };
+    if (const qint64 min = std::llround(s / 60); min >= 60) return two(min / 60, "h", min % 60, "min");
+    if (s >= 600) return two(std::llround(s / 60), "min", 0, "");
+    if (const qint64 sec = std::llround(s); sec >= 60) return two(sec / 60, "min", sec % 60, "s");
+    return QStringLiteral("%1 s").arg(s, 0, 'g', s < 1 ? 2 : 3);   // a sample period of 0.05 s, of 1.5 s
 }
 
 QString techniqueTag(const Step &s) {
@@ -75,7 +77,7 @@ QString stepSummary(const SequenceStep &q) {
                    (s.step2S > 0 ? QStringLiteral(", then ") + mv(s.step2V) + QStringLiteral(" for ") + duration(s.step2S) : QString()) + dot +
                    QStringLiteral("charge, point every ") + engineering(s.interval, QStringLiteral("s"));
         QString t = mv(s.value) + vs(s) + dot +
-                    (q.untilSteady && q.eisEveryS > 0 ? QStringLiteral("until t₊ is steady (≤ %1)").arg(duration(s.duration))
+                    (q.untilSteady && q.eisEveryS > 0 ? QStringLiteral("until t₊ is steady, at most %1").arg(duration(s.duration))
                                                      : duration(s.duration)) +
                     dot + QStringLiteral("point every ") + duration(s.interval);
         if (q.eisEveryS > 0) t += dot + QStringLiteral("spectrum every ") + duration(q.eisEveryS);

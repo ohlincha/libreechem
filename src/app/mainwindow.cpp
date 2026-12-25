@@ -1,4 +1,5 @@
 #include "calibrationdialog.h"
+#include "app/exportquestion.h"
 #include "app/mainwindow.h"
 #include "core/traffic.h"
 
@@ -51,6 +52,8 @@
 #include <QScrollArea>
 #include <QScreen>
 #include <QSet>
+#include "app/thermo.h"
+
 #include <QSettings>
 #include <QSplitter>
 #include <QStackedWidget>
@@ -124,8 +127,26 @@ QColor levelColor(Finding::Level l) {
 const QString k1010 = QStringLiteral("gamry-1010e");   // its entry in the instrument menu
 }  // namespace
 
+// Quantity and value: the value takes what it needs, at most 60 % of the table, whatever the window's size
+class ResultTable : public QTableWidget {
+public:
+    using QTableWidget::QTableWidget;
+    void fit() {
+        if (fitting_) return;
+        fitting_ = true;      // (the rows' heights may bring the scroll bar, and that a new width)
+        resizeColumnToContents(1);
+        setColumnWidth(1, std::min(columnWidth(1), int(0.6 * viewport()->width())));
+        resizeRowsToContents();
+        fitting_ = false;
+    }
+protected:
+    void resizeEvent(QResizeEvent *e) override { QTableWidget::resizeEvent(e), fit(); }
+private:
+    bool fitting_ = false;
+};
+
 MainWindow::MainWindow() {
-    setWindowTitle(QStringLiteral("LibreEchem"));
+    setWindowTitle(QStringLiteral("LibreEchem %1").arg(QApplication::applicationVersion()));
     // left: methods and the selected method's steps
     auto *left = new QWidget(this);
     auto *lv = new QVBoxLayout(left);
@@ -203,12 +224,12 @@ MainWindow::MainWindow() {
     top->addWidget(clear_);
     rv->addLayout(top);
     auto *row = new QHBoxLayout;
-    results_ = new QTableWidget(0, 2, res);
+    results_ = new ResultTable(0, 2, res);
     results_->setHorizontalHeaderLabels({QStringLiteral("Quantity"), QStringLiteral("Value")});
     results_->verticalHeader()->hide();
-    // the value never cut; a long quantity name wraps onto two lines
+    // a long quantity name wraps onto two lines; so does a value that would take more than 60 % of the table (ResultTable)
     results_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
-    results_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
+    results_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Fixed);
     results_->setWordWrap(true);
     results_->setTextElideMode(Qt::ElideNone);
     results_->verticalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
@@ -275,7 +296,7 @@ MainWindow::MainWindow() {
         auto *look = new QTimer(this);
         check_ = [this] {
             if (inst_ && inst_->simulated()) return;
-            if (!inst_ && !instrumentBox_->following() && instrumentBox_->key() != k1010) return;   // files only
+            if (!inst_ && !instrumentBox_->following() && instrumentBox_->key() != k1010) return;   // no instrument
             if (inst_) {   // connected: still there? (12-21: switched off, it stayed "connected"; the lab has one 1010E, and a
                            // replug within one poll is caught by the next command failing)
                 if (runner_ && runner_->running()) return;   // a run reports a lost instrument itself
@@ -363,6 +384,8 @@ MainWindow::MainWindow() {
     commLeft_ = new QLabel(this);
     commRight_ = new QLabel(this);
     statusBar()->addWidget(commLeft_, 1);
+    statusBar()->addPermanentWidget(thermo_ = new ThermoLabel(this));
+    setup_->setTemperatureNow([this] { return thermo_->now(); });
     statusBar()->addPermanentWidget(commRight_);
     statusBar()->setSizeGripEnabled(false);
 
@@ -421,6 +444,7 @@ MainWindow::MainWindow() {
     file->addSeparator();
     file->addAction(QStringLiteral("Quit"), QKeySequence::Quit, this, &QWidget::close);   // through closeEvent: a run asks first
     auto *instrument = menuBar()->addMenu(QStringLiteral("&Instrument"));
+    instrument->addAction(QStringLiteral("USB thermometer…"), this, [this] { thermo_->edit(); });
     // as in the vendor's software: the check on a dummy cell and the calibration under Instrument (12-20)
     instrument->addAction(QStringLiteral("Check on a dummy cell…"), this, [this] {
         if (runner_ && runner_->running()) return;
@@ -520,6 +544,11 @@ void MainWindow::connectSimulator() {
     updateHeader();
 }
 
+void MainWindow::changeEvent(QEvent *e) {
+    if (e->type() == QEvent::PaletteChange && connect_) updateHeader();
+    QMainWindow::changeEvent(e);
+}
+
 void MainWindow::updateHeader() {
     const bool running = runner_ && runner_->running();
     const Theme &t = Theme::current();
@@ -536,7 +565,7 @@ void MainWindow::updateHeader() {
     else if (instrumentBox_->key() == k1010)
         dot = usbFound_ ? QColor(0xe0, 0xa0, 0x30) : t.faint,
         state = usbFound_ ? QStringLiteral("Disconnected: instrument found") : QStringLiteral("Disconnected: instrument not found (off or unplugged?)");
-    else state = QStringLiteral("Files only");
+    else state = QStringLiteral("No instrument");
     pill(dot, state, QString());
     {
         const qreal dpr = devicePixelRatioF();
@@ -572,6 +601,7 @@ void MainWindow::updateHeader() {
     setup_->setRunning(running);
     measure_->setCanStart(inst_ && !running && (inst_->simulated() || echem::G1010Instrument::experimentsEnabled()));
     QStringList left;
+    thermo_->setSimulated(inst_ && inst_->simulated());
     if (inst_) {
         left << inst_->name();
         if (auto *d = dynamic_cast<echem::G1010Instrument *>(inst_.get()); d && !d->identity().versions.isEmpty())
@@ -579,11 +609,13 @@ void MainWindow::updateHeader() {
         if (running && !measure_->readings().isEmpty()) left << measure_->readings();
         if (inst_->simulated()) left << QStringLiteral("%1× speed").arg(speed_);
     } else {
-        left << (instrumentBox_->filesOnly() ? QStringLiteral("Files only") : QStringLiteral("Disconnected"));
+        left << (instrumentBox_->filesOnly() ? QStringLiteral("No instrument") : QStringLiteral("Disconnected"));
     }
     commLeft_->setText(left.join(QStringLiteral(" · ")));
-    commRight_->setText(runner_ ? (QDir::toNativeSeparators(runner_->folder()))
-                                : (QDir::toNativeSeparators(dataRoot())));
+    const QString folder = runner_ ? (QDir::toNativeSeparators(runner_->folder()))
+                                : (QDir::toNativeSeparators(dataRoot()));
+    commRight_->setText(commRight_->fontMetrics().elidedText(folder, Qt::ElideMiddle, 280));   // whole in the tooltip
+    commRight_->setToolTip(folder);
 }
 
 void MainWindow::selectSetup(int entry) { setup_->selectMethod(entry); }
@@ -622,6 +654,7 @@ void MainWindow::startRun() {
     for (int n = 2; QFileInfo::exists(folder); ++n) folder = QStringLiteral("%1 (%2)").arg(base).arg(n);
     delete runner_;
     runner_ = new Runner(inst_, seq, cell, folder, this);
+    runner_->setThermometers(thermo_->source());
     measure_->begin(seq, cell, inst_->name(), inst_->simulated() ? speed_ : 1);
     measure_->attach(runner_);
     connect(runner_, &Runner::finished, this, &MainWindow::runFinished);
@@ -686,6 +719,7 @@ void MainWindow::openFiles(int method, const QStringList &files) {
     for (int r = 0; r < rowToPage_.size(); ++r)
         if (rowToPage_[r] == method) list_->setCurrentRow(r);
     pages_[method]->setRunIncomplete(false);
+    askAboutExports(this, files);
     pages_[method]->openFiles(files);
 }
 
@@ -730,6 +764,7 @@ bool MainWindow::openRun(const QStringList &files) {
 
 void MainWindow::openAny(const QStringList &files) {
     if (files.isEmpty() || openRun(files)) return;
+    askAboutExports(this, files);   // before the page is chosen: it depends on the answer
     const FileKind k = fileKind(files.first());
     const int cur = stack_->currentIndex();
     const int target = k.family.isEmpty() || page()->takes().contains(k.family) ? cur : pageForFamily(k.family);
@@ -812,8 +847,16 @@ void MainWindow::refresh() {
             it->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
             results_->setItem(k, 1, it);
         }
-        results_->resizeColumnToContents(1);
-        results_->resizeRowsToContents();
+        for (const auto &[name, value] : temperatureRows()) {
+            if (name.isEmpty()) continue;   // (a sentence: among the findings)
+            const int k = results_->rowCount();
+            results_->insertRow(k);
+            results_->setItem(k, 0, new QTableWidgetItem(name));
+            auto *it = new QTableWidgetItem(value);
+            it->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
+            results_->setItem(k, 1, it);
+        }
+        static_cast<ResultTable *>(results_)->fit();
     }
     results_->setVisible(has && r.reportable());
     QString html;
@@ -831,6 +874,8 @@ void MainWindow::refresh() {
             html += QStringLiteral("<p style='margin:0 0 8px 0;font-size:15px'><b style='color:%1'>Usable.</b> "
                                    "Every check passed.</p>").arg(th.green.name());
     }
+    for (const auto &[name, value] : temperatureRows())
+        if (has && name.isEmpty()) html += QStringLiteral("<p style='margin:0 0 8px 0'>%1</p>").arg(esc(value));
     for (Finding::Level l : {Finding::Stop, Finding::Warning, Finding::Note})
         for (const Finding &f : r.findings) {
             if (f.level != l) continue;
@@ -862,6 +907,7 @@ QString MainWindow::report() const {
     if (r.reportable()) {
         l << QStringLiteral("Result");
         for (const Quantity &q : r.values) l << QStringLiteral("  %1 = %2").arg(q.name, formatQuantity(q));
+        for (const auto &[name, value] : temperatureRows()) l << QStringLiteral("  %1: %2").arg(name.isEmpty() ? QStringLiteral("Temperature") : name, value);
     } else {
         l << QStringLiteral("Result: NOT REPORTABLE (see below)");
     }
@@ -906,7 +952,78 @@ void MainWindow::saveReport() {
     else statusBar()->showMessage(QStringLiteral("Report saved: %1").arg(QDir::toNativeSeparators(target)), 5000);
 }
 
+QVector<TemperatureCurve> MainWindow::temperatures() const {
+    QVector<TemperatureCurve> v;
+    QStringList seen;
+    for (const Page::FileCheck &f : page()->filesToCheck())
+        if (!seen.contains(f.path)) seen << f.path, v << temperatureCurves(f.path);
+    return v;
+}
+
+QVector<QPair<QString, QString>> MainWindow::temperatureRows() const {
+    QVector<QPair<QString, QString>> rows;
+    const QVector<TemperatureCurve> v = temperatures();
+    bool several = false;
+    for (const TemperatureCurve &c : v) several |= c.file != v.first().file;
+    for (const TemperatureCurve &c : v) {
+        QStringList n{QStringLiteral("Mean temperature (range)")};
+        if (!c.name().isEmpty()) n << c.name();
+        if (several) n << c.file;
+        rows << qMakePair(n.join(QStringLiteral(", ")), c.numbers());
+    }
+    // set and measured differ: said where the temperature stands, with what it means for the result
+    QStringList differ;
+    int used = 0;
+    QString one;
+    for (const TemperatureCurve &c : v) {
+        const QString path = c.path;
+        if (differ.contains(path)) continue;
+        const CellTemperature t = cellTemperature(path);
+        if (t.source != CellTemperature::Cell || !t.text().startsWith(QLatin1String("Set "))) continue;
+        const bool uses = page()->usesTemperatureOf(path);
+        differ << path;
+        used += uses;
+        one = t.text(uses);
+    }
+    if (!several && !one.isEmpty()) rows << qMakePair(QString(), one);
+    else if (used) rows << qMakePair(QString(), QStringLiteral("%1 files: cell more than 2 °C off the set value. Measured values used.").arg(used));
+    return rows;
+}
+
 QVector<View> MainWindow::allViews() const {
+    QVector<View> v = methodViews();
+    const QVector<TemperatureCurve> curves = temperatures();
+    if (curves.isEmpty()) return v;
+    double end = 0;
+    bool several = false;
+    for (const TemperatureCurve &c : curves) {
+        end = std::max(end, c.points.last().x());
+        several |= c.file != curves.first().file;
+    }
+    const bool hours = end > 2 * 3600;
+    View t{QStringLiteral("Temperature"), {}, hours ? QStringLiteral("Time (h)") : QStringLiteral("Time (min)"), QStringLiteral("Temperature (°C)"), false, false, false, {}};
+    static const QColor colors[] = {{31, 102, 180}, {220, 110, 20}, {40, 140, 70}, {150, 70, 160}, {120, 120, 120}, {180, 40, 50}};
+    for (int k = 0; k < curves.size(); ++k) {
+        Plot::Series s;
+        s.color = colors[k % 6];
+        s.line = true, s.markers = false;
+        QStringList n;
+        if (several) n << curves[k].file;
+        if (!curves[k].name().isEmpty()) n << curves[k].name();
+        n << curves[k].numbers();
+        s.label = n.join(QStringLiteral(", "));
+        for (const QPointF &p : curves[k].points) s.pts << QPointF(p.x() / (hours ? 3600 : 60), p.y());
+        t.series << s;
+    }
+    double lo = curves.first().lowest, hi = curves.first().highest;
+    for (const TemperatureCurve &c : curves) lo = std::min(lo, c.lowest), hi = std::max(hi, c.highest);
+    // room above the curves for the legend: not drawn
+    t.series << Plot::Series{{QPointF(t.series.first().pts.first().x(), hi + 0.3 * std::max(hi - lo, 1.0))}, QColor(), false, false, QString(), {}, {}};
+    v << t;
+    return v;
+}
+
+QVector<View> MainWindow::methodViews() const {
     const Page *p = page();
     QVector<View> v = p->views();
     if (blocks(p->result().findings)) {
@@ -1187,6 +1304,7 @@ void MainWindow::copyResult() {
     if (!r.reportable()) return;
     QStringList l;
     for (const Quantity &q : r.values) l << QStringLiteral("%1 = %2").arg(q.name, formatQuantity(q));
+    for (const auto &[name, value] : temperatureRows()) l << QStringLiteral("%1: %2").arg(name.isEmpty() ? QStringLiteral("Temperature") : name, value);
     QApplication::clipboard()->setText(l.join(QLatin1Char('\n')));
     statusBar()->showMessage(QStringLiteral("Result copied"), 3000);
 }

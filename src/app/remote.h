@@ -6,7 +6,10 @@
 //   → {"cmd":"list"}                          ← {"ok":true,"window":"LibreEchem","controls":[{"type":"button",...},...]}
 //   → {"cmd":"set","label":"Scan rate","value":"50"}            ← {"ok":true}
 //   → {"cmd":"click","text":"Connect"}                          ← {"ok":true}
-// Commands: status, list, click, set, menu, open, screenshot, plus the program's own (commandHook). A control is
+//   → {"cmd":"click","text":"Add step","item":"Impedance spectrum"}   a button with a menu
+//   → {"cmd":"set","name":"stepList","value":2}                      a list: the text, or the place from 1
+//   → {"cmd":"set","name":"table1","row":1,"column":2,"value":"25"}   a table's cell ("list" says which may be changed)
+// Commands: status, list, texts (every label's text), click, set, menu, open, screenshot, plus the program's own (commandHook). A control is
 // named by "name" (its objectName), "text" (a button's or tab's text) or "label" (the text of the label in front
 // of a field). Everything goes through the window's own controls, so the user sees each step happen and every check
 // and question of the program applies; clicks run after the answer, so a dialog they open never blocks the socket

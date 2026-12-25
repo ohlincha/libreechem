@@ -1,6 +1,7 @@
 #include "app/instrumentmenu.h"
 #include "app/theme.h"
 #include "cycler/cyclerwindow.h"
+#include "cycler/remote.h"
 
 #include "cycler/channeloverview.h"
 #include "cycler/runview.h"
@@ -30,6 +31,8 @@
 #include <QMessageBox>
 #include <QPushButton>
 #include <QScrollArea>
+#include "app/thermo.h"
+
 #include <QSettings>
 #include <QSpinBox>
 #include <QPainter>
@@ -101,7 +104,7 @@ void showFormRow(QFormLayout *layout, QWidget *field, bool visible) {
 }  // namespace
 
 CyclerWindow::CyclerWindow() {
-    setWindowTitle(QStringLiteral("LibreCycler"));
+    setWindowTitle(QStringLiteral("LibreCycler %1").arg(QApplication::applicationVersion()));
     resize(1536, 864);
     auto *root = new QWidget(this);
     root->setObjectName(QStringLiteral("root"));
@@ -158,6 +161,9 @@ CyclerWindow::CyclerWindow() {
     connect(overview_, &ChannelOverview::nameRequested, this, [this](const BtsTestKey &key, const QString &barcode) {
         nameCell(TestStore::id(key), QStringLiteral("%1, test %2").arg(btsChannelName(key.ch)).arg(key.testId), barcode);
     });
+    connect(overview_, &ChannelOverview::cyclesRequested, this, [this](const BtsTestKey &key) {
+        if (TestStore::askCycles(this, TestStore::id(key), QStringLiteral("%1, test %2").arg(btsChannelName(key.ch)).arg(key.testId))) pollLive();
+    });
     tabs_->tabBar()->setContextMenuPolicy(Qt::CustomContextMenu);
     connect(tabs_->tabBar(), &QWidget::customContextMenuRequested, this, [this](const QPoint &p) {
         auto *view = qobject_cast<RunView *>(tabs_->widget(tabs_->tabBar()->tabAt(p)));
@@ -166,7 +172,7 @@ CyclerWindow::CyclerWindow() {
         const QString where = view->property("where").toString(), barcode = view->data().barcode;
         auto *menu = new QMenu(this);
         menu->setAttribute(Qt::WA_DeleteOnClose);
-        menu->addAction(QStringLiteral("Name cell…"), this, [this, id, where, barcode] { nameCell(id, where, barcode); });
+        menu->addAction(QStringLiteral("Name cell…"), this, [this, id, where, barcode] { nameCell(id, where, barcode); })->setProperty("commands", "name");
         menu->popup(tabs_->tabBar()->mapToGlobal(p));
     });
     connect(tabs_, &QTabWidget::tabCloseRequested, this, &CyclerWindow::closeRun);
@@ -184,6 +190,7 @@ CyclerWindow::CyclerWindow() {
     statusLeft_ = new QLabel(this);
     statusRight_ = new QLabel(this);
     statusBar()->addWidget(statusLeft_, 1);
+    statusBar()->addPermanentWidget(thermo_ = new ThermoLabel(this));
     statusBar()->addPermanentWidget(statusRight_);
     statusBar()->setSizeGripEnabled(false);
     statusRight_->setMaximumWidth(360);
@@ -199,6 +206,12 @@ CyclerWindow::CyclerWindow() {
     connect(liveTimer_, &QTimer::timeout, this, &CyclerWindow::pollLive);
     updateButtons();
     updateSummary();   // nothing open: no Summary heading
+    remote_ = new CyclerRemote(this);
+}
+
+void CyclerWindow::warn(const QString &title, const QString &text) {
+    if (said_) *said_ = text;
+    else QMessageBox::warning(this, title, text);
 }
 
 CyclerWindow::~CyclerWindow() {
@@ -212,7 +225,7 @@ void CyclerWindow::buildMenus() {
     const auto chooseFiles = [this](bool join) {
         const QStringList f = QFileDialog::getOpenFileNames(
             this, QStringLiteral("Open cycling data"), QSettings().value(QStringLiteral("lastDir")).toString(),
-            QStringLiteral("Cycling data (*.ndax *.nda *.ndc *.csv);;All files (*)"));
+            QStringLiteral("Cycling data (*.ndax *.nda *.xlsx *.ndc *.csv);;All files (*)"));
         if (f.isEmpty()) return;
         QSettings().setValue(QStringLiteral("lastDir"), QFileInfo(f.first()).absolutePath());
         openFiles(f, join);
@@ -241,6 +254,7 @@ void CyclerWindow::buildMenus() {
                                  QStringLiteral("Could not open %1.").arg(QDir::toNativeSeparators(dir)));
     });
     file->addSeparator();
+    file->addAction(QStringLiteral("USB thermometer…"), this, [this] { thermo_->edit(); });
     file->addAction(QStringLiteral("Quit"), QKeySequence::Quit, this, &QWidget::close);
     Theme::addAppearanceMenu(menuBar(), this);
     QMenu *help = menuBar()->addMenu(QStringLiteral("&Help"));
@@ -268,13 +282,13 @@ QWidget *CyclerWindow::buildRight() {
     w->setProperty("side", "right");
     w->setFixedWidth(272);
     auto *l = new QVBoxLayout(w);
-    l->setContentsMargins(12, 12, 12, 12);
+    l->setContentsMargins(12, 8, 12, 8);   // all of it fits a screen 768 pixels high
     l->addWidget(section(QStringLiteral("Cell"), w));
     cell_ = new QLineEdit(w);
     cell_->setObjectName(QStringLiteral("sampleName"));
     cell_->setPlaceholderText(QStringLiteral("Cell name"));
     l->addWidget(cell_);
-    l->addSpacing(8);
+    l->addSpacing(2);
     measure_ = new QPushButton(QStringLiteral("Measure"), w);
     measure_->setObjectName(QStringLiteral("measure"));
     auto *row = new QHBoxLayout;
@@ -290,10 +304,12 @@ QWidget *CyclerWindow::buildRight() {
     finish_->setProperty("role", "muted");
     l->addWidget(finish_);
 
-    l->addSpacing(12);
+    l->addSpacing(4);
     simBox_ = new QWidget(w);
+    simBox_->setProperty("compact", true);
     auto *sf = new QFormLayout(simBox_);
-    sf->setContentsMargins(0, 0, 0, 12);
+    sf->setContentsMargins(0, 0, 0, 6);
+    sf->setVerticalSpacing(4);
     sf->addRow(section(QStringLiteral("Simulator"), simBox_));
     simKind_ = new QComboBox(simBox_);
     simKind_->setObjectName(QStringLiteral("simKind"));
@@ -311,11 +327,13 @@ QWidget *CyclerWindow::buildRight() {
     connect(simKind_, &QComboBox::currentIndexChanged, this, &CyclerWindow::sourceChanged);
 
     scheduleBox_ = new QWidget(w);
+    scheduleBox_->setProperty("compact", true);
     auto *sb = new QVBoxLayout(scheduleBox_);
     sb->setContentsMargins(0, 0, 0, 0);
     sb->addWidget(section(QStringLiteral("Schedule"), scheduleBox_));
     auto *f = new QFormLayout;
-    f->setContentsMargins(0, 4, 0, 0);
+    f->setContentsMargins(0, 0, 0, 0);
+    f->setVerticalSpacing(4);
     capMah_ = dspin(w, 0.1, 100000, 2, 2, QStringLiteral(" mAh"), 0.5);
     cRate_ = dspin(w, 0.01, 10, 0.5, 2, QStringLiteral(" C"), 0.1);
     nCycles_ = new QSpinBox(w);
@@ -360,7 +378,7 @@ QWidget *CyclerWindow::buildRight() {
 
     summaryBox_ = new QWidget(w);
     auto *sl = new QVBoxLayout(summaryBox_);
-    sl->setContentsMargins(0, 8, 0, 0);
+    sl->setContentsMargins(0, 2, 0, 0);
     sl->addWidget(section(QStringLiteral("Summary"), summaryBox_));
     // in a box of its own that scrolls when the space left over is short: the panel's other fields keep their height
     // (a wrapped label asked for its full height and squeezed the schedule's fields over each other), no text is cut
@@ -369,7 +387,7 @@ QWidget *CyclerWindow::buildRight() {
     sumScroll->setWidgetResizable(true);
     sumScroll->setFrameShape(QFrame::NoFrame);
     sumScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    sumScroll->setMinimumHeight(60);
+    sumScroll->setMinimumHeight(48);
     summary_ = new QLabel(sumScroll);
     summary_->setTextFormat(Qt::RichText);
     summary_->setWordWrap(true);
@@ -470,7 +488,6 @@ void CyclerWindow::openFiles(const QStringList &paths, bool join) {
         BtsTestKey key;
         if (!join && d.testId > 0) {   // the time left of this test, also in a later session
             TestStore::setPlan(TestStore::id(d), d.plan);
-            if (!usablePlan(d.plan)) TestStore::setNoPlan(TestStore::id(d));
         }
         // any export of a test heard tells its schedule, also one made before listening began
         if (!join && session_ && session_->options().source != LiveSession::Simulated && !d.plan.isEmpty())
@@ -478,7 +495,6 @@ void CyclerWindow::openFiles(const QStringList &paths, bool join) {
                 if (const BtsTestKey k{c.key, c.testId}; c.testId && TestStore::id(k) == TestStore::id(d)) session_->setPlan(k, d.plan, true);
         if (!join && session_ && session_->merge(d, &key)) {
             TestStore::setPlan(TestStore::id(key), d.plan);   // (a file without the sub-unit's number)
-            if (!usablePlan(d.plan)) TestStore::setNoPlan(TestStore::id(key));
             if (!liveTimer_->isActive()) pollLive();
             openLiveRun(key);
         } else if (join) {
@@ -503,7 +519,7 @@ void CyclerWindow::openFiles(const QStringList &paths, bool join) {
         view->setData(joined, used);
         labelRuns();
     }
-    if (!errors.isEmpty()) QMessageBox::warning(this, QStringLiteral("Open"), errors.join(QLatin1Char('\n')));
+    if (!errors.isEmpty()) warn(QStringLiteral("Open"), errors.join(QLatin1Char('\n')));
 }
 
 void CyclerWindow::startSimulation() {
@@ -718,10 +734,15 @@ void CyclerWindow::startSession(const LiveSession::Options &options) {
             o.btsAllFiles = true;
         }
     }
+    // the readings beside the cells: kept in the recording folder while listening; a replayed capture takes those beside it
+    thermo_->setSimulated(o.source == LiveSession::Simulated);
+    o.temperatures = std::make_shared<echem::TemperatureLog>(
+        o.source == LiveSession::Network  ? QDir(o.recordDir).filePath(QStringLiteral("temperature.csv"))
+        : o.source == LiveSession::Replay ? QFileInfo(o.path).dir().filePath(QStringLiteral("temperature.csv")) : QString());
     auto session = std::make_unique<LiveSession>(o);
     QString err;
     if (!session->start(&err)) {
-        QMessageBox::warning(this, QStringLiteral("Live session"),
+        warn(QStringLiteral("Live session"),
                              o.source == LiveSession::Network ? QStringLiteral("%1\n\n%2").arg(err, captureHelp()) : err);
         return;
     }
@@ -730,6 +751,7 @@ void CyclerWindow::startSession(const LiveSession::Options &options) {
     plansSeen_.clear();
     plansKept_.clear();
     session_ = std::move(session);
+    thermo_->setLog(o.source == LiveSession::Network ? o.temperatures : nullptr);   // until the session ends: pollLive()
     tabs_->setCurrentIndex(0);
     // the menu shows what runs, also when started from File or the command line (a replay is a file)
     instrument_->select(o.source == LiveSession::Network     ? kBts
@@ -777,6 +799,11 @@ void CyclerWindow::openLiveRun(const BtsTestKey &key) {
     if (!tab.view) {
         tab.view = addRun(QStringLiteral("%1 · %2").arg(btsChannelName(key.ch)).arg(key.testId), sessionSource());
         tab.view->setProperty("testStore", TestStore::id(key));
+        connect(tab.view, &RunView::cyclesInTotalTyped, this, [this, id = TestStore::id(key)](int n) {
+            TestStore::setCyclesInTotal(id, n);
+            pollLive();
+            labelRuns();
+        });
         tab.view->setProperty("where", QStringLiteral("%1, test %2").arg(btsChannelName(key.ch)).arg(key.testId));
     } else {
         tabs_->setCurrentWidget(tab.view);
@@ -828,8 +855,10 @@ void CyclerWindow::labelRuns() {
         title(view, name.isEmpty() ? number : QStringLiteral("%1 · %2").arg(number, shortened(name, 24)),
               plainTip({name, btsChannelLabel(key.ch), QStringLiteral("Test %1").arg(key.testId)}));
         const LeftText left = c == s.channels.cend() ? LeftText() : LeftText(*c, s.captureTime);
-        view->setTimeLeft(!left.line().isEmpty() ? left.line() : !left.missing.isEmpty() ? left.missing : left.tip.isEmpty() ? QString() : QStringLiteral("Time left: unknown"),
+        view->setTimeLeft(left.lines().join(QLatin1Char('\n')),
                           left.tip.isEmpty() ? QString() : plainTip({left.tip}));
+        view->setCyclesInTotal(c != s.channels.cend() && (!c->hasPlan || c->left.state == TimeLeft::NoMatch || c->left.fromCycles) && left.runs,
+                               TestStore::cyclesInTotal(id));
     }
 }
 
@@ -847,9 +876,8 @@ QVector<Finding> CyclerWindow::liveFindings(const LiveSession::TestSnapshot &sna
     QVector<Finding> findings;
     auto hm = [](double s) { return QStringLiteral("%1 h").arg(s / 3600, 0, 'f', 1); };
     const bool btsFiles = session_ && !session_->btsFolder().isEmpty();
-    const QString advice = btsFiles ? QStringLiteral("BTS's own file for this test fills them in once it is found, usually "
-                                                     "within minutes; or open the test's .ndax (File ▸ Open).")
-                                    : QStringLiteral("Open the test's .ndax file (File ▸ Open) to fill them in.");
+    const QString advice = btsFiles ? QStringLiteral("BTS's own file for this test fills them in, usually within minutes.")
+                                    : QStringLiteral("The test's .ndax file fills them in.");
     bool before = false;
     quint64 missed = 0;
     QString missedText;
@@ -893,6 +921,7 @@ void CyclerWindow::pollLive() {
     bool added = false;
     for (const auto &c : std::as_const(ch)) {
         const QString id = TestStore::id(BtsTestKey{c.key, c.testId});
+        if (const int n = TestStore::cyclesInTotal(id); !id.isEmpty() && n != c.cyclesInTotal) session_->setCyclesInTotal({c.key, c.testId}, n), added = true;
         if (id.isEmpty() || session_->options().source == LiveSession::Simulated) continue;
         const bool known = c.hasPlan;
         if (!plansSeen_.contains(id)) {   // once per test
@@ -945,6 +974,7 @@ void CyclerWindow::pollLive() {
     }
     if (!run) {
         liveTimer_->stop();
+        thermo_->setLog(nullptr);   // stopped, or ended by itself
         const QString e = session_->error();
         const bool finished = session_->progress() >= 1;
         const QString end = o.source == LiveSession::Network ? QStringLiteral("Listening stopped")
@@ -966,7 +996,7 @@ void CyclerWindow::showView(int view) {
     if (auto *run = qobject_cast<RunView *>(tabs_->currentWidget())) run->showView(view);
 }
 
-void CyclerWindow::showHelp(const QString &page) {
+QTextBrowser *CyclerWindow::showHelp(const QString &page) {
     auto *b = new QTextBrowser;
     b->setAttribute(Qt::WA_DeleteOnClose);
     b->setWindowTitle(QStringLiteral("LibreCycler help"));
@@ -974,18 +1004,19 @@ void CyclerWindow::showHelp(const QString &page) {
     b->setSource(QUrl(QStringLiteral("qrc:/help/%1.html").arg(page)));
     b->resize(760, 680);
     b->show();
+    return b;
 }
 
 void CyclerWindow::closeEvent(QCloseEvent *e) {
     if (liveRunning()) {
-        if (QMessageBox::question(this, QStringLiteral("Quit"), QStringLiteral("Stop listening and quit?")) != QMessageBox::Yes) {
+        if (!quitYes_ && QMessageBox::question(this, QStringLiteral("Quit"), QStringLiteral("Stop listening and quit?")) != QMessageBox::Yes) {
             e->ignore();
             return;
         }
         session_->stop();
     }
     if (running_) {
-        if (QMessageBox::question(this, QStringLiteral("Quit"), QStringLiteral("Stop the run and quit?")) != QMessageBox::Yes) {
+        if (!quitYes_ && QMessageBox::question(this, QStringLiteral("Quit"), QStringLiteral("Stop the run and quit?")) != QMessageBox::Yes) {
             e->ignore();
             return;
         }
