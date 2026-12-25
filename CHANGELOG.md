@@ -1,0 +1,169 @@
+# Versions
+
+LibreEchem, LibreCycler and DTA Converter share one version number.
+
+## 0.7.50 (25 December 2026)
+
+- USB thermometer with humidity in LibreEchem and LibreCycler; saved with the measurement.
+- LibreEchem opens text exports of voltammograms, transients and spectra; nothing is cut in narrow windows; durations are written "8 h 0 min".
+- LibreCycler: time elapsed and remaining of step and test; Excel exports of the cycler's own software; every command of the window from the command line (`librecycler-cli`).
+
+## 0.7.48
+
+LibreCycler: every page fits a 1536 × 864 screen; the fade check names only the cycles that are really off, not their neighbours; a channel whose schedule is not known says which file to open for the time left.
+
+## 0.7.47
+
+One instrument menu at the top left, the same in every program: No instrument, the instrument, or the Simulator; choosing never connects (press Connect), and the last choice is selected again next time. LibreCycler: cycles and time left on every channel, channels numbered as in BTS (1-6, cycle-step 216-2), optional cell names (right-click), and a warning when most of the charge passes at constant voltage.
+
+## 0.7.46
+
+The same look on Windows 11 as elsewhere (selected rows, tables, scroll bars); new LibreEchem icon.
+
+## 0.7.45
+
+Help ▸ References in LibreEchem and LibreCycler: every method with its source (DOI) and what the program takes from it; LibreCycler's C-rate fit cites Tian et al. 2019 in full.
+
+## 0.7.44
+
+LibreEchem: a 1010E switched off or unplugged is disconnected with a message; Instrument ▸ Check on a dummy cell opens the check, and a spectrum with an arc uses the AC dummy cell; the method list and the right panel can be widened; "→ result" marks the step the result comes from; no conditioning advice for the transference number.
+
+## 0.7.43
+
+LibreEchem: the instrument list (Gamry 1010E or Simulator) and Connect at the top left; the dot on Connect shows connected (green), instrument found (amber) or not found (grey); opens in Set up; Windows: connects when Gamry's driver gives no usable device path, and says when the 1010E is off. LibreCycler: BTS history is read also when some records arrive without their test time; File ▸ Open reads .ndc files.
+
+## 0.7.42
+
+LibreEchem: Instrument ▸ Connect to the Interface 1010E (USB), to the simulator, or Disconnect, from every page. LibreCycler: the reference box shows all of its text, e.g. "After formation (cycle 3)"; Fade draws only the best model and those that fit as well, each named.
+
+## 0.7.41
+
+Cyclic voltammetry: a click on a legend entry hides or shows a series; the live plot shows each scan rate in its own colour with its rate and cycle; settled or not from the measured peak currents.
+
+## 0.7.40
+
+The instrument traffic shows in a bar at the bottom of the window; Disconnect after a run frees the 1010E.
+
+## 0.7.39
+
+LibreCycler: reference box shows the start of its text; rate fit "failed" when the low-rate capacity is only extrapolated.
+
+## 0.7.38
+
+LibreCycler knows the BTS clock setting (every 6 h) and no longer lists it as unknown; reference box before the first cycle.
+
+## 0.7.37
+
+Calibration tables aligned; an uncalibrated current range is named by its full scale with what to do.
+
+## 0.7.36
+
+Instrument ▸ Check on a dummy cell: pick the 2 kΩ calibration cell or the AC dummy cell (R0 + R1‖C1) and get pass/fail.
+
+## 0.7.35
+
+LibreCycler: reference box shows the cycle it picked ("After formation (cycle 15)").
+
+## 0.7.34
+
+LibreCycler: Reference cycle sits with Cycles and Active mass on every tab, and each number it changes names it.
+
+## 0.7.33
+
+LibreCycler finds an activation phase (capacity rising first) and measures retention and fade from its top.
+
+## 0.7.32
+
+Finds long cycling after a rate test and gives it its own retention, fade and pauses; the rate fit uses the rate steps only and says "fit failed" at a bound or a poor match; the retention reference can be chosen or typed.
+
+## 0.7.31
+
+LibreEchem tries every Windows path of the 1010E and shows Windows' own error when none opens. LibreCycler: each cycle's current is its main step's; the first cycle at a new current is shown apart and left out of means and fade; poor coulombic efficiency at one current is a warning; capacity change per cycle is the average since the reference (named cycles, negative = loss), fade models never span a rate step, outliers judged against the local trend, too-uncertain crossings not shown, rate legend shows its colour scale.
+
+## 0.7.30
+
+LibreEchem: Source choice under Start, one run block (Start, Finish step now, Stop) in Set up and Measure, clearer calibration dialog; LibreCycler's empty window tidied.
+
+## 0.7.29
+
+LibreEchem: Start, Finish step now and Stop at the top right, under the cell name.
+
+## 0.7.28
+
+Whole cycles on LibreCycler's cycle axes, shorter verdict lines.
+
+## 0.7.27
+
+Shorter status and dialog text in both programs.
+
+## 0.7.26
+
+LibreCycler: number fields read what you type ("2,5", "0.0125 g", "4200 mV") and show values without trailing zeros.
+
+## 0.7.25
+
+LibreCycler: Active mass field lets go on Enter, Escape or a click elsewhere.
+
+## 0.7.24
+
+LibreCycler: cycle row no longer shifts between tabs.
+
+## 0.7.23
+
+LibreCycler colours cycles by order (yellow first, purple last) in the rate plot and in voltage profiles, which now show all cycles by default.
+
+## 0.7.22
+
+LibreCycler shows each tab's findings only, and a Summary of the whole measurement at the right.
+
+## 0.7.21
+
+LibreCycler saves its own record of any tab (Save / export ▸ Save as) and exports a Markdown summary for an AI assistant; number fields in LibreEchem show what was typed (= 1 mHz), say when an entry is refused, and suggest m↔M slips.
+
+## 0.7.20
+
+LibreCycler: findings follow the tab (the plot's own first, then the whole test); rate means as points (only the fit is a line); the repeated slow rate is named and its recovery reported.
+
+## 0.7.19
+
+LibreCycler fits the rate capability (Tian et al., Nat. Commun. 10 (2019) 1933): low-rate capacity, characteristic time τ and exponent n with uncertainties, the curve drawn through the rates, and advice when the rates miss the knee.
+
+## 0.7.18
+
+Impedance fits from the 1010E's dummy cells: the simplest adequate circuit (a resistor is R, not two arcs at their limits), end points the circuit cannot follow (cables at high frequency) left out automatically, a steadier Kramers–Kronig check, values in SI units (2.51 ± 0.19 pF), |Z| shown first for a resistor; EIS files carry Idc, Vdc and time.
+
+## 0.7.17
+
+Number fields in SI units ("100 kHz", type 100k, 1e5 or 500m); zoom in every plot (wheel, Ctrl/Shift per axis, right-drag box, Auto scale); live Nyquist/Bode; a green stable range on the rest plot; spectra start at 100 kHz, checked before Start; a stopped step is marked with its reason.
+
+## 0.7.16
+
+LibreEchem from the first runs on the 1010E: a rest until stable shows its drift against the limit, the spread and the time; live plots mark the latest point with a red circle and say FINISHED; Settings ▸ Show measured points (all plots, both programs); a straight-line CV reports its resistance; method search and clearer headings; numbered Set up / Measure / Results; cell details belong to the cell's name.
+
+## 0.7.15
+
+LibreCycler: Rate tab (capacity against current: each cycle, the mean ± SD per current, returns to a slower current apart); legends wrap instead of being cut. LibreEchem: remote control (`--remote`; the header shows that the window is driven) and `--help`.
+
+## 0.7.14
+
+LibreCycler fills in a listened test's earlier records from BTS's file as soon as it is found (named after the test), not only once the file holds records also heard.
+
+## 0.7.13
+
+LibreCycler fits small screens: the cycle table's columns share the pane's width (mAh/g only with an active mass) and the live-session values stay on one line (whole text as tooltip).
+
+## 0.7.12
+
+Settings ▸ Appearance (light, dark or the desktop's) in LibreEchem and LibreCycler.
+
+## 0.7.11
+
+On Windows LibreEchem also reaches the 1010E through WinUSB (set up with Zadig).
+
+## 0.7.10
+
+`g1010run` runs one Interface 1010E measurement from the command line with LibreEchem's own code (Linux package); a CV without a stated current uses a fixed 3 mA range.
+
+## 0.7.9
+
+Cyclic voltammetry and constant current on the 1010E (not yet run on the instrument).
