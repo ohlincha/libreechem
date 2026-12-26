@@ -78,8 +78,11 @@ Result doubleLayerCapacitance(const CdlInput &in, CdlDetail *detail) {
         r.findings << make(Finding::Warning, QStringLiteral("The window is %1 mV wide: the charging current needs most of it to "
                                                             "settle at fast rates.").arg((hi - lo) * 1e3, 0, 'f', 0),
                            QStringLiteral("Use a window of 100–200 mV without reactions (e.g. ±50–100 mV about the open circuit)."));
+    int turned = 0;
     for (int k = 0; k < in.curves.size(); ++k) {
-        const Curve &c = in.curves[k];
+        const bool neg = oxidationNegative(in.curves[k]);
+        turned += neg;
+        const Curve c = neg ? turnedRound(in.curves[k]) : in.curves[k];
         const double rate = rateOf(in.curves, in.rates, k);
         // the last cycle with both directions (the first one carries the start-up transient)
         int first = 0, last = int(c.v.size()) - 1, cyc = 1;
@@ -130,6 +133,8 @@ Result doubleLayerCapacitance(const CdlInput &in, CdlDetail *detail) {
             r.findings << make(Finding::Stop, QStringLiteral("%1: the current on the way up is not above the current on the way down "
                                                              "at %2 V: no charging current to read.").arg(tagOf(c)).arg(d.eMid, 0, 'f', 3));
     }
+    if (turned > 0)
+        r.findings << make(Finding::Note, QStringLiteral("Oxidation is negative in the file: turned round here, oxidation is shown positive."));
     if (blocks(r.findings)) return done();
     if (in.curves.size() < 3) {
         r.findings << make(Finding::Stop, QStringLiteral("%1 scan rate(s): the capacitance needs three or more.").arg(in.curves.size()),
@@ -274,7 +279,8 @@ Result electronTransfer(const EtInput &in, EtDetail *detail) {
     CvDetail cd;
     const Result cr = cyclicVoltammetry(ci, &cd);
     for (const Finding &x : cr.findings)
-        if (x.level == Finding::Stop) r.findings << x;
+        if (x.level == Finding::Stop || x.text.contains(QStringLiteral("turned round")) || x.text.contains(QStringLiteral("largest peak is not the same")))
+            r.findings << x;
     if (blocks(r.findings)) return done();
     const double ru = in.ruOhm > 0 ? in.ruOhm : 0;
     for (int k = 0; k < cd.curves.size(); ++k) {
@@ -342,7 +348,7 @@ Result electronTransfer(const EtInput &in, EtDetail *detail) {
         }
         // Nicholson's Table I: ψ from n·ΔEp (scaled to 25 °C: ΔEp is proportional to T), within 63 … 212 mV (ψ 7 … 0.1;
         // below 63 mV ψ rises steeply and the separation can no longer be told from the reversible 59 mV)
-        QVector<double> ks;
+        QVector<double> ks, rel;   // k₀ and its relative uncertainty from 2 mV in ΔEp
         int reversible = 0, wide = 0;
         for (int k = 0; k < m; ++k) {
             const double x = n * d.dEp[k] * 1e3 * 298.15 / T;
@@ -353,6 +359,7 @@ Result electronTransfer(const EtInput &in, EtDetail *detail) {
                 psi = nicholsonPsi(x);
                 k0 = psi * std::sqrt(kPi * d.dUsed * f * d.rate[k]);
                 ks << k0;
+                rel << 0.5 * std::log(nicholsonPsi(std::max(61.0, x - 2)) / nicholsonPsi(std::min(212.0, x + 2)));
             }
             d.psi << psi;
             d.k0 << k0;
@@ -375,14 +382,17 @@ Result electronTransfer(const EtInput &in, EtDetail *detail) {
             for (double &x : d.k0) x = kNaN;
         }
         if (!ks.isEmpty()) {
-            double s = 0;
-            for (double x : ks) s += x;
-            d.k0Mean = s / ks.size();
+            double s = 0, sw = 0;   // weighted: near 59 mV two millivolts change k₀ by half, at 100 mV by a tenth
+            for (int k = 0; k < ks.size(); ++k) s += ks[k] / (rel[k] * rel[k]), sw += 1 / (rel[k] * rel[k]);
+            d.k0Mean = s / sw;
+            const double best = *std::min_element(rel.begin(), rel.end());
+            const double dD = in.dCm2s > 0 ? 0 : std::isfinite(cd.dAErr) && std::isfinite(cd.dCErr) ? 0.25 * std::hypot(cd.dAErr, cd.dCErr) / d.dUsed
+                              : 0.5 * (std::isfinite(cd.dAErr) ? cd.dAErr : std::isfinite(cd.dCErr) ? cd.dCErr : 0) / d.dUsed;
             if (ks.size() > 1) {
                 double ss = 0;
                 for (double x : ks) ss += std::pow(x - d.k0Mean, 2);
                 const double sd = std::sqrt(ss / (ks.size() - 1));
-                d.k0Err = sd / std::sqrt(double(ks.size()));
+                d.k0Err = std::hypot(sd / std::sqrt(double(ks.size())), d.k0Mean * std::hypot(best, dD, 0.1));   // 10 %: α and the turning potential in the table
                 if (sd > 0.5 * d.k0Mean)
                     r.findings << make(Finding::Warning,
                                        QStringLiteral("k₀ from the single rates varies by %1 %: a constant k₀ would give the same value "
@@ -390,9 +400,14 @@ Result electronTransfer(const EtInput &in, EtDetail *detail) {
                                            .arg(sd / d.k0Mean * 100, 0, 'f', 0),
                                        QStringLiteral("Enter the cell resistance, or use only the slower rates."));
             } else {
-                r.findings << make(Finding::Note, QStringLiteral("Only one scan rate lies in Nicholson's range: k₀ has no uncertainty estimate."),
+                d.k0Err = d.k0Mean * std::hypot(best, dD, 0.1);
+                r.findings << make(Finding::Note, QStringLiteral("Only one scan rate lies in Nicholson's range: k₀ is not checked against another."),
                                    QStringLiteral("Add faster rates (ΔEp between 63/n and 212/n mV)."));
             }
+            if (best > 0.25)
+                r.findings << make(Finding::Warning, QStringLiteral("k₀ is uncertain by a factor of two: ΔEp is at most %1 mV, hardly more than "
+                                                                    "the 59/n mV of a fast couple.").arg(depHi * 1e3, 0, 'f', 0),
+                                   QStringLiteral("Add faster scan rates, until ΔEp passes about 75/n mV."));
             r.values << Quantity{QStringLiteral("Standard rate constant k₀ (Nicholson)"), QStringLiteral("cm/s"), d.k0Mean, d.k0Err};
         } else if (flat) {
         } else if (reversible == m) {
@@ -646,14 +661,34 @@ PulsePeak findPeak(const PulseData &p, double sign, double ePeak) {
             if (ys[k] > best) best = ys[k], top = k;
     }
     if (top < 0 || (top > 0 && ys[top - 1] > ys[top]) || (top + 1 < n && ys[top + 1] > ys[top])) return pk;
+    // down either flank to its foot: past wiggles within the noise (third differences: a smooth trace has next to
+    // none), to the first point as low as the lowest before the trace rises again; the foot's level is the mean of up
+    // to a tenth of the trace beyond it
+    QVector<double> dv;
+    for (int k = 0; k + 3 < n; ++k) dv << std::abs(y[k + 3] - 3 * y[k + 2] + 3 * y[k + 1] - y[k]);
+    const double sm = dv.isEmpty() ? 0 : rg::median(dv) / 0.6745 / std::sqrt(20.0) / std::sqrt(2.0 * w + 1);
     int L = top, R = top;
-    while (L > 0 && ys[L - 1] <= ys[L]) --L;
-    while (R + 1 < n && ys[R + 1] <= ys[R]) ++R;
+    double yL = 0, yR = 0;
+    for (const int dir : {-1, 1}) {
+        int low = top, k = top;
+        while (k + dir >= 0 && k + dir < n && ys[k + dir] <= ys[low] + 4 * sm) {
+            k += dir;
+            if (ys[k] < ys[low]) low = k;
+        }
+        int foot = top;
+        while (foot != low && ys[foot] > ys[low] + 1.5 * sm) foot += dir;
+        double s = 0;
+        int m = 0;
+        for (int j = foot; j >= 0 && j < n && m < std::max(1, n / 10) && std::abs(ys[j] - ys[foot]) <= 4 * sm; j += dir) s += ys[j], ++m;
+        const double level = m > 0 ? s / m : ys[foot];
+        const int mid = foot + dir * ((m > 0 ? m - 1 : 0) / 2);
+        (dir < 0 ? L : R) = mid, (dir < 0 ? yL : yR) = level;
+    }
     pk.left = L, pk.right = R;
     pk.atEdge = L == 0 || R == n - 1;
     const double eL = p.e[L], eR = p.e[R];
-    pk.baseB = eR != eL ? (ys[R] - ys[L]) / (eR - eL) : 0;
-    pk.baseA = ys[L] - pk.baseB * eL;
+    pk.baseB = eR != eL ? (yR - yL) / (eR - eL) : 0;
+    pk.baseA = yL - pk.baseB * eL;
     // the top refined by a parabola
     double et = p.e[top], yt = y[top];
     if (top > 0 && top + 1 < n) {

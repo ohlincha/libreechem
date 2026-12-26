@@ -1,0 +1,214 @@
+// Voltammetry on calculated voltammograms of known values (cvsim.h): peaks, baselines, sign convention, several
+// peaks, D, k0, the capacitive share, pulse voltammetry.
+#include <QtTest>
+
+#include "core/cv.h"
+#include "core/voltammetry.h"
+#include "cvsim.h"
+
+using namespace echem;
+using namespace cvsim;
+
+static bool says(const Result &r, const QString &part) {
+    for (const Finding &f : r.findings)
+        if (f.text.contains(part)) return true;
+    return false;
+}
+#define NEAR(a, b, tol) QVERIFY2(std::abs((a) - (b)) <= (tol), qPrintable(QStringLiteral("%1 against %2").arg(a).arg(b)))
+
+class TestCv : public QObject {
+    Q_OBJECT
+    const QVector<double> rates{0.01, 0.02, 0.05, 0.1, 0.2, 0.5};
+    static CvInput series(Cell x, const QVector<double> &path, const QVector<double> &rates, double sign = 1) {
+        CvInput in;
+        for (double v : rates) in.curves << curve(run(x, path, v), v, x.area, 0, sign);
+        in.areaCm2 = x.area;
+        return in;
+    }
+    static double rs(const Couple &c, double area, double v) {
+        return 0.4463 * F * area * c.c * std::sqrt(c.D * v * F / (R * 298.15));
+    }
+private slots:
+    void solver() {   // the solver itself, against Nicholson and Shain (1964) and Nicholson's table (1965)
+        Cell x;
+        x.couples << Couple{};
+        x.couples[0].k0 = 100;
+        auto peak = [&](double hi, double *dep, double dE) {
+            const Trace a = run(x, {-0.15, hi, -0.15}, 0.1, dE);
+            const int m = int(std::lround((hi + 0.15) / dE));
+            int ka = 1, kc = m;
+            for (int k = 1; k <= m; ++k) if (a.i[k] > a.i[ka]) ka = k;
+            for (int k = m; k < a.i.size() - 1; ++k) if (a.i[k] < a.i[kc]) kc = k;
+            auto fine = [&](int k) { return a.e[k] + (a.e[k + 1] - a.e[k]) * 0.5 * (a.i[k - 1] - a.i[k + 1]) / (a.i[k - 1] - 2 * a.i[k] + a.i[k + 1]); };
+            *dep = (fine(ka) - fine(kc)) * 1e3;
+            return a.i[ka];
+        };
+        double dep = 0;
+        const double ip = peak(0.55, &dep, 2.5e-4);
+        NEAR(ip / rs(x.couples[0], x.area, 0.1), 1.0, 0.003);
+        NEAR(dep, 58.0, 1.0);
+        const double psi[] = {7, 2, 1, 0.5, 0.25, 0.1}, want[] = {63, 72, 84, 105, 141, 212};
+        for (int k = 0; k < 6; ++k) {
+            x.couples[0].k0 = psi[k] * std::sqrt(PI * x.couples[0].D * 0.1 * F / (R * 298.15));
+            peak(0.25 + 0.141, &dep, 2.5e-4);
+            NEAR(dep, want[k], k < 5 ? 2.0 : 4.0);
+        }
+    }
+    void capacitiveShare() {   // 1: no double layer at all, a quasi-reversible couple: nothing is capacitive
+        Cell x;
+        x.couples << Couple{};
+        x.couples[0].k0 = 3e-3;
+        CvInput in = series(x, {-0.2, 0.65, -0.2}, rates);
+        CvDetail d;
+        Result r = cyclicVoltammetry(in, &d);
+        for (double s : d.capShare) NEAR(s, 0.0, 0.12);
+        QVERIFY(says(r, QStringLiteral("percentage points")));
+        x.cdl = 3e-5;
+        in = series(x, {-0.2, 0.65, -0.2}, rates);
+        r = cyclicVoltammetry(in, &d);
+        for (int k = 0; k < rates.size(); ++k) {
+            double all = 0;
+            for (int j = 0; j < 850; ++j) all += std::abs(in.curves[k].i[j]);
+            NEAR(d.capShare[k], 850 * x.cdl * rates[k] / all, 0.06);
+        }
+    }
+    void otherSign() {   // 2: oxidation drawn negative
+        Cell x;
+        x.couples << Couple{};
+        x.couples[0].k0 = 5e-3, x.cdl = 1e-6, x.ru = 200;
+        EtInput e;
+        const CvInput a = series(x, {-0.15, 0.6, -0.15}, rates), b = series(x, {-0.15, 0.6, -0.15}, rates, -1);
+        CvDetail da, db;
+        cyclicVoltammetry(a, &da);
+        const Result r = cyclicVoltammetry(b, &db);
+        QVERIFY(says(r, QStringLiteral("turned")));
+        QVERIFY(db.curves[3].anodic.found && db.curves[3].cathodic.found);
+        NEAR(db.curves[3].anodic.ep, da.curves[3].anodic.ep, 1e-9);
+        NEAR(db.curves[3].anodic.ip / da.curves[3].anodic.ip, 1.0, 1e-9);
+        e.curves = b.curves, e.dCm2s = 7e-6, e.ruOhm = 200, e.areaCm2 = x.area;
+        EtDetail ed;
+        electronTransfer(e, &ed);
+        NEAR(ed.k0Mean / 5e-3, 1.0, 0.15);
+        x.couples.clear();
+        CdlInput c;
+        c.curves = series(x, {-0.05, 0.05, -0.05}, rates, -1).curves;
+        CdlDetail cd;
+        QVERIFY(doubleLayerCapacitance(c, &cd).reportable());
+        NEAR(cd.cdl / 1e-6, 1.0, 0.02);
+        // a pit that keeps dissolving on the way back is not the other sign
+        CvInput pit;
+        Curve p;
+        for (int k = 0; k <= 1000; ++k) {
+            const double E = k <= 500 ? k * 1e-3 : 1 - k * 1e-3, on = k <= 500 ? 0.35 : 0.15;
+            p.t << k, p.v << E, p.i << 1e-5 * std::max(0.0, E - on) + 1e-9;
+        }
+        pit.curves << p;
+        QVERIFY(!says(cyclicVoltammetry(pit), QStringLiteral("turned")));
+    }
+    void reverseBaseline() {   // 3: a reversible couple returns what it took: ipa/ipc = 1
+        for (const double hi : {0.45, 0.55, 0.7}) {
+            Cell x;
+            x.couples << Couple{};
+            for (int bg = 0; bg < 2; ++bg) {
+                if (bg) x.cdl = 1.5e-5, x.g = 3e-6;
+                CvInput in = series(x, {-0.15, hi, -0.15}, {0.1});
+                CvDetail d;
+                cyclicVoltammetry(in, &d);
+                const double want = rs(x.couples[0], x.area, 0.1);
+                NEAR(d.curves[0].anodic.ip / want, 1.0, 0.03);
+                NEAR(d.curves[0].cathodic.ip / want, 1.0, hi < 0.5 ? 0.08 : 0.05);
+            }
+        }
+        // two couples: the second peak rides on the decay of the first
+        Cell x;
+        x.couples << Couple{} << Couple{};
+        x.couples[0].e0 = 0.1, x.couples[1].e0 = 0.45;
+        CvDetail d;
+        cyclicVoltammetry(series(x, {-0.3, 0.8, -0.3}, {0.1}), &d);
+        QCOMPARE(d.curves[0].peaksA.size(), 2);
+        QCOMPARE(d.curves[0].peaksC.size(), 2);
+        const double want = rs(x.couples[0], x.area, 0.1);
+        for (const CvPeak &p : d.curves[0].peaksA + d.curves[0].peaksC) NEAR(p.ip / want, 1.0, 0.07);
+    }
+    void backgroundOfTheOtherSign() {   // 4
+        Cell x;
+        x.couples << Couple{};
+        x.i0 = 4e-5;   // more than the cathodic peak
+        CvDetail d;
+        cyclicVoltammetry(series(x, {-0.15, 0.6, -0.15}, {0.1}), &d);
+        QVERIFY(d.curves[0].anodic.found && d.curves[0].cathodic.found);
+        NEAR(d.curves[0].cathodic.ep, 0.221, 0.004);
+        x.i0 = 0, x.g = 2.5e-5;
+        x.couples << Couple{};
+        x.couples[0].e0 = 0.1, x.couples[1].e0 = 0.6, x.couples[1].c = 0.5e-6;
+        cyclicVoltammetry(series(x, {-0.3, 0.9, -0.3}, {0.1}), &d);
+        QCOMPARE(d.curves[0].peaksA.size(), 2);
+        NEAR(d.curves[0].anodic.ep, 0.129, 0.006);
+    }
+    void diffusionCoefficient() {   // 5: k0 = 3e-3 cm/s: the peak is lower than a reversible one
+        for (const double k0 : {1.0, 1e-2, 3e-3, 5e-4}) {
+            Cell x;
+            x.couples << Couple{};
+            x.couples[0].k0 = k0, x.cdl = 5e-7;
+            CvInput in = series(x, {-0.3, 0.8, -0.3}, rates);
+            in.electrons = 1, in.concMolL = 1e-3, in.ruOhm = 1;
+            CvDetail d;
+            cyclicVoltammetry(in, &d);
+            NEAR(d.dA / 7e-6, 1.0, 0.08);
+            NEAR(d.dC / 7e-6, 1.0, 0.12);
+            EtInput e;
+            e.curves = in.curves, e.concMolL = 1e-3, e.areaCm2 = x.area, e.ruOhm = 1;
+            EtDetail ed;
+            const Result r = electronTransfer(e, &ed);
+            if (k0 < 0.5 && k0 > 1e-3) NEAR(ed.k0Mean / k0, 1.0, 0.12);
+            if (k0 > 0.5) QVERIFY(!(ed.k0Mean > 0) && ed.k0Lower > 0.02 && ed.k0Lower < 1.0);
+        }
+    }
+    void samePeakAcrossRates() {   // 6: a dissolved couple and a bound one that overtakes it
+        Cell x;
+        x.couples << Couple{} << Couple{};
+        x.couples[0].e0 = 0.1, x.couples[1].e0 = 0.5, x.couples[1].k0 = 1e4, x.couples[1].gamma = 4e-9;
+        const CvInput in = series(x, {-0.25, 0.8, -0.25}, {0.01, 0.02, 0.05, 0.1, 0.2, 0.5});
+        CvDetail d;
+        const Result r = cyclicVoltammetry(in, &d);
+        NEAR(d.bA, 0.5, 0.05);
+        NEAR(d.bC, 0.5, 0.05);
+        for (const CvCurveDetail &c : d.curves) NEAR(c.anodic.ep, 0.13, 0.02);
+    }
+    void pulseNoise() {   // 7: a pulse peak in noise
+        double sum = 0, worst = 0;
+        std::mt19937 g(5);
+        std::normal_distribution<double> nd(0, 1);
+        for (int q = 0; q < 40; ++q) {
+            PulseInput in;
+            PulseData p;
+            for (int k = 0; k < 200; ++k) {
+                const double e = -0.4 + 0.004 * k;
+                p.e << e, p.di << 1e-6 * std::exp(-0.5 * std::pow(e / 0.04, 2)) + 2e-7 + 2e-7 * e + 5e-8 * nd(g);
+            }
+            in.files << p;
+            PulseDetail d;
+            pulseVoltammetry(in, &d);
+            sum += d.peaks[0].ip * 1e6 / 40, worst = std::max(worst, std::abs(d.peaks[0].ip * 1e6 - 1));
+        }
+        NEAR(sum, 1.0, 0.05);
+        QVERIFY2(worst < 0.15, qPrintable(QString::number(worst)));
+    }
+    void startInside() {   // 8: from the open-circuit potential
+        Cell x;
+        x.couples << Couple{};
+        CvDetail d;
+        for (const QVector<double> &p : {QVector<double>{0.0, 0.6, -0.4, 0.0}, QVector<double>{0.0, -0.4, 0.6, 0.0}}) {
+            cyclicVoltammetry(series(x, p, {0.1}), &d);
+            QVERIFY(d.curves[0].anodic.found && d.curves[0].cathodic.found);
+            NEAR(d.curves[0].anodic.ep, 0.279, 0.004);
+            NEAR(d.curves[0].cathodic.ep, 0.221, 0.004);
+        }
+        CvInput in = series(x, {0.0, 0.6, -0.4, 0.6, -0.4, 0.0}, {0.1});
+        for (int k = 600; k < 1600; ++k) in.curves[0].i[k] *= 1.2;   // the first cathodic sweep not settled
+        cyclicVoltammetry(in, &d);
+        QVERIFY(d.curves[0].sweeps.last().first >= 2500);
+    }
+};
+QTEST_APPLESS_MAIN(TestCv)
+#include "test_cv.moc"
