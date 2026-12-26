@@ -144,6 +144,9 @@ void ThermoLabel::edit() {
     for (const ThermoReading &r : now) {
         const QVariantMap m = kept.value(r.info.key);
         Line l{new QCheckBox(&d), new QLineEdit(m.value(QStringLiteral("name")).toString(), &d), new QComboBox(&d), new QDoubleSpinBox(&d)};
+        const QString no = QStringLiteral("sensor-%1-").arg(lines.size() + 1);   // names for libreechem-cli
+        l.used->setProperty("command", no + QStringLiteral("log")), l.name->setProperty("command", no + QStringLiteral("name"));
+        l.place->setProperty("command", no + QStringLiteral("place")), l.offset->setProperty("command", no + QStringLiteral("offset"));
         l.used->setChecked(r.used);
         l.name->setPlaceholderText(r.info.model());
         l.name->ensurePolished();

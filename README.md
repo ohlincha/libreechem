@@ -23,7 +23,7 @@ Open software for electrochemistry: measure with a potentiostat, analyse, and ge
 ## LibreEchem
 
 1. **Set up**: choose a method. A ready sequence of steps is filled in; change what you like.
-2. **Measure**: with the instrument, or with the built-in simulator for practice.
+2. **Measure**: with the instrument, or with a simulated instrument (Help > Practice run).
 3. **Results**: values with their uncertainty, plots, and a verdict. Each finding says what is wrong and what to do.
 
 No instrument? Open existing files: LibreEchem's own, Gamry .DTA, text exports of Gamry's analysis program, CSV.
@@ -70,6 +70,7 @@ sheet per table with units. Every digit is kept. Existing files are replaced onl
 ```
 dtaconvert convert [--xlsx] [--csv | --csv-semicolon] [--out FOLDER] [--overwrite] FILE|FOLDER ...
 dtaconvert info FILE
+libreechem-cli --remote COMMAND      # drives the open LibreEchem window (Settings > Remote control); --help lists the commands
 ```
 
 ## What has been tried

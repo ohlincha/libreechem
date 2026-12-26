@@ -60,21 +60,23 @@ private slots:
         QStringList calls;
         bool accept = true;
         m.chosen = [&](const QString &to, const QString &from) { calls << from + ">" + to; return accept; };
-        QCOMPARE(m.itemText(0), QString("No instrument"));
-        QCOMPARE(m.itemText(m.count() - 1), QString("Simulator"));
-        QVERIFY(m.filesOnly());
-        QVERIFY(m.setDetected("a"));   // preselected: shown, never reported as a choice
-        QCOMPARE(m.key(), QString("a"));
+        QCOMPARE(m.count(), 2);        // instruments, nothing else
+        for (const char *old : {"files", "simulator", "gone", ""}) {   // choices of older versions
+            m.restore(QString::fromLatin1(old));
+            QCOMPARE(m.key(), QString("a"));
+        }
+        QVERIFY(m.setDetected("b"));   // preselected: shown, never reported as a choice
+        QCOMPARE(m.key(), QString("b"));
         QVERIFY(m.setDetected({}));    // gone again
-        QVERIFY(m.filesOnly());
+        QCOMPARE(m.key(), QString("a"));
         QVERIFY(calls.isEmpty());
         accept = false;
         m.choose("b");
-        QVERIFY(m.filesOnly());        // refused
+        QCOMPARE(m.key(), QString("a"));   // refused
         QCOMPARE(m.currentIndex(), 0);
         accept = true;
         m.choose("b");
-        QCOMPARE(calls, (QStringList{"files>b", "files>b"}));
+        QCOMPARE(calls, (QStringList{"a>b", "a>b"}));
         QVERIFY(!m.setDetected("a"));  // the user's choice stays
         QCOMPARE(m.key(), QString("b"));
         m.show();
@@ -84,11 +86,19 @@ private slots:
         QCOMPARE(m.key(), QString("b"));
         QCOMPARE(m.currentData().toString(), QString("b"));
     }
-    void filesOnlyAtTheStart() {
+    void filesOpenWithoutAnInstrument_data() {
+        QTest::addColumn<QString>("kept");
+        for (const char *k : {"", "files", "simulator", "gamry-1010e"}) QTest::newRow(*k ? k : "first start") << QString::fromLatin1(k);
+    }
+    void filesOpenWithoutAnInstrument() {
+        QFETCH(QString, kept);
+        QSettings().setValue("gui/instrument_menu", kept);   // as an older version left it
         MainWindow w;
         w.show();
-        QCOMPARE(menu(w)->currentText(), QString("No instrument"));
-        QVERIFY(!button(w, "connectBtn")->isVisible());
+        QCOMPARE(menu(w)->count(), 1);
+        QVERIFY(menu(w)->currentText().contains("1010E"));
+        QVERIFY(!w.practice());
+        QCOMPARE(button(w, "connectBtn")->text(), QString("Connect"));
         const quint64 before = echem::trafficSince(0).size();
         w.openAny({QStringLiteral(TEST_DATA "/") + QDir(TEST_DATA).entryList({"*.DTA"}, QDir::Files).value(0)});
         QTest::qWait(100);
@@ -203,7 +213,7 @@ private slots:
             set.endArray();
             MainWindow w;
             w.show();
-            menu(w)->choose(InstrumentMenu::simulatorKey());
+            w.connectSimulator();
             QCOMPARE(w.findChild<QLabel *>("thermometer")->isHidden(), true);
             if (used) QTRY_VERIFY(!w.findChild<QLabel *>("thermometer")->isHidden());
             w.startRun();
@@ -270,17 +280,18 @@ private slots:
     void theSimulatorMeasures() {
         MainWindow w;
         w.show();
-        menu(w)->choose(InstrumentMenu::simulatorKey());
-        QVERIFY(!button(w, "connectBtn")->isVisible());
+        QVERIFY(w.setPractice(true).isEmpty());
+        QCOMPARE(button(w, "connectBtn")->text(), QString("Connect"));   // the same steps as with the instrument
+        button(w, "connectBtn")->click();
+        QCOMPARE(button(w, "connectBtn")->text(), QString("Disconnect"));
         QVERIFY(menu(w)->isEnabled());
         w.startRun();
         QVERIFY(!menu(w)->isEnabled());   // locked while it measures
-        menu(w)->choose(InstrumentMenu::filesKey());
-        QVERIFY(menu(w)->simulator());
+        QVERIFY(!w.setPractice(false).isEmpty());   // refused
+        QVERIFY(w.practice());
         QTRY_VERIFY_WITH_TIMEOUT(menu(w)->isEnabled(), 30000);   // finished
         QVERIFY(!QDir(dir_.filePath("cells")).entryList(QDir::Dirs | QDir::NoDotAndDotDot).isEmpty());
-        menu(w)->choose(InstrumentMenu::filesKey());
-        QVERIFY(menu(w)->filesOnly());
+        QVERIFY(w.setPractice(false).isEmpty());
         w.startRun();                     // no instrument: nothing starts
         QVERIFY(menu(w)->isEnabled());
     }
@@ -290,7 +301,7 @@ private slots:
         qputenv("LIBREECHEM_REMOTE", QByteArray("libreechem-test-") + QByteArray::number(QCoreApplication::applicationPid()));
         MainWindow w;
         w.show();
-        menu(w)->choose(InstrumentMenu::simulatorKey());
+        w.connectSimulator();
         QString err;
         QVERIFY2(w.remote()->setEnabled(true, &err), qPrintable(err));
         QLocalSocket s;
@@ -376,7 +387,7 @@ private slots:
     void themeInTheRunningWindow() {
         const auto open = [](MainWindow &w) {
             w.show();
-            menu(w)->choose(InstrumentMenu::simulatorKey());
+            w.connectSimulator();
             w.selectSetup(0);
             w.startRun();
             QTRY_VERIFY_WITH_TIMEOUT(menu(w)->isEnabled(), 30000);
@@ -425,7 +436,7 @@ private slots:
     void settingsOfEveryMethod() {
         MainWindow w;
         w.show();
-        menu(w)->choose(InstrumentMenu::simulatorKey());
+        w.connectSimulator();
         w.showView(0);
         QListWidget *steps = nullptr;   // Set up's (Measure has a list of steps, too)
         for (auto *l : w.findChildren<QListWidget *>())
@@ -501,7 +512,7 @@ private slots:
         Theme::apply(qApp, method % 2 ? "light" : "dark");
         MainWindow w;
         w.show();
-        menu(w)->choose(InstrumentMenu::simulatorKey());
+        w.connectSimulator();
         w.selectSetup(method);
         if (tab == 1) {
             w.startRun();

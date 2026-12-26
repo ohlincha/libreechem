@@ -495,6 +495,7 @@ MainWindow::MainWindow() {
                            {QStringLiteral("running"), bool(runner_ && runner_->running())},
                            {QStringLiteral("rest"), measure_->waitState()}};
     };
+    nameCommand(results_, "results-table");
     WindowCommands *wc = remote_->commands();
     wc->real = [this] { return inst_ && !inst_->simulated(); };
     wc->stop = [this] {

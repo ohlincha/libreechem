@@ -79,6 +79,7 @@ public:
         auto *v = new QVBoxLayout(this);
         v->setContentsMargins(0, 0, 0, 0);
         table_ = new QTableWidget(0, 2, this);
+        table_->setProperty("command", QStringLiteral("values"));
         table_->setHorizontalHeaderLabels({fileHeader, valueHeader});
         table_->setTextElideMode(Qt::ElideMiddle);
         table_->verticalHeader()->hide();
@@ -276,6 +277,7 @@ public:
             recompute();
         });
         lambda_ = new QDoubleSpinBox(this);
+        lambda_->setProperty("command", QStringLiteral("drt-log-lambda"));
         lambda_->setDecimals(1);
         lambda_->setRange(-8, 2);
         lambda_->setSingleStep(0.5);

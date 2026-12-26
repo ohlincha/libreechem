@@ -12,6 +12,8 @@
 #include <QDir>
 #include <QEvent>
 #include <QFileDialog>
+#include <QFileInfo>
+#include <QHash>
 #include <QGroupBox>
 #include <QJsonArray>
 #include <QLabel>
@@ -46,7 +48,7 @@ bool isControl(const QWidget *w) {
     if (w->objectName().startsWith(QLatin1String("qt_")) && !qobject_cast<const QTabBar *>(w)) return false;
     for (const QWidget *p = w->parentWidget(); p; p = p->parentWidget()) {
         if (qobject_cast<const QAbstractSpinBox *>(p) || qobject_cast<const QComboBox *>(p) || qobject_cast<const QMenu *>(p) ||
-            qobject_cast<const QTabBar *>(p) || qobject_cast<const QFileDialog *>(p)) return false;
+            qobject_cast<const QTabBar *>(p) || qobject_cast<const QLineEdit *>(p) || qobject_cast<const QFileDialog *>(p)) return false;
         if (qobject_cast<const QAbstractItemView *>(p) && qobject_cast<const QAbstractButton *>(w) && w->metaObject()->className() == QByteArray("QTableCornerButton")) return false;
         if (p->isWindow()) break;
     }
@@ -175,6 +177,7 @@ QList<WindowCommands::Entry> WindowCommands::bind() {
                 if (own.isEmpty() && w->parentWidget())
                     if (auto *g = qobject_cast<QGroupBox *>(w->parentWidget())) own = slug(g->title());
             }
+            if (own.isEmpty() && root != window_ && qobject_cast<QTableWidget *>(w)) own = QStringLiteral("table");
             add(w, page, own, true);
         }
     }

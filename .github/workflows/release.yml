@@ -48,7 +48,7 @@ jobs:
           dpkg -s dta-converter libreechem | grep -E '^(Package|Version|Depends|Recommends):'
           for f in /usr/bin/DTAConverter /usr/bin/dtaconvert /usr/share/applications/io.github.ohlincha.dtaconverter.desktop \
                    /usr/share/icons/hicolor/256x256/apps/io.github.ohlincha.dtaconverter.png /usr/share/doc/dta-converter/copyright \
-                   /usr/bin/LibreEchem /usr/bin/echemcheck /usr/bin/g1010run /usr/share/applications/io.github.ohlincha.libreechem.desktop \
+                   /usr/bin/LibreEchem /usr/bin/echemcheck /usr/bin/libreechem-cli /usr/bin/g1010run /usr/share/applications/io.github.ohlincha.libreechem.desktop \
                    /usr/share/icons/hicolor/256x256/apps/io.github.ohlincha.libreechem.png /usr/lib/udev/rules.d/60-libreechem.rules \
                    /usr/share/doc/libreechem/copyright; do
             test -e "$f" || { echo "missing: $f"; exit 1; }
@@ -59,6 +59,7 @@ jobs:
           QT_QPA_PLATFORM=offscreen DTACONVERTER_SHOT=shot.png,2 DTAConverter tests/data
           test -s shot.png
           echemcheck --summary tests/data/eispot_data.dta
+          libreechem-cli --version
           echemcheck --cv tests/data/cv_data.dta || test $? -eq 3   # 3: analysed, not reportable
           QT_QPA_PLATFORM=offscreen LIBREECHEM_DATA="$PWD/le-data" LIBREECHEM_VIEW=measure LIBREECHEM_RUN=1 \
             LIBREECHEM_SIM_SPEED=20000 LIBREECHEM_SHOT=shot2.png,15 LibreEchem
@@ -152,12 +153,13 @@ jobs:
           env -u QT_PLUGIN_PATH QT_QPA_PLATFORM=offscreen DTACONVERTER_SHOT=shot.png,2 "$APP/Contents/MacOS/DTAConverter" tests/data
           test -s shot.png
           APP=dist-mac/LibreEchem.app
-          macdeployqt "$APP" -executable="$APP/Contents/MacOS/echemcheck" -libpath="$QT_ROOT_DIR/lib"
+          macdeployqt "$APP" -executable="$APP/Contents/MacOS/echemcheck" -executable="$APP/Contents/MacOS/libreechem-cli" -libpath="$QT_ROOT_DIR/lib"
           cp "$QT_ROOT_DIR/plugins/platforms/libqoffscreen.dylib" "$APP/Contents/PlugIns/platforms/"
           install_name_tool -add_rpath @loader_path/../../Frameworks "$APP/Contents/PlugIns/platforms/libqoffscreen.dylib"
           codesign --force --deep --sign - "$APP"
           codesign --verify --deep --strict "$APP"
           lipo -archs "$APP/Contents/MacOS/LibreEchem"
+          env -u QT_PLUGIN_PATH "$APP/Contents/MacOS/libreechem-cli" --version
           env -u QT_PLUGIN_PATH "$APP/Contents/MacOS/echemcheck" --summary tests/data/eispot_data.dta
           env -u QT_PLUGIN_PATH QT_QPA_PLATFORM=offscreen LIBREECHEM_DATA="$PWD/le-data" LIBREECHEM_VIEW=measure LIBREECHEM_RUN=1 \
             LIBREECHEM_SIM_SPEED=20000 LIBREECHEM_SHOT=shot2.png,15 "$APP/Contents/MacOS/LibreEchem"

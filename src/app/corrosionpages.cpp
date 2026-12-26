@@ -80,6 +80,8 @@ public:
         rho->setPrefix(QStringLiteral("ρ "));
         rho->setSuffix(QStringLiteral(" g/cm³"));
         rho->setValue(QSettings().value(key + "Rho", 7.86).toDouble());
+        ew->setProperty("command", QStringLiteral("equivalent-weight"));
+        rho->setProperty("command", QStringLiteral("density"));
         for (QDoubleSpinBox *b : {ew, rho}) b->setKeyboardTracking(false);
         QObject::connect(combo, &QComboBox::currentIndexChanged, page, [page, key](int i) {
             QSettings().setValue(key, i);

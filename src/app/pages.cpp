@@ -5,6 +5,7 @@
 #include <QHash>
 #include <QRegularExpression>
 #include "app/pages.h"
+#include "app/windowcommands.h"
 #include "app/exportquestion.h"
 #include "app/transientpages.h"
 #include "app/corrosionpages.h"
@@ -269,9 +270,31 @@ Page::Page(QWidget *parent) : QWidget(parent) {
     v->addStretch(1);
 }
 
+// the step's label names its controls for libreechem-cli; two fields in one step: the label and their unit, or their place
+static void nameStep(QWidget *field, const QString &label) {
+    const QString own = WindowCommands::slug(label);
+    QList<QWidget *> parts;
+    const QList<QWidget *> all = QList<QWidget *>{field} + field->findChildren<QWidget *>();
+    for (QWidget *w : all) {
+        const bool inner = w != field && (qobject_cast<QAbstractSpinBox *>(w->parentWidget()) || qobject_cast<QComboBox *>(w->parentWidget()));
+        if (!inner && (qobject_cast<QAbstractSpinBox *>(w) || qobject_cast<QComboBox *>(w) || qobject_cast<QPushButton *>(w) || qobject_cast<QTableWidget *>(w)))
+            parts << w;
+    }
+    int fields = 0, n = 0;
+    for (QWidget *w : parts) fields += !qobject_cast<QPushButton *>(w);
+    for (QWidget *w : parts) {
+        if (w->property("command").isValid()) continue;
+        QString name = own;
+        if (auto *b = qobject_cast<QPushButton *>(w)) name += QLatin1Char('-') + WindowCommands::slug(b->text());
+        else if (fields > 1) name += n++ == 0 ? QStringLiteral("-first") : n == 2 ? QStringLiteral("-second") : QStringLiteral("-third");
+        w->setProperty("command", name);
+    }
+}
+
 void Page::step(const QString &label, QWidget *field) {
     ++steps_;
     form_->addRow(QStringLiteral("%1. %2").arg(steps_).arg(label), field);
+    nameStep(field, label);
 }
 
 void Page::sampleStep() {
@@ -571,7 +594,9 @@ public:
         auto *rl = new QHBoxLayout(range);
         rl->setContentsMargins(0, 0, 0, 0);
         lo_ = new FreqSpinBox(this);
+        nameCommand(lo_, "lowest-frequency");
         hi_ = new FreqSpinBox(this);
+        nameCommand(hi_, "highest-frequency");
         for (QDoubleSpinBox *b : {lo_, hi_}) {
             b->setRange(1e-5, 1e8);
             b->setDecimals(6);   // the value as entered; the box shows three significant digits
@@ -584,6 +609,7 @@ public:
         rl->addWidget(hi_);
         form_->addRow(QString(), range);
         table_ = new QTableWidget(0, 4, this);
+        nameCommand(table_, "circuit-values");
         table_->setHorizontalHeaderLabels({QStringLiteral("Parameter"), QStringLiteral("Value"), QStringLiteral("±"), QStringLiteral("Fixed")});
         table_->verticalHeader()->hide();
         table_->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
@@ -969,6 +995,7 @@ public:
     explicit MacMullinPage(QWidget *p) : Page(p) {
         sampleStep();
         table_ = new QTableWidget(0, 2, this);
+        nameCommand(table_, "values");
         table_->setHorizontalHeaderLabels({QStringLiteral("Spectrum"), QStringLiteral("Layers")});
         table_->verticalHeader()->hide();
         table_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);

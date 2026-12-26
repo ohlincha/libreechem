@@ -1,0 +1,194 @@
+// Everything by name from outside (libreechem-cli): names, dialogs, and the rule for a real instrument. No device: a practice
+// run stands in for it (WindowCommands::real says yes). Commands come from a second thread, over the socket; a watchdog
+// closes and names a dialog that stays open.
+#include "app/mainwindow.h"
+#include "app/remote.h"
+#include "app/windowcommands.h"
+
+#include <QApplication>
+#include <QDialog>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QLabel>
+#include <QLocalSocket>
+#include <QMenuBar>
+#include <QPushButton>
+#include <QStandardPaths>
+#include <QTemporaryDir>
+#include <QTest>
+#include <QThread>
+#include <QTimer>
+
+class CommandsTest : public QObject {
+    Q_OBJECT
+    QTemporaryDir dir_;
+    MainWindow *w_ = nullptr;
+    QString socket_;
+
+    static QJsonObject send(const QString &socket, const QJsonObject &o) {
+        QLocalSocket s;
+        s.connectToServer(socket);
+        if (!s.waitForConnected(5000)) return {{"error", "no window"}, {"code", 2}};
+        s.write(QJsonDocument(o).toJson(QJsonDocument::Compact) + '\n');
+        QByteArray in;
+        while (!in.contains('\n') && s.waitForReadyRead(20000)) in += s.readAll();
+        return QJsonDocument::fromJson(in).object();
+    }
+    QStringList failed_;
+    void check(bool ok, const QString &what) { if (!ok) failed_ << what; }
+    QJsonObject ask(const QJsonObject &o) { return send(socket_, o); }
+    template <class F> auto gui(F f) {   // from the second thread: something about the window itself
+        decltype(f()) r{};
+        QMetaObject::invokeMethod(w_, [&] { r = f(); }, Qt::BlockingQueuedConnection);
+        return r;
+    }
+    bool until(const std::function<bool()> &f) {
+        for (int k = 0; k < 200; ++k, QThread::msleep(50))
+            if (gui(f)) return true;
+        return false;
+    }
+    // the commands run in a second thread; this one only serves the window (a dialog's own loop included)
+    void outside(const std::function<void()> &script) {
+        failed_.clear();
+        QScopedPointer<QThread> t(QThread::create(script));
+        QEventLoop loop;
+        connect(t.data(), &QThread::finished, &loop, &QEventLoop::quit);
+        QTimer dog;
+        dog.setSingleShot(true);
+        connect(&dog, &QTimer::timeout, this, [this] {
+            if (auto *d = qobject_cast<QDialog *>(QApplication::activeModalWidget())) {
+                failed_ << "still open: " + d->windowTitle();
+                d->done(0);
+            }
+        });
+        dog.start(40000);
+        t->start();
+        loop.exec();
+        t->wait();
+        QVERIFY2(failed_.isEmpty(), qPrintable(failed_.join("; ")));
+    }
+    QJsonObject run(const QString &name, const QStringList &args = {}) {
+        return ask({{"cmd", "do"}, {"name", name}, {"args", QJsonArray::fromStringList(args)}, {"cwd", dir_.path()}});
+    }
+    bool good(const QString &name, const QStringList &args = {}) {
+        const QJsonObject o = run(name, args);
+        if (!o.value("ok").toBool()) qWarning("%s: %s", qPrintable(name), QJsonDocument(o).toJson(QJsonDocument::Compact).constData());
+        return o.value("ok").toBool();
+    }
+
+private slots:
+    void initTestCase() {
+        QStandardPaths::setTestModeEnabled(true);
+        QCoreApplication::setOrganizationName("libreechem-test-commands");
+        qputenv("LIBREECHEM_DATA", dir_.path().toUtf8());
+        socket_ = QStringLiteral("libreechem-commands-%1").arg(QCoreApplication::applicationPid());
+        qputenv("LIBREECHEM_REMOTE", socket_.toUtf8());
+    }
+    void init() {
+        w_ = new MainWindow;
+        w_->show();
+        w_->setPractice(true);   // never looks for a device
+        QVERIFY(w_->remote()->setEnabled(true));
+    }
+    void cleanup() {
+        while (auto *d = qobject_cast<QDialog *>(QApplication::activeModalWidget())) {   // left by a failure
+            d->done(0);
+            QTest::qWait(50);
+            if (QApplication::activeModalWidget() == d) return;   // (a calibration at work: the window stays)
+        }
+        delete w_;
+    }
+
+    void everyControlHasAName() {
+        const QStringList bad = w_->remote()->commands()->unclear();
+        QVERIFY2(bad.isEmpty(), qPrintable(QStringLiteral("%1 unclear: ").arg(bad.size()) + bad.mid(0, 12).join(", ")));
+    }
+    void everyMenuDialog() {
+        outside([this] {
+            for (const QString &m : {"file.open", "file.save-report", "file.samples", "instrument.usb-thermometer",
+                                     "instrument.calibrate-current-ranges", "help.about-libreechem"}) {
+                const QJsonObject o = run(m);
+                check(o.value("ok").toBool(), m);
+                if (o.contains("dialog")) {
+                    const QStringList bad = gui([this] { return w_->remote()->commands()->unclear(); });
+                    check(bad.isEmpty(), m + ": " + bad.mid(0, 9).join(", "));
+                    check(!run("start").value("ok").toBool(), m + ": the dialog first");
+                }
+                for (const QString &a : {"cancel", "close", "ok"})
+                    if (run("state").contains("dialog")) run("answer", {a});
+                check(until([] { return !QApplication::activeModalWidget(); }), m + " stays open");
+            }
+        });
+    }
+    void generalCommands() {
+        outside([this] {
+            for (const char *c : {"state", "texts"}) check(good(c), c);
+            check(good("picture", {"a.png"}) && QFile::exists(dir_.filePath("a.png")), "picture");
+            for (const QJsonValue &p : run("page").value("pages").toArray()) check(good("page", {p.toString()}), p.toString());
+            check(run("no.such").value("code").toInt() == 2, "unknown command");
+            check(run("open", {"missing.dta"}).value("code").toInt() == 1, "missing file");
+            check(!run("settings.remote-control", {"off"}).value("ok").toBool(), "remote control only at the window");
+            check(ask({{"cmd", "status"}}).value("ok").toBool(), "status");   // the older commands
+            check(ask({{"cmd", "connect"}, {"instrument", "Simulator"}}).value("ok").toBool(), "older connect");
+            check(until([this] { return w_->findChild<QPushButton *>("connectBtn")->text() == "Disconnect"; }), "connected");
+        });
+    }
+    void measuresAndStops() {
+        outside([this] {
+            check(good("connect"), "connect");
+            check(good("start"), "start");
+            check(!run("practice", {"off"}).value("ok").toBool(), "practice off while measuring");
+            check(good("stop"), "stop");
+            check(until([this] { return w_->findChild<QWidget *>("instrumentMenu")->isEnabled(); }), "stopped");
+            check(good("disconnect"), "disconnect");
+        });
+    }
+    // the rule for a real instrument
+    void aPersonsDialogIsFinishedByAPerson() {
+        w_->connectSimulator();
+        w_->remote()->commands()->real = [] { return true; };
+        QTest::mouseClick(w_, Qt::LeftButton, {}, QPoint(2, 2));   // a person at the window
+        QTimer::singleShot(0, w_, [this] {
+            for (QAction *a : w_->menuBar()->actions())
+                if (a->menu())
+                    for (QAction *x : a->menu()->actions())
+                        if (x->text().startsWith("Calibrate")) x->trigger();
+        });
+        outside([this] {
+            check(until([] { return QApplication::activeModalWidget() != nullptr; }), "open");
+            check(!run("answer", {"calibrate"}).value("ok").toBool(), "answer");
+            check(!run("calibrate-current-ranges.calibrate").value("ok").toBool(), "by name");
+            check(!ask({{"cmd", "click"}, {"text", "Calibrate"}}).value("ok").toBool(), "older click");
+            check(good("stop"), "stop");
+            check(good("answer", {"close"}), "close");
+            check(until([] { return !QApplication::activeModalWidget(); }), "closed");
+        });
+    }
+    void takeOverWithADialogOpen() {
+        w_->connectSimulator();
+        w_->remote()->commands()->real = [] { return true; };
+        outside([this] {
+            check(good("instrument.calibrate-current-ranges"), "open");
+            check(good("calibrate-current-ranges.calibrate"), "calibrate");   // goes on after its command
+            check(good("stop"), "stop");
+            auto take = [] {
+                QWidget *d = QApplication::activeModalWidget();
+                return d ? d->findChild<QPushButton *>("remoteTakeOverDialog") : nullptr;
+            };
+            check(until([take] { return take() != nullptr; }), "Take over beside the dialog");
+            gui([take] { if (take()) take()->click(); return 0; });
+            check(run("state").value("code").toInt() == 2, "nobody gets in");
+            check(gui([this] { return w_->remote()->setEnabled(true); }), "allowed again");   // the dialog is the person's now
+            check(!run("calibrate-current-ranges.calibrate").value("ok").toBool(), "the person's dialog");
+            check(until([] {
+                      auto *b = QApplication::activeModalWidget() ? QApplication::activeModalWidget()->findChild<QPushButton *>("calibrationStop") : nullptr;
+                      return b && !b->isEnabled();
+                  }), "stopped");
+            check(good("answer", {"close"}), "close");
+            check(until([] { return !QApplication::activeModalWidget(); }), "closed");
+        });
+    }
+};
+
+QTEST_MAIN(CommandsTest)
+#include "test_commands.moc"
