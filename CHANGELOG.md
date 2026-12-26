@@ -23,6 +23,8 @@ Impedance:
 - A single wrong point (a range change, a dropout, |Z| = 0) no longer takes over the circuit fit, the Kramers–Kronig check and the relaxation times. It is left out and named, e.g. "The point at 50 Hz does not fit the rest of the spectrum".
 - Kramers–Kronig check: valid spectra with sharp arcs or an inductive loop, measured with 5–6 points per decade, no longer fail.
 - Relaxation times: a small arc beside a diffusion or blocking tail, or before a much larger arc, is found; two tops within a factor of 2 in τ are one peak.
+- A wrong point inside the fitted range is found also when many points outside it are wrong; the last slow point of a blocking tail measured with few points is no longer taken for wrong.
+- Drift at an end is recognised as such also when the outermost point is a dropout.
 - Repeated frequencies count once in the Kramers–Kronig check and in the points per decade of the relaxation times.
 - A fit says "converged" only at a minimum; the choice of circuit takes its starting values from the chosen range.
 - Kramers–Kronig check: the limit follows the noise of the spectrum (2 % for a quiet one, more for a noisy one), so noise alone seldom fails a valid spectrum. Points that are off together fail also below the limit. The result and the plot show the limit used.
