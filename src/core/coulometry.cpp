@@ -179,20 +179,29 @@ Result chronocoulometry(const AnsonInput &in, AnsonDetail *detail) {
         }
         d.reverse = fitStretch(d.xr, d.yr, ra, rb);
     }
+    if (d.residualErr > 0) {   // the residual current taken off is known only as well as the blank gives it
+        QVector<double> ys = d.y;
+        for (int k = a; k <= b; ++k) ys[k] -= d.residualErr * (c.t[k] - d.t0);
+        const rg::Line l = rg::fitLine(d.x, ys, d.forward.first, d.forward.last), own = rg::fitLine(d.x, d.y, d.forward.first, d.forward.last);
+        d.forward.slopeErr = std::hypot(d.forward.slopeErr, l.slope - own.slope);
+        d.forward.interceptErr = std::hypot(d.forward.interceptErr, l.intercept - own.intercept);
+    }
     // charges are read against one point, the last before the step: its scatter shifts the whole line
     if (!d.integrated && d.fwd > 0) d.forward.interceptErr = std::hypot(d.forward.interceptErr, d.forward.sd);
     if (!d.integrated && d.reverse.first >= 0) d.reverse.interceptErr = std::hypot(d.reverse.interceptErr, d.reverse.sd);
     // integrated current: the charge between a step and its first sample is seen only as that sample's current, which for
-    // a current falling as t^-½ misses half of its slope × Δt^½
+    // a current falling as t^-½ misses 0.73 of its slope × Δt^½ (-ζ(½)/2: the sum over 1/√k against its integral)
     if (d.integrated) {
-        d.forward.interceptErr = std::hypot(d.forward.interceptErr, 0.5 * std::abs(d.forward.slope) * std::sqrt(c.t[a] - d.t0));
+        // a file that starts at the step itself (t = 0): the first interval is the one after it
+        const double dt = c.t[a] > d.t0 ? c.t[a] - d.t0 : a < b ? c.t[a + 1] - c.t[a] : 0;
+        d.forward.interceptErr = std::hypot(d.forward.interceptErr, 0.73 * std::abs(d.forward.slope) * std::sqrt(dt));
         // and a sample may stand for its instant or for the interval before it: half an interval in t
         QVector<double> xs = d.x;
-        for (int k = a; k <= b; ++k) xs[k] = std::sqrt(std::max(0.0, c.t[k] - d.t0 - 0.5 * (c.t[a] - d.t0)));
+        for (int k = a; k <= b; ++k) xs[k] = std::sqrt(std::max(0.0, c.t[k] - d.t0 - 0.5 * dt));
         d.forward.slopeErr = std::hypot(d.forward.slopeErr, rg::fitLine(xs, d.y, d.forward.first, d.forward.last).slope - d.forward.slope);
         if (d.reverse.first >= 0) {
             const int ra = d.segStart[d.rev];
-            d.reverse.interceptErr = std::hypot(d.reverse.interceptErr, 0.5 * std::abs(d.reverse.slope) * std::sqrt(c.t[ra] - c.t[ra - 1]));
+            d.reverse.interceptErr = std::hypot(d.reverse.interceptErr, 0.73 * std::abs(d.reverse.slope) * std::sqrt(c.t[ra] - c.t[ra - 1]));
         }
     }
     // the double-layer charge: reverse intercept, blank, or entered

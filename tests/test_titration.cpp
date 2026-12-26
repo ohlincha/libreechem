@@ -246,6 +246,76 @@ private slots:
                 }
         return c;
     }
+    void residualCurrentUncertainty() {   // the residual current of a noisy blank counts in the slope: 1.2·√τ per ampere
+        AnsonInput in;
+        in.data = cc(20e-6, 5e-6, 0, 5e-6, false, false, true);
+        in.blank = cc(0, 5e-6, 0, 5e-6, false, false, true, 1e-3, 6);
+        std::mt19937 rng(9);
+        std::normal_distribution<double> nz(0, 1);
+        for (double &q : in.blank.q) q += 3e-7 * nz(rng);
+        in.electrons = 1, in.concMolL = 1e-3;
+        AnsonDetail d;
+        const Result r = chronocoulometry(in, &d);
+        QVERIFY2(d.residualErr > 0 && d.forward.slopeErr > 1.1 * d.residualErr && d.forward.slopeErr < 1.5 * d.residualErr + 1e-7, qPrintable(dump(r)));
+        QVERIFY(d.forward.interceptErr > 0.25 * d.residualErr);
+    }
+    void sampledCurrentIntercept() {   // instantaneous samples of S/(2√t): the intercept is 0 within its ±
+        for (int first : {1, 0}) {     // and in a file that starts at t = 0
+            AnsonInput in;
+            Curve &c = in.data.curve;
+            for (int k = first; k <= 100; ++k) c.t << 0.01 * k, c.v << 0.7, c.i << 100e-6 / (2 * std::sqrt(0.01 * std::max(k, 1)));
+            in.areaCm2 = 0.07, in.electrons = 1, in.concMolL = 1e-3;
+            AnsonDetail d;
+            const Result r = chronocoulometry(in, &d);
+            QVERIFY2(std::abs(d.forward.intercept) < 1.02 * d.forward.interceptErr && d.forward.interceptErr > 7e-6, qPrintable(dump(r)));
+        }
+    }
+    void sphereUncertaintyOfLongPulse() {   // Dτ/R² = 0.09: D goes with the third power of ΔEt/ΔEs, not with the square
+        const double D = 1e-11, R = 5e-4;
+        GittInput in;
+        in.curve = gittCurve(true, D, R, 2250, 40000, 22.5, 50, 0, 5e-5);
+        in.lengthCm = R;
+        in.geometry = PittGeometry::Sphere;
+        GittDetail d;
+        const Result r = titration(in, &d);
+        QVERIFY(!d.pulses.isEmpty());
+        const GittPulse &p = d.pulses[1];
+        QVERIFY2(p.dErr / p.d > 1.4 * 2 * p.dEsErr / std::abs(p.dEs), qPrintable(dump(r)));
+    }
+    void slowRestBeforeDischarge() {   // a rest logged every 30 s before a discharge every 1 s
+        for (double bend : {0.0, 0.3}) {
+            GcdInput in;
+            Curve &c = in.curve;
+            const double I = 0.05, R = 4, Q = 5;   // 100 s
+            for (int k = 0; k <= 50; ++k) c.t << 2 * k, c.v << 0.01 * 2 * k + I * R, c.i << I;
+            for (int k = 1; k <= 20; ++k) c.t << 100 + 30 * k, c.v << 1.0, c.i << 0;
+            const double t0 = c.t.last() + 29;
+            for (int k = 1; k <= 75; ++k) {
+                const double x = I * k / Q;
+                c.t << t0 + k, c.v << 1 - x - bend * x * (1.5 - x) - I * R, c.i << -I;
+            }
+            GcdDetail d;
+            const Result r = chargeDischarge(in, &d);
+            QVERIFY(!d.cycles.isEmpty());
+            const GcdCycle &k = d.cycles.last();
+            QVERIFY2(std::abs(k.esr - R) < std::max(0.1, 2 * k.esrErr) && k.esrErr < 0.5, qPrintable(QStringLiteral("%1 ± %2\n").arg(k.esr).arg(k.esrErr) + dump(r)));
+        }
+    }
+    void selfDischargeSteppedSampling() {   // every second, then every minute: ± is the noise of a reading
+        std::mt19937 rng(4);
+        std::normal_distribution<double> nz(0, 1);
+        GcdInput in;
+        Curve &c = in.curve;
+        for (int k = 0; k <= 60; ++k) c.t << 10 * k, c.v << std::min(1.0, 0.02 * k), c.i << (k < 50 ? 1e-2 : 1e-4);
+        for (int k = 1; k <= 660; ++k) {
+            const double t = k <= 60 ? k : 60 + 60.0 * (k - 60);
+            c.t << 600 + t, c.v << 0.9 + 0.1 * std::exp(-t / 200) + 1e-4 * nz(rng), c.i << 0;
+        }
+        GcdDetail d;
+        const Result r = chargeDischarge(in, &d);
+        QVERIFY(d.restSeg >= 0);
+        QVERIFY2(d.vErr > 0.7e-4 && d.vErr < 2.5e-4, qPrintable(QString::number(d.vErr)));
+    }
     void energyWindow() {
         GcdInput in;
         GcdDetail d;

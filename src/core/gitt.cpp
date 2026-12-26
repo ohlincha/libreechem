@@ -284,6 +284,11 @@ Result titration(const GittInput &in, GittDetail *detail) {
             plateaus += p.plateau;
             if (L > 0 && std::isfinite(p.dEs) && std::isfinite(p.dEt) && std::abs(p.dEt) > 0 && p.relaxed && !p.plateau && p.dEs * p.dEt > 0) {
                 const double esRel = 2 * p.dEsErr / std::abs(p.dEs);
+                double sens = 1;   // how much more a sphere's D changes with ΔEt/ΔEs than as its square
+                if (sphere) {
+                    const double q = p.dEt / p.dEs, s = std::abs(std::log(sphereTheta(q * 1.001) / sphereTheta(q * 0.999))) / 0.004;
+                    if (std::isfinite(s)) sens = s;
+                }
                 p.d = sphere ? sphereTheta(p.dEt / p.dEs) * radius * radius / p.tau : 4 / (kPi * p.tau) * Lv * Lv * std::pow(p.dEs / p.dEt, 2);
                 if (std::isfinite(p.slope) && std::abs(p.slope) > 0) {
                     const rg::Line l = rg::fitLine(x, y, p.sqrtFirst, p.sqrtLast);
@@ -298,7 +303,7 @@ Result titration(const GittInput &in, GittDetail *detail) {
                     const double slopeRel = 2 * p.slopeErr / std::abs(p.slope);
                     p.dSqrtErr = p.dSqrt * std::sqrt(slopeRel * slopeRel + esRel * esRel + startRel * startRel);
                     const double etRel = 2 * std::hypot(l.interceptErr, p.noise) / std::abs(p.dEt);
-                    p.dErr = p.d * std::sqrt(etRel * etRel + esRel * esRel + startRel * startRel);
+                    p.dErr = p.d * std::sqrt(sens * sens * (etRel * etRel + esRel * esRel) + startRel * startRel);
                 }
                 p.longPulse = !std::isfinite(p.d) || p.tau * p.d / (Ldiff * Ldiff) > 0.1;
                 longOnes += p.longPulse;

@@ -1008,20 +1008,24 @@ Result chargeDischarge(const GcdInput &in, GcdDetail *detail) {
             // the longest stretch from the switch on that is straight: all of a capacitor's discharge, the first part of
             // a curved one
             double vAt = c.v[g.first], vErr = 0;
+            // a last rest point well before the discharge is not its start: one sample interval before the first point is
+            const double step1 = g.last > g.first ? c.t[g.first + 1] - c.t[g.first] : 0;
+            const bool early = step1 > 0 && c.t[g.first] - tPrev > 1.5 * step1;
+            const double tSwitch = early ? c.t[g.first] - step1 : tPrev;
             int end = g.last;
             const int from = m >= 8 ? g.first + 1 : g.first;
             while (end - from >= 8 && rg::curved(c.t, c.v, from, end)) end = from + (end - from) * 2 / 3;
             if (end - from >= 4) {
                 const rg::Line first = rg::fitLine(c.t, c.v, from, end);
-                vAt = first.at(tPrev);
+                vAt = first.at(tSwitch);
                 // and what a bend hidden in the scatter could change: for a parabola the line over the whole stretch is off by
                 // 4/3 of its difference from the line over the first half
                 const rg::Line part = rg::fitLine(c.t, c.v, from, from + (end - from) / 2);
                 const double at = std::hypot(first.sd / std::sqrt(double(first.n)),
-                                             first.slopeErr * (0.5 * (c.t[from] + c.t[end]) - tPrev));
+                                             first.slopeErr * (0.5 * (c.t[from] + c.t[end]) - tSwitch));
                 // (its own scatter counts, too: a bend may cancel against the noise)
-                const double bend = end - from >= 8 ? std::hypot(part.at(tPrev) - vAt, part.sd / std::sqrt(double(part.n)),
-                                                                 part.slopeErr * (0.25 * (3 * c.t[from] + c.t[end]) - tPrev)) : 0;
+                const double bend = end - from >= 8 ? std::hypot(part.at(tSwitch) - vAt, part.sd / std::sqrt(double(part.n)),
+                                                                 part.slopeErr * (0.25 * (3 * c.t[from] + c.t[end]) - tSwitch)) : 0;
                 vErr = std::sqrt(at * at + first.sd * first.sd + 16.0 / 9 * bend * bend);   // sd: the point before the switch
                 if (end < g.last) {   // the discharge is curved: a parabola over half as much again, instead of the line
                     const int to = std::min(g.last, end + (end - from) / 2);
@@ -1051,7 +1055,7 @@ Result chargeDischarge(const GcdInput &in, GcdDetail *detail) {
                         basis(c.t[k], b);
                         ss += std::pow(c.v[k] - b[0] * A[0][3] - b[1] * A[1][3] - b[2] * A[2][3], 2);
                     }
-                    basis(tPrev, b);
+                    basis(tSwitch, b);
                     const double s2 = ss / std::max(1, to - from - 2), line = vAt;
                     double var = 0;
                     for (int q = 0; q < 3; ++q)
@@ -1059,6 +1063,7 @@ Result chargeDischarge(const GcdInput &in, GcdDetail *detail) {
                     vAt = b[0] * A[0][3] + b[1] * A[1][3] + b[2] * A[2][3];
                     vErr = std::sqrt(var + s2 + (line - vAt) * (line - vAt) / 9);   // a third of the step: the next term
                 }
+                if (early) vErr = std::hypot(vErr, 0.5 * step1 * first.slope);
                 cy.esrFit = true;
             }
             cy.irDrop = vPrev - vAt;
@@ -1079,8 +1084,11 @@ Result chargeDischarge(const GcdInput &in, GcdDetail *detail) {
         d.vEnd = c.v[g.last];
         d.restS = c.t[g.last] - c.t[g.first];
         d.vRetention = d.v0 != 0 ? d.vEnd / d.v0 : kNaN;
-        double ss = 0;   // the noise of a reading, from the second differences (the decay itself drops out)
-        for (int k = g.first + 2; k <= g.last; ++k) ss += std::pow(c.v[k] - 2 * c.v[k - 1] + c.v[k - 2], 2) / 6;
+        double ss = 0;   // the noise of a reading: each against the line through the two before (the decay itself drops out)
+        for (int k = g.first + 2; k <= g.last; ++k) {
+            const double w = c.t[k - 1] > c.t[k - 2] ? (c.t[k] - c.t[k - 1]) / (c.t[k - 1] - c.t[k - 2]) : 1;   // the sampling may slow down
+            ss += std::pow(c.v[k] - (1 + w) * c.v[k - 1] + w * c.v[k - 2], 2) / (1 + (1 + w) * (1 + w) + w * w);
+        }
         d.vErr = std::sqrt(ss / (g.last - g.first - 1));
         // the drop over the first hour (or the whole rest if shorter)
         const double tEnd = std::min(c.t[g.first] + 3600, c.t[g.last]);
