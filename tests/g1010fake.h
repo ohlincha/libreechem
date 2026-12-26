@@ -3,14 +3,25 @@
 #include "core/g1010dev.h"
 #include "core/g1010enc.h"
 
+#include <QElapsedTimer>
+#include <QDir>
+#include <QFileInfo>
 #include <QHash>
+#include <QSettings>
+#include <QTemporaryDir>
 #include <QThread>
 #include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <functional>
 
 namespace {
+// the test's settings in memory where the system has such a folder: every write otherwise waits for the disk
+struct SettingsInMemory {
+    QTemporaryDir dir{(QFileInfo(QStringLiteral("/dev/shm")).isWritable() ? QStringLiteral("/dev/shm") : QDir::tempPath()) + QStringLiteral("/libreechem-test-XXXXXX")};
+    SettingsInMemory() { QSettings::setPath(QSettings::NativeFormat, QSettings::UserScope, dir.path()); }
+};
 using namespace echem::g1010;
 // a stand-in instrument: answers every request with code + 1, same tag and id; the identification record (0x0305)
 // is idLength bytes long
@@ -70,6 +81,12 @@ struct EisFake : Fake {
     std::atomic_int cell{-1};   // the last cell order taken (CellOff, CellOn, CellMonitor); -1 none yet
     int cycles = 0, acquisitions = 0;
     int overloadAcquisitions = 0;   // the first N acquisitions report an AC current overload (status bits 0-1)
+    // a slow instrument: every answer comes this late; the answer to message number `lost` never comes; onWrite sees every
+    // message (its number) as it arrives; cellOns counts the orders to switch the cell on
+    std::atomic_int answerMs{0}, written{0}, cellOns{0};
+    int lost = -1;
+    std::function<void(int)> onWrite;
+    QElapsedTimer lastWrite;
     bool ignoreStop = false;        // the instrument never ends an acquisition (a stop must not wait for it)
     static QByteArray frame(uint8_t tag, uint16_t code, int size) {
         QByteArray a(size, '\0');
@@ -84,7 +101,12 @@ struct EisFake : Fake {
         pending += a;
     }
     bool write(const QByteArray &b, int ms, QString *e) override {
+        const int number = written++;
+        const QByteArray before = pending;
         Fake::write(b, ms, e);
+        if (number == lost) pending = before;
+        lastWrite.start();
+        if (onWrite) onWrite(number);
         if (qEnvironmentVariableIsSet("FAKE_TRACE")) fprintf(stderr, "> %s\n", b.toHex().constData());
         const uint16_t c = getShort(b, 4);
         const uint8_t tag = uint8_t(b[2]);
@@ -138,7 +160,7 @@ struct EisFake : Fake {
         }
         if (c == 0x0504 && tag == points) points = 0;
         for (int v : {CellOff, CellOn, CellMonitor})
-            if (b.mid(2) == pstatInt(Cell, v).mid(2)) cell = v;
+            if (b.mid(2) == pstatInt(Cell, v).mid(2)) cell = v, cellOns += v == CellOn;
         if (c == 0x0504 && tag == streaming && !ignoreStop) {
             streaming = 0;
             queue(frame(tag, 0x050a, 8));
@@ -146,6 +168,10 @@ struct EisFake : Fake {
         return true;
     }
     QByteArray read(int ms, QString *e) override {
+        if (const qint64 left = answerMs - (lastWrite.isValid() ? lastWrite.elapsed() : 0); left > 0) {
+            QThread::msleep(ulong(std::min<qint64>(left, ms)));
+            if (left > ms) return {};
+        }
         if (streaming && cycles < 200) {
             const int n = perCycle[streaming], S = stride[streaming];
             for (int j = 0; j < n; ++j) {

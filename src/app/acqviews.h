@@ -95,7 +95,7 @@ signals:
 private:
     QPushButton *measureStart_ = nullptr;
     void onStep(int k, const QString &title);
-    void onPoint(int k, const echem::Point &p);
+    void onPoints(int k, const QVector<echem::Point> &v);
     void log(const QString &t);
     void redraw();
     bool eventFilter(QObject *o, QEvent *e) override;   // the steps' heights at the list's width

@@ -528,7 +528,8 @@ QJsonObject RemoteControl::handle(const QJsonObject &req, QWidget *target) {
                 return fail(QStringLiteral("this button has a menu: name one of its items in \"item\""));
             }
             // after the answer: a dialog it opens must not hold the socket
-            QTimer::singleShot(0, this, [p] {
+            QTimer::singleShot(0, this, [this, p, stops = commands_->stops()] {
+                if (stops != commands_->stops()) return;   // a stop has come in between: it wins
                 if (auto *b2 = qobject_cast<QAbstractButton *>(p.data())) b2->click();
             });
             return ok();

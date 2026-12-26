@@ -1,4 +1,5 @@
 #include "app/exportquestion.h"
+#include "app/windowcommands.h"
 #include "app/sispinbox.h"
 #include "core/xytext.h"
 
@@ -38,7 +39,7 @@ void askAboutExports(QWidget *parent, const QStringList &files) {
     d.setObjectName(QStringLiteral("exportQuestion"));
     d.setWindowTitle(QStringLiteral("Text export"));
     auto *v = new QVBoxLayout(&d);
-    auto *head = new QLabel(QStringLiteral("Export incomplete. Complete:"), &d);
+    auto *head = new QLabel(QStringLiteral("Not stated in the file:"), &d);
     v->addWidget(head);
     auto *box = new QWidget(&d);
     auto *g = new QGridLayout(box);
@@ -64,8 +65,12 @@ void askAboutExports(QWidget *parent, const QStringList &files) {
         add(QStringLiteral("Potential against time"), XyAnswer::XTime, XyAnswer::YPotential);
         r.what->setEnabled(r.what->count() > 1);
         g->addWidget(r.what, line, 1);
+        // named by what they hold; from the second file on with the file's place in the list
+        const QString of = line ? QStringLiteral("-file%1").arg(line + 1) : QString();
+        nameCommand(r.what, qPrintable(QStringLiteral("axes") + of));
         r.rate = new SiSpinBox(box);
         r.rate->setObjectName(QStringLiteral("exportRate"));
+        nameCommand(r.rate, qPrintable(QStringLiteral("scan-rate") + of));
         r.rate->setRange(0, 1000000);
         r.rate->setDecimals(3);
         r.rate->setSuffix(QStringLiteral(" mV/s"));
@@ -77,6 +82,7 @@ void askAboutExports(QWidget *parent, const QStringList &files) {
         g->addWidget(r.rate, line, 2);
         r.current = new SiSpinBox(box);
         r.current->setObjectName(QStringLiteral("exportCurrent"));
+        nameCommand(r.current, qPrintable(QStringLiteral("set-current") + of));
         r.current->setRange(-100000, 100000);
         r.current->setDecimals(5);
         r.current->setSuffix(QStringLiteral(" mA"));

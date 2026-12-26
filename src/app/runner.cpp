@@ -8,6 +8,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QSaveFile>
+#include <QTimer>
 #include <algorithm>
 #include <cmath>
 
@@ -25,7 +26,9 @@ QString CellRecord::notes() const {
 
 Runner::Runner(std::shared_ptr<Instrument> inst, const Sequence &seq, const CellRecord &cell, const QString &folder, QObject *parent)
     : QObject(parent), inst_(std::make_shared<echem::TrafficInstrument>(std::move(inst))), seq_(seq), cell_(cell), folder_(folder) {
-    qRegisterMetaType<echem::Point>("echem::Point");
+    qRegisterMetaType<QVector<echem::Point>>("QVector<echem::Point>");
+    // a timer, not at once: it fires only after the window has gone round its loop (clicks, commands from outside)
+    connect(this, &Runner::points, this, [this] { QTimer::singleShot(40, this, [this] { windowReady_ = true; }); });
     seq_.steps.detach();   // the run's own copy: later edits in Set up never reach it
 }
 
@@ -152,9 +155,20 @@ void Runner::pass(int k, const Point &p) {
             return a.key == b.key && a.atCell == b.atCell && a.name == b.name;
         })) {
         told_ = s;
+        flush();
         emit sensorsSeen(s);
     }
-    emit point(k, p);
+    if (k != gatheredStep_) flush();
+    gatheredStep_ = k;
+    gathered_ << p;
+    if (windowReady_) flush();
+}
+
+void Runner::flush() {
+    if (gathered_.isEmpty()) return;
+    windowReady_ = false;
+    emit points(gatheredStep_, gathered_);
+    gathered_.clear();
 }
 
 bool Runner::runStep(int k, Step s, const QString &file, const QString &title, QVector<Point> *pts) {
@@ -162,6 +176,7 @@ bool Runner::runStep(int k, Step s, const QString &file, const QString &title, Q
     const QString path = QDir(folder_).filePath(file);
     QElapsedTimer saved;
     saved.start();
+    qint64 saving = 0;   // ms the last checkpoint took: a long file is written less often, never once a stop has come
     QString err;
     s.areaCm2 = cell_.areaCm2;
     if (!s.started.isValid()) s.started = QDateTime::currentDateTime();
@@ -185,14 +200,16 @@ bool Runner::runStep(int k, Step s, const QString &file, const QString &title, Q
             if (s.kind != Technique::Eis && s.kind != Technique::Sweep && !pts->isEmpty() && !(p.t > pts->last().t)) return;
             *pts << p;
             pass(k, p);
-            if (saved.elapsed() > 3000) {
-                save();
+            if (!halt_ && saved.elapsed() > 3000 + 10 * saving) {
                 saved.restart();
+                save();
+                saving = saved.restart();
             }
         },
         halt_, &err);
     const bool saved_ok = save();
     if (!pts->isEmpty() && saved_ok && !files_.contains(file)) files_ << file;
+    flush();
     emit stepDone(k, path);
     if (!saved_ok) {   // the data cannot be kept: no point measuring on
         stopAll_ = true;
@@ -216,6 +233,7 @@ bool Runner::runRates(int k, Step s, const QString &file, QVector<Point> *pts) {
     const QString path = QDir(folder_).filePath(file);
     QElapsedTimer saved;
     saved.start();
+    qint64 saving = 0;   // ms the last checkpoint took: a long file is written less often, never once a stop has come
     auto write = [&](const QString &p, const QVector<Point> &v, const QVector<double> &rates, bool aborted) {
         if (v.isEmpty()) return true;
         Step w = s;
@@ -240,11 +258,12 @@ bool Runner::runRates(int k, Step s, const QString &file, QVector<Point> *pts) {
         [&](const Point &p) {
             current << p;
             pass(k, p);
-            if (saved.elapsed() > 3000) {
+            if (!halt_ && saved.elapsed() > 3000 + 10 * saving) {
                 QVector<double> rs = keptRates;
                 if (ri < all.size()) rs << all[ri];
-                write(path, kept + current, rs, true);
                 saved.restart();
+                write(path, kept + current, rs, true);
+                saving = saved.restart();
             }
         },
         halt_, &rr, &err,
@@ -287,6 +306,7 @@ bool Runner::runRates(int k, Step s, const QString &file, QVector<Point> *pts) {
         for (double r : rr.skipped) sk << QString::number(r * 1e3, 'g', 4);
         log(QStringLiteral("Skipped (as fast as an overloaded rate or faster): %1 mV/s.").arg(sk.join(QStringLiteral(", "))));
     }
+    flush();
     emit stepDone(k, path);
     if (!wrote) {
         stopAll_ = true;
@@ -305,7 +325,13 @@ void Runner::work() {
         probe.duration = 2;     // a short open circuit (the 1010E takes no zero-length step); its last point is used
         probe.interval = 0.25;  // Framework's open-circuit period
         ocp_ = kNaN;
-        if (!inst_->run(probe, 0, [this](const Point &p) { ocp_ = p.v; }, stopAll_, &error) || !std::isfinite(ocp_)) {
+        const bool read = inst_->run(probe, 0, [this](const Point &p) { ocp_ = p.v; }, stopAll_, &error);
+        if (stopAll_ && error.isEmpty()) {
+            writeRecord(QStringLiteral("stopped"));
+            emit finished(false, {});
+            return;
+        }
+        if (!read || !std::isfinite(ocp_)) {
             // nothing is applied without a known open circuit (every "vs OCP" potential depends on it)
             if (error.isEmpty()) error = QStringLiteral("The open circuit could not be read: nothing was applied to the cell.");
             log(error);

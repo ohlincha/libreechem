@@ -200,10 +200,11 @@ bool G1010Link::send(QByteArray frame, Message *answer, int timeoutMs, QString *
         id = nextId_.value(tag, 0);
         setRequestId(frame, id);
     }
-    if (!exchange(frame, tag, code, id, wait, answer, timeoutMs, error)) return false;
+    if (stop_ && *stop_) return false;   // a stop wins: nothing more is set up
+    // before its answer: a stop may leave without it, and the object is still released with the right ids
     if (wait && tag == g1010::TagSystem && frame.size() >= 13 && (code & 0xff00) == 0x0300 && code >= 0x0311)
         nextId_[uint8_t(frame[12])] = 0;
-    return true;
+    return exchange(frame, tag, code, id, wait, answer, timeoutMs, error);
 }
 
 bool G1010Link::exchange(const QByteArray &frame, uint8_t tag, uint16_t code, uint32_t id, bool wait, Message *answer,
@@ -254,7 +255,12 @@ bool G1010Link::exchange(const QByteArray &frame, uint8_t tag, uint16_t code, ui
     QElapsedTimer clock;
     clock.start();
     if (drain()) return error->isEmpty();
+    qint64 stopSeen = -1;
     while (clock.elapsed() < timeoutMs) {
+        if (stop_ && *stop_) {
+            if (stopSeen < 0) stopSeen = clock.elapsed();
+            if (clock.elapsed() - stopSeen > kStopGraceMs) return false;
+        }
         const QByteArray b = t_->read(50, error);
         if (!error->isEmpty()) return false;
         logBytes('<', b);
@@ -453,6 +459,7 @@ bool G1010Instrument::run(const Step &s, double ocp, const std::function<void(co
     cellOffUnconfirmed_ = true;
     rememberCellState(true);
     bool ok = true, done = false;
+    link_->setStop(&stop);
     try {
         ctrlMode_ = -1;
         for (const QByteArray &f : p.setup)
@@ -463,6 +470,7 @@ bool G1010Instrument::run(const Step &s, double ocp, const std::function<void(co
         ok = false;
         *error = QStringLiteral("The run failed.");
     }
+    link_->setStop(nullptr);
     // the cell off first, on every path (also after a fault or a lost USB link), and confirmed; then the vendor's stop
     // and teardown without their own cell-off. An unconfirmed cell-off blocks every further run until reconnected
     QString offError;
@@ -671,11 +679,16 @@ bool G1010Instrument::eisAcquisition(const QVector<QByteArray> &frames, uint8_t 
             if (done && !stopping) {
                 stopping = true;
                 sinceStop.start();
-                if (!link_->send(dtaqStop(tag), nullptr, 1000, error)) return false;
+                if (!link_->send(dtaqStop(tag), nullptr, 1000, error)) {
+                    if (!stop || !error->isEmpty()) return false;
+                    stopping = false;   // a stop came just now: sent below
+                    break;
+                }
             }
         }
         if (stop && !stopping) {
             stopping = true;
+            link_->setStop(nullptr);   // this one is still sent, in the vendor's order
             sinceStop.start();
             if (!link_->send(dtaqStop(tag), nullptr, 1000, error)) return false;
         }

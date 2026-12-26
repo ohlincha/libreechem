@@ -54,6 +54,10 @@ public:
     bool poll(int timeoutMs, QString *error);
     // messages that came without being asked for (points, status), oldest first
     QVector<g1010::Message> takeUnsolicited();
+    // while set: once *stop is true nothing more is sent, and an answer still missing is waited for kStopGraceMs at most;
+    // send() then returns false with an empty *error (cleared before the cell-off, which is always sent)
+    void setStop(const std::atomic_bool *stop) { stop_ = stop; }
+    static constexpr int kStopGraceMs = 500;
     void setDiscardUnsolicited(bool on) { discard_ = on; }
 
 private:
@@ -68,6 +72,7 @@ private:
     int step_ = 0;   // messages of connectSequence() sent
     QVector<g1010::Message> unsolicited_;
     bool discard_ = false;
+    const std::atomic_bool *stop_ = nullptr;
 };
 
 class G1010Instrument : public Instrument {

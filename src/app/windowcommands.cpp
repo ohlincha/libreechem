@@ -346,6 +346,7 @@ void WindowCommands::run(const QJsonObject &request, const Reply &reply) {
     if (name == QLatin1String("texts")) return reply(remote_->handle({{QStringLiteral("cmd"), name}}));
     if (name == QLatin1String("answer") && args.isEmpty()) return reply(answer({}, cwd));
     if (name == QLatin1String("stop")) {   // always, also with a dialog open
+        ++stops_;
         if (stop) stop();
         // answered when the run has ended: "ok" means the cell is off
         auto *t = new QTimer(this);

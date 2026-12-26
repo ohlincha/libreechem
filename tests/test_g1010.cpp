@@ -17,6 +17,7 @@ using namespace echem::g1010;
 
 class TestG1010 : public QObject {
     Q_OBJECT
+    SettingsInMemory settings_;
 private slots:
     // the connect sequence, byte for byte as the vendor software sends it (logged against a stand-in instrument)
     void handshake() {
@@ -730,6 +731,76 @@ private slots:
 
     // an overload in the settling cycle leads to Framework's retry (|Z| estimate / 10), not a failed spectrum; a stop
     // never waits for an instrument that does not end its acquisition
+    // Stop at every message of a run, from the first of the setup to the first points, with the answer to it given or
+    // lost: no order to switch the cell on follows, the cell is confirmed off, and it takes no longer than a moment
+    void stopAtEveryMessage_data() {
+        using echem::Technique;
+        QTest::addColumn<int>("kind");
+        QTest::addColumn<bool>("lost");
+        for (bool lost : {false, true})
+            for (auto k : {Technique::Ocp, Technique::Hold, Technique::Eis})
+                QTest::addRow("%s%s", k == Technique::Ocp ? "open circuit" : k == Technique::Hold ? "hold" : "impedance", lost ? ", answer lost" : "") << int(k) << lost;
+    }
+    void stopAtEveryMessage() {
+        QFETCH(int, kind);
+        QFETCH(bool, lost);
+        using namespace echem;
+        QStandardPaths::setTestModeEnabled(true);
+        const bool was = qEnvironmentVariableIsSet("LIBREECHEM_1010E_TRIAL");
+        qputenv("LIBREECHEM_1010E_TRIAL", "1");
+        QSettings().remove("g1010");
+        if (kind == int(Technique::Eis)) {   // impedance needs its current ranges calibrated: kept for the runs below
+            auto *fake = new EisFake;
+            fake->filters = false;
+            G1010Instrument inst;
+            inst.setFrequencyPause(0);
+            QString e;
+            QVector<int> done;
+            std::atomic_bool stop{false};
+            QVERIFY(inst.connectOver(std::unique_ptr<G1010Link::Transport>(fake), &e));
+            QVERIFY(inst.calibrateCurrentRanges(2000, 0, nullptr, stop, &done, &e));
+        }
+        int on = 0, n = 0;
+        auto *fake = new EisFake;
+        fake->filters = false;
+        G1010Instrument inst;
+        inst.setFrequencyPause(0);
+        QString e;
+        QVERIFY2(inst.connectOver(std::unique_ptr<G1010Link::Transport>(fake), &e), qPrintable(e));
+        for (bool reached = true; reached && n < 400; n += lost ? 3 : 1) {
+            Step s;
+            s.kind = Technique(kind);
+            s.duration = 1, s.interval = 0.1, s.value = 0.1;
+            s.fStart = 1000, s.fEnd = 900, s.perDecade = 2, s.vacMv = 10;
+            std::atomic_bool stop{false};
+            const int first = fake->written;
+            fake->cellOns = 0;
+            int onsBefore = -1;
+            bool through = false;
+            reached = false;
+            QElapsedTimer took;
+            fake->onWrite = [&](int k) {
+                if (k != first + n) return;
+                reached = stop = true;
+                onsBefore = fake->cellOns + (getShort(fake->sent.last(), 4) == Cell && fake->sent.last().mid(2) == pstatInt(Cell, CellOn).mid(2));
+                took.start();
+            };
+            if (lost) fake->lost = first + n;
+            if (inst.run(s, 0, [&](const Point &) { stop = through = true; }, stop, &e) && !reached) break;
+            fake->onWrite = nullptr;
+            if (!reached || through) break;   // the points came first: the setup is through
+            const QByteArray at = QByteArray("message ") + QByteArray::number(n) + ": ";
+            QVERIFY2(e.isEmpty(), at + qPrintable(e));
+            QVERIFY2(fake->cellOns == onsBefore, at + "the cell was switched on after the stop");
+            QVERIFY2(fake->cell == CellOff && inst.cellConfirmedOff(), at + "not off");
+            QVERIFY2(took.elapsed() < 4000, at + QByteArray::number(took.elapsed()) + " ms");
+            on += onsBefore > 0;
+        }
+        QSettings().remove("g1010");
+        if (!was) qunsetenv("LIBREECHEM_1010E_TRIAL");
+        QVERIFY(n > 10);
+        if (kind != int(Technique::Ocp) && !lost) QVERIFY(on > 0);
+    }
     void eisOverloadAndStop() {
         const bool was = qEnvironmentVariableIsSet("LIBREECHEM_1010E_TRIAL");
         qputenv("LIBREECHEM_1010E_TRIAL", "1");

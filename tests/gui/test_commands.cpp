@@ -2,6 +2,7 @@
 // run stands in for it (WindowCommands::real says yes). Commands come from a second thread, over the socket; a watchdog
 // closes and names a dialog that stays open.
 #include "../g1010fake.h"
+#include "app/acqviews.h"
 #include "app/mainwindow.h"
 #include "core/xytext.h"
 #include "app/remote.h"
@@ -27,6 +28,7 @@
 
 class CommandsTest : public QObject {
     Q_OBJECT
+    SettingsInMemory settings_;
     QTemporaryDir dir_;
     MainWindow *w_ = nullptr;
     QString socket_;
@@ -80,6 +82,12 @@ class CommandsTest : public QObject {
         const QJsonObject o = run(name, args);
         if (!o.value("ok").toBool()) qWarning("%s: %s", qPrintable(name), QJsonDocument(o).toJson(QJsonDocument::Compact).constData());
         return o.value("ok").toBool();
+    }
+    void chooseHold() {   // Set up: a single hold; its place in the list is looked for once
+        static int at = -1;
+        if (at >= 0) w_->selectSetup(at);
+        for (int k = 0; k < 80 && QSettings().value("setup/methodKey") != "single/hold"; ++k) w_->selectSetup(at = k);
+        QCOMPARE(QSettings().value("setup/methodKey").toString(), "single/hold");
     }
 
 private slots:
@@ -165,7 +173,7 @@ private slots:
     void circuitBuilder() {
         outside([this] {
             check(good("page", {"impedance"}), "page");
-            const QJsonObject o = run("impedance.circuit-build");
+            const QJsonObject o = run("impedance.build");
             check(o.contains("dialog"), "open: " + QJsonDocument(o).toJson(QJsonDocument::Compact));
             const QStringList bad = gui([this] { return w_->remote()->commands()->unclear(); });
             check(bad.isEmpty(), bad.join(", "));
@@ -200,7 +208,7 @@ private slots:
     void lastSessionLeftTheCellOn() {
         auto *note = w_->findChild<QLabel *>("cellNote");
         EisFake *fake = standIn();
-        for (int k = 0; k < 80 && QSettings().value("setup/methodKey") != "single/hold"; ++k) w_->selectSetup(k);
+        chooseHold();
         QVariantMap left;
         outside([&] {
             check(good("start"), "start");
@@ -256,9 +264,7 @@ private slots:
     void stopSwitchesTheCellOff() {
         QFETCH(QString, how);
         EisFake *fake = standIn();
-        const QString key = "setup/methodKey";
-        for (int k = 0; k < 80 && QSettings().value(key) != "single/hold"; ++k) w_->selectSetup(k);
-        QCOMPARE(QSettings().value(key).toString(), "single/hold");
+        chooseHold();
         outside([&] {
             check(good("start"), "start");
             check(until([&] { return fake->cell == CellOn; }), "cell on");
@@ -286,6 +292,91 @@ private slots:
             if (how == "dialog") check(good("answer", {"ok"}), "closed");
         });
         QTRY_VERIFY(w_->findChild<QWidget *>("instrumentMenu")->isEnabled());
+    }
+    // a stop while the run is only starting (every answer of the instrument late), from outside and by the window's button
+    void stopWhileStarting_data() {
+        QTest::addColumn<bool>("button");
+        QTest::addColumn<int>("after");   // ms after the start; -1: start and stop in one go
+        for (bool button : {false, true})
+            for (int after : {-1, 0, 400, 1500, 2600, 3200}) QTest::addRow("%s, %d ms", button ? "button" : "command", after) << button << after;
+    }
+    void stopWhileStarting() {
+        QFETCH(bool, button);
+        QFETCH(int, after);
+        EisFake *fake = standIn();
+        chooseHold();
+        fake->answerMs = 60;
+        outside([&] {
+            if (after < 0 && !button) {   // two clients at the same moment: the stop is read before the start's click happened
+                QLocalSocket a, b;
+                a.connectToServer(socket_), b.connectToServer(socket_);
+                a.waitForConnected(5000), b.waitForConnected(5000);
+                a.write("{\"cmd\":\"do\",\"name\":\"start\"}\n"), b.write("{\"cmd\":\"do\",\"name\":\"stop\"}\n");
+                a.waitForBytesWritten(2000), b.waitForBytesWritten(2000);
+                QThread::msleep(200);
+                check(until([&] { return w_->findChild<QWidget *>("instrumentMenu")->isEnabled(); }), "the stop was lost");
+                check(fake->cell != CellOn, "cell on");
+                if (!failed_.isEmpty()) run("stop");
+                return;
+            } else {
+                check(good("start"), "start");
+                if (after > 0) QThread::msleep(ulong(after));
+            }
+            QElapsedTimer t;
+            t.start();
+            int ons = 0;
+            if (button) {
+                ons = gui([&] {
+                    for (auto *x : w_->findChildren<QPushButton *>("stop"))
+                        if (x->isVisible()) QTest::mouseClick(x, Qt::LeftButton);
+                    return fake->cellOns.load();
+                });
+                check(until([&] { return w_->findChild<QWidget *>("instrumentMenu")->isEnabled(); }), "ended");
+            } else {
+                check(run("stop").value("cell").toString() == "off", "answer");
+                ons = fake->cellOns;
+            }
+            check(t.elapsed() < 5000, QStringLiteral("took %1 ms").arg(t.elapsed()));
+            QThread::msleep(300);
+            check(fake->cell != CellOn && fake->cellOns == ons, "the cell went on after the stop");
+            check(!gui([this] { return !w_->findChild<QWidget *>("instrumentMenu")->isEnabled(); }), "still running");
+        });
+    }
+    // a slow computer: the instrument sends points faster than the window shows them. The stop still gets through
+    void stopDuringManyPoints() {
+        struct Flood : echem::Instrument {
+            std::atomic_bool on{false}, through{false};
+            QString name() const override { return "made"; }
+            bool simulated() const override { return false; }
+            bool run(const echem::Step &s, double, const std::function<void(const echem::Point &)> &point, const std::atomic_bool &stop, QString *) override {
+                on = true;
+                for (int k = 0; k < 8000 && !stop; ++k) {
+                    echem::Point p;
+                    p.t = k * 1e-3, p.v = 0.1, p.i = 1e-6;
+                    point(p);
+                    if (s.kind == echem::Technique::Ocp && k > 10) break;
+                    QThread::msleep(1);
+                }
+                on = false;
+                through = !stop && s.kind != echem::Technique::Ocp;
+                return !stop;
+            }
+        };
+        auto flood = std::make_shared<Flood>();
+        w_->useInstrument(flood);
+        auto *view = w_->findChild<MeasureView *>();
+        QVERIFY(view);
+        connect(view, &MeasureView::readingsChanged, view, [] { QThread::msleep(4); });
+        chooseHold();
+        outside([&] {
+            QElapsedTimer t;
+            t.start();
+            check(good("start"), "start");
+            const qint64 started = t.elapsed();
+            check(run("stop").contains("cell"), "answer");
+            check(!flood->on && !flood->through, "the window took no command until the last point had come");
+            check(t.elapsed() - started < 1500, QStringLiteral("start took %1 ms, start and stop %2 ms").arg(started).arg(t.elapsed()));
+        });
     }
     void stopSwitchesACalibrationOff() {
         EisFake *fake = standIn();

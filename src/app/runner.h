@@ -45,7 +45,8 @@ public:
 signals:
     void stepStarted(int step, const QString &title);      // title: "Spectrum during (1 h)" for an interleaved one
     void sensorsSeen(const QVector<echem::TempSensor> &sensors);   // before the first point with a new one, or one with another place or name: those of Point::temps
-    void point(int step, const echem::Point &p);
+    // the points since the last ones, in order: never more often than the window takes them, so a Stop always gets through
+    void points(int step, const QVector<echem::Point> &p);
     void stepDone(int step, const QString &file);
     void logLine(const QString &text);
     void finished(bool completed, const QString &error);   // completed: every step ran to its end (or was finished early)
@@ -60,6 +61,10 @@ private:
     echem::Instrument &instrument() const { return thermo_ ? *thermo_ : *inst_; }
     QVector<echem::TempSensor> sensors() const { return thermo_ ? thermo_->sensors() : QVector<echem::TempSensor>{}; }
     std::shared_ptr<echem::Instrument> inst_;
+    void flush();                              // the points gathered so far (worker thread; before any other signal)
+    QVector<echem::Point> gathered_;
+    int gatheredStep_ = -1;
+    std::atomic_bool windowReady_{true};       // the window has shown the last points and gone through its other events
     void pass(int k, const echem::Point &p);   // to the window (from the worker thread)
     QVector<echem::TempSensor> told_;          // sensors the window knows
     std::unique_ptr<echem::WithTemperature> thermo_;

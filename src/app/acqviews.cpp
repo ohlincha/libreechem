@@ -1153,7 +1153,7 @@ void MeasureView::begin(const Sequence &seq, const CellRecord &cell, const QStri
 void MeasureView::attach(Runner *r) {
     connect(r, &Runner::stepStarted, this, &MeasureView::onStep);
     connect(r, &Runner::sensorsSeen, this, [this](const QVector<TempSensor> &s) { sensors_ = s; });
-    connect(r, &Runner::point, this, &MeasureView::onPoint);
+    connect(r, &Runner::points, this, &MeasureView::onPoints);
     connect(r, &Runner::logLine, this, &MeasureView::log);
     connect(r, &Runner::stepDone, this, [this](int k, const QString &file) {
         Q_UNUSED(file);
@@ -1267,14 +1267,16 @@ QJsonObject MeasureView::waitState() const {
                        {QStringLiteral("max_s"), st.duration}};
 }
 
-void MeasureView::onPoint(int k, const Point &p) {
-    if (k != step_) return;
-    if (std::isfinite(p.t)) {
+void MeasureView::onPoints(int k, const QVector<Point> &v) {
+    if (k != step_ || v.isEmpty()) return;
+    for (const Point &p : v) {
+        if (!std::isfinite(p.t)) continue;
         if (std::isfinite(prevT_) && p.t >= prevT_) simT_ += p.t - prevT_;
         prevT_ = p.t;
     }
-    pts_ << p;
-    ++totalPoints_;
+    pts_ << v;
+    totalPoints_ += v.size();
+    const Point &p = v.last();
     QStringList r;
     if (kind_ == Technique::Eis) {
         r << QStringLiteral("f  %1").arg(engineering(p.f, QStringLiteral("Hz")))

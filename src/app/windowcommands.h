@@ -32,6 +32,7 @@ public:
     void run(const QJsonObject &request, const Reply &reply);   // {"name", "args", "cwd"}; replies once, perhaps later
     QStringList names();
     QStringList unclear();                      // controls without a clear name of their own
+    int stops() const { return stops_; }   // counted: a click asked for before a stop is not carried out after it
     void acting() { person_ = false, acted_ = true; }   // a command from outside does something now
     void forget();                              // remote control on or off: open dialogs belong to the person
     QString refusal(QWidget *w) const;          // why a control may not be used from outside now
@@ -60,4 +61,5 @@ private:
     QMainWindow *window_;
     RemoteControl *remote_;
     bool person_ = true, acted_ = false;
+    int stops_ = 0;
 };
