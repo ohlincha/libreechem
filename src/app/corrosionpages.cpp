@@ -414,10 +414,8 @@ private:
         lin.series << ml;
         if (d.bvOk) {
             Plot::Series f = series(cFit, true, false, QStringLiteral("Butler–Volmer fit")), fl = f;
-            const bool lim = std::isinf(d.bc);
-            for (int k = 0; k <= 300; ++k) {
-                const double e = d.ecorr - d.window + 2 * d.window * k / 300.0, eta = e - d.ecorr;
-                const double j = lim ? d.icorr * (std::pow(10, eta / d.ba) - 1) : d.icorr * (std::pow(10, eta / d.ba) - std::pow(10, -eta / d.bc));
+            for (int k = 0; k <= 300; ++k) {   // over the part of the curve that was fitted
+                const double e = d.ecorr - d.fitBelow + (d.fitBelow + d.fitAbove) * k / 300.0, j = tafelCurrent(d, e);
                 if (std::abs(j) >= cut) f.pts << QPointF(std::abs(j) * js.f, e);
                 fl.pts << QPointF(e, j * js.f);
             }

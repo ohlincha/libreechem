@@ -475,13 +475,152 @@ TafelLine tafelRegion(const QVector<double> &e, const QVector<double> &j, int a,
                 best.b = l.slope;
                 best.slope = std::abs(1 / l.slope);
                 best.slopeErr = l.slopeErr / (l.slope * l.slope);
+                best.sd = l.sd, best.mx = l.mx, best.sxx = l.sxx, best.n = l.n;
                 best.decades = dec;
                 best.r2 = l.r2;
             }
         }
     return best;
 }
+
+// The corrosion equation near Ecorr: the anodic Tafel law against the cathodic one, which diffusion may limit:
+// j = icorr·(10^(η/βa) − q·(1 + ρ)/(1 + ρ·q)), q = 10^(−η/βc). ρ = 0 is Butler–Volmer (Stern–Geary); the limiting current is
+// icorr·(1 + ρ)/ρ; ρ → ∞ a cathodic current that is limited already at Ecorr (icorr = the limiting current, βc = ∞).
+// Parameters: Ecorr, log10 icorr, 1/βa, 1/βc, log10 ρ (reciprocal slopes: a flat branch is 0, not a run to infinity).
+struct CorrFit {
+    enum Kind { Limited = 3, Plain = 4, Mixed = 5 };   // the number of parameters
+    bool ok = false;
+    Kind kind = Plain;
+    double p[5] = {0, 0, 0, 0, -9}, cov[5][5] = {};
+    double ssr = INFINITY;
+    int n = 0;
+    double rho() const { return kind == Mixed ? std::pow(10, p[4]) : 0; }
+    double aic() const { return n * std::log(std::max(ssr / n, 1e-14)) + 2 * kind; }
+    double err(int k) const { return std::sqrt(std::max(0.0, cov[k][k])); }
+    static double relative(const double *p, int kind, double e) {   // j/icorr
+        const double eta = e - p[0];
+        double c = 1;
+        if (kind != Limited) {
+            const double q = std::pow(10, -eta * p[3]);
+            const double r = kind == Mixed ? std::pow(10, p[4]) : 0;
+            c = r > 0 ? (1 + r) / (1 / q + r) : q;
+        }
+        return std::pow(10, eta * p[2]) - c;
+    }
+};
+CorrFit fitCorrosion(const QVector<double> &x, const QVector<double> &y, double sc, CorrFit start, CorrFit::Kind kind, double e0) {
+    CorrFit f = start;
+    f.kind = kind;
+    f.ok = false;
+    f.n = int(x.size());
+    if (f.n < kind + 2) return f;
+    auto model = [sc, kind](const QVector<double> &p, double e) {
+        return std::asinh(std::pow(10, p[1]) * CorrFit::relative(p.constData(), kind, e) / (2 * sc));
+    };
+    if (kind == CorrFit::Mixed && !(f.p[4] > -1.5)) f.p[4] = -0.5;
+    QVector<double> p0, lo{e0 - 0.05, -16, 0.01, 0.01, -3}, hi{e0 + 0.05, 1, 100, 100, 3};
+    for (int k = 0; k < kind; ++k) p0 << f.p[k];
+    lo.resize(kind), hi.resize(kind);
+    const LsqResult r = lsqFit(model, x, y, p0, lo, hi);
+    f.ssr = r.ssr;
+    if (!r.ok || r.covariance.isEmpty()) return f;
+    for (int a = 0; a < kind; ++a) {
+        f.p[a] = r.p[a];
+        for (int b = 0; b < kind; ++b) f.cov[a][b] = r.covariance[a * kind + b];
+    }
+    f.ok = true;
+    for (int k : {0, 1}) f.ok &= f.p[k] > lo[k] + 1e-9 && f.p[k] < hi[k] - 1e-9;   // (a slope at its limit is a flat branch)
+    f.ok &= f.p[2] < 99.9 && (kind == CorrFit::Limited || f.p[3] < 99.9);
+    return f;
+}
+// the simplest of the three forms that describes the points
+CorrFit bestCorrosion(const QVector<double> &x, const QVector<double> &y, double sc, const CorrFit &start, double e0) {
+    CorrFit f = fitCorrosion(x, y, sc, start, CorrFit::Plain, e0);
+    const CorrFit m = fitCorrosion(x, y, sc, f.ok ? f : start, CorrFit::Mixed, e0);
+    if (m.ok && (!f.ok || (m.aic() < f.aic() - 10 && m.ssr < 0.9 * f.ssr))) f = m;
+    // no slope left in the cathodic reaction, or none that could be told: limited
+    const bool flat = f.kind == CorrFit::Mixed ? (f.p[4] > 0.5 || !(f.err(3) < 0.3 * f.p[3])) : f.p[3] < 1 / 0.4;
+    if (!f.ok || flat) {
+        const CorrFit l = fitCorrosion(x, y, sc, f.ok ? f : start, CorrFit::Limited, e0);
+        if (l.ok && (!f.ok || l.aic() < f.aic() + 6)) f = l;
+    }
+    return f;
+}
+
+struct Points {
+    QVector<double> e, j;   // ascending in e
+    QVector<int> n;
+};
+// means over stretches of the potential of the given width
+Points binned(const QVector<double> &e, const QVector<double> &j, double width) {
+    QVector<int> o(e.size());
+    for (int k = 0; k < o.size(); ++k) o[k] = k;
+    std::sort(o.begin(), o.end(), [&](int a, int b) { return e[a] < e[b]; });
+    Points r;
+    double x0 = NAN;
+    for (int k : o) {
+        if (r.e.isEmpty() || e[k] - x0 >= width) r.e << 0, r.j << 0, r.n << 0, x0 = e[k];
+        r.e.last() += e[k], r.j.last() += j[k], ++r.n.last();
+    }
+    for (int k = 0; k < r.e.size(); ++k) r.e[k] /= r.n[k], r.j[k] /= r.n[k];
+    return r;
+}
+
+// How far one branch (s = 1 anodic, -1 cathodic) can follow a single Tafel law with or without a limiting current: |η| in V.
+// Its local slope d log|j|/dη only falls with |η|; where the current itself falls the metal passivates, and where the
+// slope rises again another reaction adds to it (hydrogen evolution after an oxygen plateau, pitting after a passive range).
+struct Reach {
+    double eta = INFINITY;
+    double fallsTo = kNaN;   // passivation: the lowest current after the peak, as a share of the peak
+    bool second = false;     // another reaction further out
+};
+Reach branchReach(const Points &b, double ecorr, int s, double noise) {
+    Reach r;
+    QVector<double> x, y, se;
+    for (int i = 0; i < b.e.size(); ++i) {
+        const int k = s > 0 ? i : int(b.e.size()) - 1 - i;
+        const double eta = (b.e[k] - ecorr) * s;
+        if (eta < 0.015 || b.j[k] * s <= 0) continue;
+        x << eta, y << std::log10(b.j[k] * s), se << noise / kLn10 / std::sqrt(b.n[k]);
+    }
+    if (s > 0) {
+        double peak = -INFINITY, after = INFINITY, sd = 0;
+        for (int k = 0; k < x.size(); ++k) {
+            if (y[k] > peak) peak = y[k], after = INFINITY, sd = se[k];
+            else after = std::min(after, y[k]);
+        }
+        if (after - peak < std::min(-0.1, -6 * sd)) {
+            r.fallsTo = std::pow(10, after - peak);
+            for (int k = 0; k < x.size() && !std::isfinite(r.eta); ++k)
+                if (y[k] > peak - 0.3) r.eta = std::max(0.015, k ? x[k - 1] : x[k]);
+            return r;
+        }
+    }
+    double low = INFINITY, lowErr = 0, lowAt = 0;
+    int rising = 0;
+    for (int a = 0; a + 2 < x.size(); ++a) {
+        QVector<double> u, v;
+        double w = 0;
+        for (int k = a; k < x.size() && (x[k] - x[a] <= 0.040 || u.size() < 3); ++k) u << x[k], v << y[k], w = std::max(w, se[k]);
+        if (u.size() < 3 || u.last() - u.first() < 0.02) break;
+        const Line l = fitLine(u, v);
+        const double err = std::hypot(w / std::sqrt(l.sxx), l.slopeErr);
+        if (l.slope < low) low = l.slope, lowErr = err, lowAt = l.mx, rising = 0;
+        else if (l.slope - low > std::max(1.5, 3 * std::hypot(err, lowErr))) ++rising;
+        if (rising >= 2 || (rising && u.last() == x.last())) {
+            r.eta = lowAt;
+            r.second = true;
+            break;
+        }
+    }
+    return r;
+}
 }  // namespace
+
+double tafelCurrent(const TafelDetail &d, double e) {
+    const double p[5] = {d.ecorr, 0, 1 / d.ba, std::isinf(d.bc) ? 0 : 1 / d.bc, d.rho > 0 ? std::log10(d.rho) : -9};
+    return d.icorr * CorrFit::relative(p, std::isinf(d.bc) ? CorrFit::Limited : d.rho > 0 ? CorrFit::Mixed : CorrFit::Plain, e);
+}
 
 Result tafel(const TafelInput &in, TafelDetail *detail) {
     Result r;
@@ -535,50 +674,167 @@ Result tafel(const TafelInput &in, TafelDetail *detail) {
                                           "polarisation resistance instead."));
         return done();
     }
-    // passivation on the anodic branch: the current falls as the potential rises
-    {
-        double peak = 0, after = INFINITY;
-        const bool ascending = d.e.first() <= d.e.last();
-        for (int j = 0; j < m; ++j) {
-            const int k = ascending ? j : m - 1 - j;
-            const double eta = d.e[k] - d.ecorr0;
-            if (eta < 0.03 || d.j[k] <= 0) continue;
-            if (d.j[k] > peak) peak = d.j[k], after = INFINITY;
-            else after = std::min(after, d.j[k]);
-        }
-        if (peak > 0 && after < 0.3 * peak)
-            r.findings << make(Finding::Warning,
-                               QStringLiteral("The anodic current falls to %1 of its peak as the potential rises: the metal passivates. "
-                                              "A Tafel line on the anodic branch is then not an activation-controlled dissolution.")
-                                   .arg(after / peak, 0, 'f', 2),
-                               QStringLiteral("Use the cathodic branch (and the polarisation resistance), or a cyclic polarisation for "
-                                              "the passive behaviour."));
+    // the scale of asinh(j/2s): linear near Ecorr, logarithmic further out
+    QVector<double> near;
+    double scale = INFINITY;
+    for (double w = 0.02; near.size() < 4; w *= 1.5) {
+        near.clear();
+        for (int k = 0; k < m; ++k)
+            if (std::abs(d.e[k] - d.ecorr0) < w) near << std::abs(d.j[k]);
+        scale = std::max(median(near), 1e-15);
     }
-    // the linear Tafel regions (from 30 mV, past the mixed region, to 300 mV)
-    d.anodic = tafelRegion(d.e, d.j, 0, m - 1, d.ecorr0, 1, 0.03, 0.30);
-    d.cathodic = tafelRegion(d.e, d.j, 0, m - 1, d.ecorr0, -1, 0.03, 0.30);
-    // a cathodic branch that flattens: oxygen reduction limited by diffusion
+    auto toY = [scale](double j) { return std::asinh(j / (2 * scale)); };
+    // the noise of one point in that scale, from the second differences (free of any model)
+    double noise = 0;
     {
-        double jc1 = kNaN, jc2 = kNaN;
-        for (int k = 0; k < m; ++k) {
-            const double eta = d.ecorr0 - d.e[k];
-            if (d.j[k] >= 0) continue;
-            if (std::abs(eta - std::min(0.25, cathodicExt)) < 0.01) jc2 = std::abs(d.j[k]);
-            if (std::abs(eta - std::min(0.25, cathodicExt) / 2) < 0.01) jc1 = std::abs(d.j[k]);
+        QVector<double> dd;
+        for (int k = 1; k + 1 < m; ++k) dd << std::abs(toY(d.j[k - 1]) - 2 * toY(d.j[k]) + toY(d.j[k + 1]));
+        noise = median(dd) / (0.6745 * std::sqrt(6.0));
+    }
+    // how far each branch can follow the equation at all
+    const Points wide = binned(d.e, d.j, 0.005);
+    const Reach up = branchReach(wide, d.ecorr0, 1, noise), down = branchReach(wide, d.ecorr0, -1, noise);
+    const bool passivates = std::isfinite(up.fallsTo);
+    if (passivates)
+        r.findings << make(Finding::Warning,
+                           QStringLiteral("The anodic current falls to %1 of its peak as the potential rises: the metal passivates. "
+                                          "icorr and the slopes come from the cathodic branch and the anodic one up to %2 above Ecorr; "
+                                          "they do not describe the passive metal.").arg(up.fallsTo, 0, 'f', 2).arg(mv(up.eta)),
+                           QStringLiteral("For the passive behaviour record a cyclic polarisation."));
+    if (up.second)
+        r.findings << make(Finding::Note, QStringLiteral("More than %1 above Ecorr the anodic current rises again (pitting or another reaction); "
+                                                         "that part is not used.").arg(mv(up.eta)));
+    if (down.second)
+        r.findings << make(Finding::Note, QStringLiteral("More than %1 below Ecorr another reaction adds to the cathodic current (hydrogen "
+                                                         "evolution); that part is not used.").arg(mv(down.eta)));
+    // the fit near Ecorr, over the part of the curve that the equation describes: where the points leave it by more than
+    // 3 % and their noise, the branch that spoils it is shortened
+    CorrFit fit;
+    double upTo = std::min({0.25, anodicExt, up.eta}), downTo = std::min({0.25, cathodicExt, down.eta});
+    const double upMax = upTo, downMax = downTo;
+    bool leaves = false;
+    {
+        const Points fine = binned(d.e, d.j, 0.002);
+        auto window = [&](const QVector<double> &e, const QVector<double> &j, double a, double c, QVector<double> *x, QVector<double> *y) {
+            x->clear(), y->clear();
+            for (int k = 0; k < e.size(); ++k)
+                if (e[k] - d.ecorr0 <= a + 1e-9 && d.ecorr0 - e[k] <= c + 1e-9) *x << e[k], *y << toY(j[k]);
+        };
+        auto side = [&](double reach, int s) {
+            int q = 0;
+            for (double e : fine.e) q += (e - d.ecorr0) * s > 0 && (e - d.ecorr0) * s <= reach + 1e-9;
+            return q;
+        };
+        // the mean residuals over stretches of 15 mV: the largest against what is allowed, and their scatter against the points'
+        auto misfit = [&](const CorrFit &f, double a, double c, double *inflate) {
+            double worst = 0, between = 0, within = 0;
+            int nb = 0, np = 0, count = 0;
+            double sum = 0, x0 = NAN;
+            auto close = [&]() {
+                if (!count) return;
+                const double mean = sum / count;
+                worst = std::max(worst, std::abs(mean) / std::max(0.03, 3 * noise / std::sqrt(count)));
+                between += count * mean * mean, ++nb;
+            };
+            QVector<int> o;
+            for (int k = 0; k < m; ++k)
+                if (d.e[k] - d.ecorr0 <= a + 1e-9 && d.ecorr0 - d.e[k] <= c + 1e-9) o << k;
+            for (int k : o) {
+                if (!(std::abs(d.e[k] - x0) < 0.015)) close(), sum = 0, count = 0, x0 = d.e[k];
+                const double res = toY(d.j[k]) - toY(std::pow(10, f.p[1]) * CorrFit::relative(f.p, f.kind, d.e[k]));
+                sum += res, ++count, ++np, within += res * res;
+            }
+            close();
+            if (inflate) *inflate = nb > f.kind && np > f.kind && within > 0 ? std::max(1.0, between / (nb - f.kind) / (within / (np - f.kind))) : 1;
+            return worst;
+        };
+        CorrFit start;
+        start.p[0] = d.ecorr0, start.p[1] = std::log10(3 * scale), start.p[2] = 1 / 0.1, start.p[3] = 1 / 0.12;
+        QVector<double> x, y;
+        window(fine.e, fine.j, upTo, downTo, &x, &y);
+        fit = bestCorrosion(x, y, scale, start, d.ecorr0);
+        for (int it = 0; it < 16 && (!fit.ok || misfit(fit, upTo, downTo, nullptr) > 1); ++it) {
+            CorrFit best;
+            double bestVar = INFINITY, a1 = upTo, c1 = downTo;
+            for (int s : {1, -1}) {
+                const double a = s > 0 ? upTo * 0.82 : upTo, c = s < 0 ? downTo * 0.82 : downTo;
+                if ((s > 0 ? a : c) < 0.045 || side(s > 0 ? a : c, s) < 4) continue;
+                window(fine.e, fine.j, a, c, &x, &y);
+                const CorrFit f = bestCorrosion(x, y, scale, fit.ok ? fit : start, d.ecorr0);
+                const double var = f.ssr / std::max(1, f.n - f.kind);
+                if (f.ok && var < bestVar) best = f, bestVar = var, a1 = a, c1 = c;
+            }
+            if (!best.ok) break;
+            fit = best, upTo = a1, downTo = c1;
         }
-        const double decPerV = std::isfinite(jc1) && std::isfinite(jc2) && jc1 > 0 ? std::log10(jc2 / jc1) / (std::min(0.25, cathodicExt) / 2) : kNaN;
-        d.cathodicLimited = std::isfinite(decPerV) && decPerV < 1 / 0.4 && (!d.cathodic.ok || d.cathodic.slope > 0.25);
+        // once more with every point
+        if (fit.ok) {
+            window(d.e, d.j, upTo, downTo, &x, &y);
+            const CorrFit f = fitCorrosion(x, y, scale, fit, fit.kind, d.ecorr0);
+            double sst = 0, mean = 0;
+            for (double v : y) mean += v / y.size();
+            for (double v : y) sst += (v - mean) * (v - mean);
+            fit = f;
+            fit.ok &= f.ssr < 0.5 * sst;
+            double inflate = 1;
+            leaves = misfit(fit, upTo, downTo, &inflate) > 1.5;
+            for (auto &row : fit.cov)
+                for (double &v : row) v *= inflate;   // residuals that hang together count for less
+        }
+    }
+    d.bvOk = fit.ok;
+    d.window = std::max(upTo, downTo);
+    d.fitAbove = upTo, d.fitBelow = downTo;
+    if (fit.ok) {
+        d.ecorr = fit.p[0], d.ecorrErr = std::hypot(fit.err(0), 0.1 * (anodicExt + cathodicExt) / (m - 1));
+        d.icorr = std::pow(10, fit.p[1]), d.icorrErr = d.icorr * kLn10 * fit.err(1);
+        d.ba = 1 / fit.p[2], d.baErr = fit.err(2) / (fit.p[2] * fit.p[2]);
+        d.rho = fit.rho();
+        d.cathodicLimited = fit.kind != CorrFit::Plain;
+        const bool flat = fit.kind == CorrFit::Limited;
+        d.bc = flat ? INFINITY : 1 / fit.p[3], d.bcErr = flat ? 0 : fit.err(3) / (fit.p[3] * fit.p[3]);
+        if (leaves)
+            r.findings << make(Finding::Warning, QStringLiteral("The curve does not follow the corrosion equation even near Ecorr: icorr is an "
+                                                                "estimate within a factor of a few."),
+                               QStringLiteral("Measure the polarisation resistance instead."));
+        else if (upTo < 0.8 * upMax || downTo < 0.8 * downMax)
+            r.findings << make(Finding::Note, QStringLiteral("Only the part from %1 below to %2 above Ecorr is fitted: further out the curve leaves "
+                                                             "the equation (cell resistance, diffusion or a film).").arg(mv(downTo), mv(upTo)));
+    } else {
+        r.findings << make(Finding::Warning, QStringLiteral("The fit near Ecorr failed: values from the Tafel lines alone."),
+                           QStringLiteral("Check the curve's shape."));
     }
     if (d.cathodicLimited)
         r.findings << make(Finding::Note,
-                           QStringLiteral("The cathodic current levels off: the cathodic reaction is limited by diffusion (often "
-                                          "oxygen reduction). icorr is then the limiting current; βc is taken as infinite."),
+                           d.rho > 0 ? QStringLiteral("The cathodic current levels off at %1: diffusion limits it (often oxygen reduction). βc is that of "
+                                                      "the reaction before the limit; B and Rp include the diffusion.")
+                                           .arg(withUnit(d.icorr * (1 + d.rho) / d.rho, QStringLiteral("A/cm²")))
+                                     : QStringLiteral("The cathodic current levels off: the cathodic reaction is limited by diffusion (often "
+                                                      "oxygen reduction). icorr is then the limiting current; βc is taken as infinite."),
                            QStringLiteral("For an activation-controlled cathode, de-aerate the solution."));
+    // the classic Tafel lines, from where the reverse reaction is below 2 % of the current, over the same part of the curve
+    // (the anodic one also beyond it to 300 mV when nothing bends it)
+    {
+        const double upHi = upTo < upMax || std::isfinite(up.eta) ? upTo : 0.30, downHi = downTo < downMax || std::isfinite(down.eta) ? downTo : 0.30;
+        double lo = 0.06;
+        for (int it = 0; it < (fit.ok ? 1 : 2); ++it) {
+            if (fit.ok) {
+                const double u = fit.p[2] + (fit.kind == CorrFit::Limited ? 0 : fit.p[3]);
+                lo = std::max(0.03, (1.7 + std::log10(1 + d.rho)) / u);
+            } else if (d.anodic.ok && d.cathodic.ok) {
+                lo = std::max(0.03, 1.7 / (1 / d.anodic.slope + 1 / d.cathodic.slope));
+            }
+            d.anodic = tafelRegion(d.e, d.j, 0, m - 1, d.ecorr0, 1, lo, upHi);
+            d.cathodic = d.cathodicLimited ? TafelLine{} : tafelRegion(d.e, d.j, 0, m - 1, d.ecorr0, -1, lo, downHi);
+        }
+    }
     for (const TafelLine *t : {&d.anodic, &d.cathodic}) {
-        if (t == &d.cathodic && d.cathodicLimited) continue;
-        const QString which = t == &d.anodic ? QStringLiteral("anodic") : QStringLiteral("cathodic");
+        const bool an = t == &d.anodic;
+        if (an ? passivates : d.cathodicLimited) continue;
+        const QString which = an ? QStringLiteral("anodic") : QStringLiteral("cathodic");
         if (!t->ok)
-            r.findings << make(Finding::Warning, QStringLiteral("No straight Tafel region on the %1 branch.").arg(which),
+            r.findings << make(fit.ok ? Finding::Note : Finding::Warning,
+                               QStringLiteral("No straight Tafel region on the %1 branch.").arg(which),
                                QStringLiteral("Scan further (to ±250 mV) and slowly; correct for the cell resistance if it is large."));
         else if (t->decades < 1)
             r.findings << make(Finding::Warning,
@@ -586,62 +842,32 @@ Result tafel(const TafelInput &in, TafelDetail *detail) {
                                               "reliable slope).").arg(which).arg(t->decades, 0, 'f', 2),
                                QStringLiteral("Rely on the fit near Ecorr; scan further if the current allows."));
     }
-    if (d.anodic.ok && d.cathodic.ok && !d.cathodicLimited && d.anodic.b != d.cathodic.b) {
-        d.ecorrT = (d.cathodic.a - d.anodic.a) / (d.anodic.b - d.cathodic.b);
-        d.icorrT = std::pow(10, d.anodic.a + d.anodic.b * d.ecorrT);
-    } else if (d.anodic.ok && d.cathodicLimited) {
-        d.ecorrT = d.ecorr0;
-        d.icorrT = std::pow(10, d.anodic.a + d.anodic.b * d.ecorr0);
+    double icorrTErr = 0, ecorrTErr = 0;   // the lines' own uncertainties
+    if (d.anodic.ok && d.cathodic.ok && d.anodic.b != d.cathodic.b) {
+        const double bA = d.anodic.b, bC = d.cathodic.b;
+        d.ecorrT = (d.cathodic.a - d.anodic.a) / (bA - bC);
+        d.icorrT = std::pow(10, d.anodic.a + bA * d.ecorrT);
+        const double sA = d.anodic.errAt(d.ecorrT), sC = d.cathodic.errAt(d.ecorrT);
+        ecorrTErr = std::hypot(sA, sC) / std::abs(bA - bC);
+        icorrTErr = d.icorrT * kLn10 * std::hypot(bA * sC, bC * sA) / std::abs(bA - bC);
+        // the lines should cross where the current passes zero: what they miss it by is their error, too
+        ecorrTErr = std::hypot(ecorrTErr, d.ecorrT - d.ecorr0);
+    } else if (d.anodic.ok || d.cathodic.ok) {   // one line, read at Ecorr
+        const TafelLine &t = d.anodic.ok ? d.anodic : d.cathodic;
+        const double step = (anodicExt + cathodicExt) / (m - 1);
+        d.ecorrT = fit.ok ? d.ecorr : d.ecorr0;
+        ecorrTErr = fit.ok ? d.ecorrErr : step;
+        d.icorrT = std::pow(10, t.a + t.b * d.ecorrT);
+        icorrTErr = d.icorrT * kLn10 * std::hypot(t.errAt(d.ecorrT), t.b * ecorrTErr);
     }
-    QVector<double> covariance;
-    // Butler–Volmer (Stern–Geary) fit near Ecorr, in asinh(j/2s): linear near Ecorr, logarithmic further out
-    {
-        d.window = std::min(0.25, std::max(anodicExt, cathodicExt));
-        QVector<double> x, y;
-        QVector<double> near;
-        for (int k = 0; k < m; ++k)
-            if (std::abs(d.e[k] - d.ecorr0) < 0.02) near << std::abs(d.j[k]);
-        const double med = median(near);
-        const double sc = med > 1e-15 ? med : 1e-15;
-        for (int k = 0; k < m; ++k)
-            if (std::abs(d.e[k] - d.ecorr0) <= d.window) x << d.e[k], y << std::asinh(d.j[k] / (2 * sc));
-        const bool lim = d.cathodicLimited;
-        auto model = [sc, lim](const QVector<double> &p, double e) {
-            const double i0 = std::pow(10, p[1]), eta = e - p[0];
-            const double jj = lim ? i0 * (std::pow(10, eta / p[2]) - 1) : i0 * (std::pow(10, eta / p[2]) - std::pow(10, -eta / p[3]));
-            return std::asinh(jj / (2 * sc));
-        };
-        const double i0 = std::isfinite(d.icorrT) && d.icorrT > 0 ? d.icorrT : sc * 3;
-        QVector<double> p0{d.ecorr0, std::log10(i0), d.anodic.ok ? d.anodic.slope : 0.1, d.cathodic.ok ? d.cathodic.slope : 0.12};
-        QVector<double> lo{d.ecorr0 - 0.05, -16, 0.01, 0.01}, hi{d.ecorr0 + 0.05, 1, 2.0, 2.0};
-        if (lim) p0.resize(3), lo.resize(3), hi.resize(3);
-        const LsqResult f = x.size() >= 10 ? lsqFit(model, x, y, p0, lo, hi) : LsqResult{};
-        if (f.ok && !f.covariance.isEmpty()) {
-            covariance = f.covariance;
-            d.bvOk = true;
-            d.ecorr = f.p[0];
-            d.ecorrErr = f.err[0];
-            d.icorr = std::pow(10, f.p[1]);
-            d.icorrErr = d.icorr * kLn10 * f.err[1];
-            d.ba = f.p[2];
-            d.baErr = f.err[2];
-            d.bc = lim ? INFINITY : f.p[3];
-            d.bcErr = lim ? 0 : f.err[3];
-            for (int k = 0; k < p0.size(); ++k)
-                if (std::abs(f.p[k] - lo[k]) < 1e-9 || std::abs(f.p[k] - hi[k]) < 1e-9) d.bvOk = false;
-            if (!d.bvOk)
-                r.findings << make(Finding::Warning, QStringLiteral("The fit near Ecorr ran to a limit of its parameters."),
-                                   QStringLiteral("Check the curve's shape; the Tafel-line values are reported instead."));
-        } else {
-            r.findings << make(Finding::Warning, QStringLiteral("The Butler–Volmer fit near Ecorr did not converge."));
-        }
-    }
+    d.icorrTErr = icorrTErr;
     const bool useBv = d.bvOk;
     const double icorr = useBv ? d.icorr : d.icorrT;
     // the fit's own ± is statistical only; the two methods' spread is the more honest measure of how well icorr is known
     const double spread = useBv && std::isfinite(d.icorrT) ? std::abs(d.icorr - d.icorrT) / 2 : 0;
-    const double icorrErr = useBv ? std::hypot(d.icorrErr, spread) : 0;
-    const double ba = useBv ? d.ba : d.anodic.slope, bc = useBv ? d.bc : (d.cathodicLimited ? INFINITY : d.cathodic.slope);
+    const double icorrErr = useBv ? std::hypot(d.icorrErr, spread) : icorrTErr;
+    double ba = useBv ? d.ba : d.anodic.slope, bc = useBv ? d.bc : d.cathodic.slope;
+    const double baErr = useBv ? d.baErr : d.anodic.slopeErr, bcErr = useBv ? d.bcErr : d.cathodic.slopeErr;
     if (!std::isfinite(icorr) || !(icorr > 0)) {
         r.findings << make(Finding::Stop, QStringLiteral("Neither the fit nor the Tafel lines give a corrosion current."),
                            QStringLiteral("Measure a slow (0.167 mV/s) scan of ±250 mV around Eoc; enter the cell resistance."));
@@ -653,7 +879,21 @@ Result tafel(const TafelInput &in, TafelDetail *detail) {
                                .arg(withUnit(d.icorr, QStringLiteral("A/cm²"))).arg(withUnit(d.icorrT, QStringLiteral("A/cm²"))),
                            QStringLiteral("The curve is not simple Butler–Volmer kinetics (diffusion, passivation or iR). Treat "
                                           "icorr as an estimate within a factor of a few."));
-    for (double b : {ba, bc})
+    // a slope is given only when the curve fixes it
+    const bool baFlat = useBv && fit.p[2] + 2 * fit.err(2) < 1 / 0.4, baKnown = baErr < 0.4 * ba && !baFlat, bcKnown = bcErr < 0.4 * bc;
+    if (baFlat)
+        r.findings << make(Finding::Warning, QStringLiteral("The anodic current hardly rises with the potential: the metal is passive at Ecorr. icorr is the "
+                                                            "passive current; there is no anodic Tafel slope."),
+                           QStringLiteral("Enter B yourself for a polarisation resistance (βa infinite: B = βc/2.303)."));
+    else if (!baKnown || !bcKnown)
+        r.findings << make(Finding::Warning,
+                           QStringLiteral("This curve does not fix %1.").arg(!baKnown && !bcKnown ? QStringLiteral("the Tafel slopes") : !baKnown ? QStringLiteral("βa") : QStringLiteral("βc")),
+                           passivates ? QStringLiteral("The active range is too short; use the polarisation resistance.")
+                                      : QStringLiteral("Scan to ±250 mV, slowly and with less noise."));
+    if (icorrErr > 0.5 * icorr)
+        r.findings << make(Finding::Warning, QStringLiteral("icorr is uncertain by %1 %: this curve hardly fixes it.").arg(100 * icorrErr / icorr, 0, 'f', 0),
+                           QStringLiteral("Scan to ±250 mV, or measure the polarisation resistance."));
+    for (double b : {baKnown ? ba : kNaN, bcKnown ? bc : kNaN})
         if (std::isfinite(b) && (b < 0.02 || b > 0.3)) {
             r.findings << make(Finding::Warning,
                                QStringLiteral("A Tafel slope of %1 mV/decade is outside the usual 20–300 mV/decade.").arg(b * 1e3, 0, 'f', 0),
@@ -668,42 +908,41 @@ Result tafel(const TafelInput &in, TafelDetail *detail) {
                            QStringLiteral("No ohmic correction. Each 1 Ω of cell resistance shifts the ends of the curve by up to %1.").arg(mv(imax)),
                            QStringLiteral("Enter the cell resistance from an impedance spectrum's high-frequency intercept."));
     }
-    const double b = sternGeary(ba, bc);
     d.rate = corrosionRate(icorr, in.ew, in.density);
     d.rateErr = std::isfinite(d.rate) ? d.rate * icorrErr / icorr : 0;
     r.values << scaled(QStringLiteral("Corrosion current icorr"), icorr, icorrErr, QStringLiteral("A/cm²"));
-    r.values << Quantity{QStringLiteral("Corrosion potential Ecorr"), QStringLiteral("V"), useBv ? d.ecorr : d.ecorrT, useBv ? d.ecorrErr : 0};
-    r.values << Quantity{QStringLiteral("Anodic Tafel slope βa"), QStringLiteral("mV/decade"), ba * 1e3, (useBv ? d.baErr : d.anodic.slopeErr) * 1e3};
-    if (std::isfinite(bc))
-        r.values << Quantity{QStringLiteral("Cathodic Tafel slope βc"), QStringLiteral("mV/decade"), bc * 1e3, (useBv ? d.bcErr : d.cathodic.slopeErr) * 1e3};
+    r.values << Quantity{QStringLiteral("Corrosion potential Ecorr"), QStringLiteral("V"), useBv ? d.ecorr : d.ecorrT, useBv ? d.ecorrErr : ecorrTErr};
+    if (std::isfinite(ba) && baKnown) r.values << Quantity{QStringLiteral("Anodic Tafel slope βa"), QStringLiteral("mV/decade"), ba * 1e3, baErr * 1e3};
+    if (std::isfinite(bc) && bcKnown) r.values << Quantity{QStringLiteral("Cathodic Tafel slope βc"), QStringLiteral("mV/decade"), bc * 1e3, bcErr * 1e3};
     if (std::isfinite(d.rate)) r.values << Quantity{QStringLiteral("Corrosion rate"), QStringLiteral("mm/year"), d.rate, d.rateErr};
     else
         r.findings << make(Finding::Note, QStringLiteral("No corrosion rate: the metal (equivalent weight and density) is not set."),
                            QStringLiteral("Choose the metal to convert icorr into mm/year (ASTM G102)."));
+    // B = 1/(ln 10·(1/βa + 1/(βc·(1 + ρ)))): the slope of the fitted equation at Ecorr; Rp = B/icorr
+    const double uc = std::isinf(bc) ? 0 : 1 / bc, b = 1 / (kLn10 * (1 / ba + uc / (1 + d.rho)));
     if (std::isfinite(b)) {
-        const bool limited = std::isinf(bc);
-        const double da = limited ? 1 / kLn10 : std::pow(bc / (ba + bc), 2) / kLn10;
-        const double dc = limited ? 0 : std::pow(ba / (ba + bc), 2) / kLn10;
-        double bErr = std::hypot(da * d.anodic.slopeErr, dc * d.cathodic.slopeErr);
-        double rpErr = bErr / icorr;
+        double bErr, rpErr;
+        const double dA = -b * b * kLn10, dC = dA / (1 + d.rho);   // by 1/βa and 1/βc
         if (useBv) {
-            const int n = limited ? 3 : 4;
-            auto uncertainty = [&](const QVector<double> &gradient) {
-                double variance = 0;
-                for (int i = 1; i < n; ++i)
-                    for (int j = 1; j < n; ++j)
-                        variance += gradient[i] * covariance[n * i + j] * gradient[j];
-                return std::sqrt(std::max(0.0, variance));
+            const double dR = -dA * uc * d.rho * kLn10 / std::pow(1 + d.rho, 2);
+            const double gB[5] = {0, 0, dA, dC, dR}, gR[5] = {0, -kLn10 * b / icorr, dA / icorr, dC / icorr, dR / icorr};
+            auto uncertainty = [&](const double *g) {
+                double v = 0;
+                for (int i = 0; i < fit.kind; ++i)
+                    for (int j = 0; j < fit.kind; ++j) v += g[i] * fit.cov[i][j] * g[j];
+                return std::sqrt(std::max(0.0, v));
             };
-            bErr = uncertainty({0, 0, da, dc});
-            rpErr = std::hypot(uncertainty({0, -kLn10 * b / icorr, da / icorr, dc / icorr}),
-                               b / icorr * spread / icorr);
+            bErr = uncertainty(gB);
+            rpErr = std::hypot(uncertainty(gR), b / icorr * spread / icorr);
+        } else {
+            bErr = std::hypot(dA * baErr / (ba * ba), std::isinf(bc) ? 0 : dC * bcErr / (bc * bc));
+            rpErr = b / icorr * std::hypot(bErr / b, icorrErr / icorr);
         }
         r.values << Quantity{QStringLiteral("Stern–Geary B"), QStringLiteral("mV"), b * 1e3, bErr * 1e3};
         r.values << Quantity{QStringLiteral("Rp = B/icorr"), QStringLiteral("Ω·cm²"), b / icorr, rpErr};
     }
     if (useBv && std::isfinite(d.icorrT)) {
-        r.values << scaled(QStringLiteral("icorr from the Tafel lines"), d.icorrT, 0, QStringLiteral("A/cm²"));
+        r.values << scaled(QStringLiteral("icorr from the Tafel lines"), d.icorrT, icorrTErr, QStringLiteral("A/cm²"));
         r.findings << make(Finding::Note,
                            QStringLiteral("The ± on icorr includes half the difference between the fit and the Tafel lines (%1 %).")
                                .arg(100 * std::abs(d.icorrT / d.icorr - 1), 0, 'f', 0),
