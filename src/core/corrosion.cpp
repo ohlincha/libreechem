@@ -55,43 +55,65 @@ Line fitLine(const QVector<double> &x, const QVector<double> &y) {
     return l;
 }
 
-// y = a + b·x + c·x² by least squares: b (dy/dx at x = 0) and its standard error; false if singular
-bool tangentAtZero(const QVector<double> &x, const QVector<double> &y, double *b, double *bErr) {
-    const int n = int(std::min(x.size(), y.size()));
-    if (n < 4) return false;
+// y as a polynomial in x (degree 1 to 3) by least squares
+struct Poly {
+    bool ok = false;
+    int deg = 0, n = 0;
+    double sc = 1, s2 = 0;
+    double c[4] = {0, 0, 0, 0}, cov[4][4] = {};   // in u = x/sc; cov without s2
+    double at(double x, int derivative = 0) const {
+        const double u = x / sc;
+        double v = 0;
+        for (int q = deg; q >= derivative; --q) v = v * u + c[q] * (derivative ? q : 1);
+        return derivative ? v / sc : v;
+    }
+    double err(double x, int derivative = 0) const {   // standard uncertainty of at()
+        const double u = x / sc;
+        double g[4], v = 0;
+        for (int q = 0; q <= deg; ++q) g[q] = derivative ? (q ? q * std::pow(u, q - 1) / sc : 0) : std::pow(u, q);
+        for (int a = 0; a <= deg; ++a)
+            for (int b = 0; b <= deg; ++b) v += g[a] * cov[a][b] * g[b];
+        return std::sqrt(std::max(0.0, v * s2));
+    }
+};
+Poly polyFit(const QVector<double> &x, const QVector<double> &y, int deg) {
+    Poly f;
+    const int n = int(std::min(x.size(), y.size())), k = deg + 1;
+    f.deg = deg;
+    f.n = n;
     double sc = 0;
-    for (int k = 0; k < n; ++k) sc = std::max(sc, std::abs(x[k]));
-    if (!(sc > 0)) return false;
-    double s[5] = {0, 0, 0, 0, 0}, t[3] = {0, 0, 0};
-    for (int k = 0; k < n; ++k) {
-        const double u = x[k] / sc;
-        double p = 1;
-        for (int q = 0; q < 5; ++q) {
-            s[q] += p;
-            if (q < 3) t[q] += p * y[k];
-            p *= u;
+    for (double v : x) sc = std::max(sc, std::abs(v));
+    if (n <= k || !(sc > 0)) return f;
+    f.sc = sc;
+    double A[4][8] = {}, t[4] = {};   // normal equations with the unit matrix beside them (Gauss–Jordan)
+    for (int i = 0; i < n; ++i)
+        for (int a = 0; a < k; ++a) {
+            const double ua = std::pow(x[i] / sc, a);
+            t[a] += ua * y[i];
+            for (int b = 0; b < k; ++b) A[a][b] += ua * std::pow(x[i] / sc, b);
+        }
+    for (int a = 0; a < k; ++a) A[a][k + a] = 1;
+    for (int c = 0; c < k; ++c) {
+        int piv = c;
+        for (int r = c + 1; r < k; ++r)
+            if (std::abs(A[r][c]) > std::abs(A[piv][c])) piv = r;
+        if (!(std::abs(A[piv][c]) > 1e-9 * n)) return f;
+        for (int q = 0; q < 2 * k; ++q) std::swap(A[c][q], A[piv][q]);
+        const double d = A[c][c];
+        for (int q = 0; q < 2 * k; ++q) A[c][q] /= d;
+        for (int r = 0; r < k; ++r) {
+            if (r == c) continue;
+            const double m = A[r][c];
+            for (int q = 0; q < 2 * k; ++q) A[r][q] -= m * A[c][q];
         }
     }
-    const double A[3][3] = {{s[0], s[1], s[2]}, {s[1], s[2], s[3]}, {s[2], s[3], s[4]}};
-    const double det = A[0][0] * (A[1][1] * A[2][2] - A[1][2] * A[2][1]) - A[0][1] * (A[1][0] * A[2][2] - A[1][2] * A[2][0]) +
-                       A[0][2] * (A[1][0] * A[2][1] - A[1][1] * A[2][0]);
-    if (!(std::abs(det) > 1e-300)) return false;
-    double inv[3][3];
-    for (int r = 0; r < 3; ++r)
-        for (int c = 0; c < 3; ++c) {
-            const int r1 = (c + 1) % 3, r2 = (c + 2) % 3, c1 = (r + 1) % 3, c2 = (r + 2) % 3;
-            inv[r][c] = (A[r1][c1] * A[r2][c2] - A[r1][c2] * A[r2][c1]) / det;
-        }
-    double coef[3];
-    for (int r = 0; r < 3; ++r) coef[r] = inv[r][0] * t[0] + inv[r][1] * t[1] + inv[r][2] * t[2];
+    for (int a = 0; a < k; ++a)
+        for (int b = 0; b < k; ++b) f.cov[a][b] = A[a][k + b], f.c[a] += A[a][k + b] * t[b];
     double ss = 0;
-    for (int k = 0; k < n; ++k) {
-        const double u = x[k] / sc;
-        ss += std::pow(y[k] - (coef[0] + coef[1] * u + coef[2] * u * u), 2);
-    }
-    *b = coef[1] / sc;
-    *bErr = n > 3 ? std::sqrt(ss / (n - 3) * inv[1][1]) / sc : 0;
-    return std::isfinite(*b);
+    for (int i = 0; i < n; ++i) ss += std::pow(y[i] - f.at(x[i]), 2);
+    f.s2 = ss / (n - k);
+    f.ok = std::isfinite(ss);
+    return f;
 }
 // the x where the line reaches y = 0, and its standard uncertainty
 double xIntercept(const Line &l, double *err) {
@@ -171,31 +193,70 @@ double sweepRate(const Curve &c, int a, int b) {
     return median(r);
 }
 
-// where the current changes sign along a monotonic sweep: the split that puts the fewest points on the wrong side
+// where the current changes sign along a monotonic sweep: the split that puts the fewest points on the wrong side (points
+// of exactly zero count for neither). With noise around the crossing several splits are equally good and the two points
+// beside one of them say little: the line through the points of the noisy stretch then gives the potential.
 double signChange(const QVector<double> &e, const QVector<double> &j, int a, int b, int *at = nullptr) {
     if (b - a < 2) return kNaN;
-    const int endSign = j[b] > 0 ? 1 : -1;   // the sign at the end of the sweep
-    int wrongAfter = 0;
-    for (int k = a; k <= b; ++k) wrongAfter += (j[k] > 0 ? 1 : -1) != endSign;
-    int wrongBefore = 0, best = -1, bestErr = 1 << 30;
+    auto sign = [&](int k) { return (j[k] > 0) - (j[k] < 0); };
+    int ends = 0;   // the sign at the end of the sweep: the majority of its last points, never a single one
+    for (int k = b, used = 0; k >= a && used < std::clamp((b - a) / 5, 1, 7); --k)
+        if (sign(k)) ends += sign(k), ++used;
+    const int endSign = ends ? (ends > 0 ? 1 : -1) : sign(b);
+    if (!endSign) return kNaN;
+    int wrongAfter = 0, wrongBefore = 0, first = -1, last = -1, bestErr = 1 << 30;
+    for (int k = a; k <= b; ++k) wrongAfter += sign(k) == -endSign;
     for (int k = a; k <= b; ++k) {
         // split before k: points a..k-1 should have -endSign, k..b endSign
         const int err = wrongBefore + wrongAfter;
-        if (k > a && err < bestErr) bestErr = err, best = k;
-        const bool isEnd = (j[k] > 0 ? 1 : -1) == endSign;
-        wrongBefore += isEnd;
-        wrongAfter -= !isEnd;
+        if (k > a && err < bestErr) bestErr = err, first = k;
+        if (k > a && err == bestErr) last = k;
+        wrongBefore += sign(k) == endSign;
+        wrongAfter -= sign(k) == -endSign;
     }
-    if (best <= a) return kNaN;
+    if (first <= a) return kNaN;
+    const int best = (first + last) / 2;
     // both sides must hold points of their sign
+    int lo = b + 1, hi = a - 1;   // the noisy stretch: from the first point of the end's sign to the last of the other
     bool before = false, after = false;
-    for (int k = a; k < best; ++k) before |= (j[k] > 0 ? 1 : -1) != endSign;
-    for (int k = best; k <= b; ++k) after |= (j[k] > 0 ? 1 : -1) == endSign;
+    for (int k = a; k <= b; ++k) {
+        if (k < best) before |= sign(k) == -endSign;
+        else after |= sign(k) == endSign;
+        if (sign(k) == endSign) lo = std::min(lo, k);
+        if (sign(k) == -endSign) hi = std::max(hi, k);
+    }
     if (!before || !after) return kNaN;
     if (at) *at = best;
+    if (lo < hi) {
+        // (a lone spike far away does not belong to the crossing)
+        const int reach = std::max(3, 2 * bestErr + (last - first));
+        lo = std::clamp(lo - 2, std::max(a, best - reach), best - 1);
+        hi = std::clamp(hi + 2, best, std::min(b, best + reach - 1));
+        QVector<double> x, y;
+        for (int k = lo; k <= hi; ++k) x << e[k], y << j[k];
+        const Line l = fitLine(x, y);
+        const double e0 = -l.intercept / l.slope;
+        if (l.n >= 4 && (e0 - e[lo]) * (e0 - e[hi]) <= 0) return e0;
+    }
     const double j0 = j[best - 1], j1 = j[best];
-    if (j1 == j0) return 0.5 * (e[best - 1] + e[best]);
+    if (j1 == j0 || j0 * j1 > 0) return 0.5 * (e[best - 1] + e[best]);
     return e[best - 1] + (e[best] - e[best - 1]) * (0 - j0) / (j1 - j0);
+}
+
+// true when the file counts cathodic currents as positive: the current is negative at the high end of the potential and
+// positive at the low end. In the usual convention (ASTM G3) a polarisation curve can only do the opposite.
+bool cathodicPositive(const QVector<double> &e, const QVector<double> &i, int a, int b) {
+    double lo = INFINITY, hi = -INFINITY;
+    for (int k = a; k <= b; ++k) lo = std::min(lo, e[k]), hi = std::max(hi, e[k]);
+    QVector<double> low, high;
+    for (int k = a; k <= b; ++k) {
+        if (e[k] < lo + 0.2 * (hi - lo)) low << i[k];
+        if (e[k] > hi - 0.2 * (hi - lo)) high << i[k];
+    }
+    return median(low) > 0 && median(high) < 0;
+}
+Finding turnedRound() {
+    return make(Finding::Note, QStringLiteral("The file counts the cathodic current as positive; its sign was turned round (anodic positive, ASTM G3)."));
 }
 
 // linear interpolation of y at x along a curve whose x is monotonic (either direction); NaN outside
@@ -441,10 +502,13 @@ Result tafel(const TafelInput &in, TafelDetail *detail) {
     const int end = firstSweepEnd(c.v, 0.005);
     if (end < n - 6)
         r.findings << make(Finding::Note, QStringLiteral("The sweep turns back; only the first direction (%1 points) is used.").arg(end + 1));
+    const bool turned = cathodicPositive(c.v, c.i, 0, end);
+    if (turned) r.findings << turnedRound();
     for (int k = 0; k <= end; ++k) {
+        const double i = turned ? -c.i[k] : c.i[k];
         d.eRaw << c.v[k];
-        d.e << c.v[k] - c.i[k] * in.ruOhm;
-        d.j << c.i[k] / d.area;
+        d.e << c.v[k] - i * in.ruOhm;
+        d.j << i / d.area;
         d.maxIrDrop = std::max(d.maxIrDrop, std::abs(c.i[k] * in.ruOhm));
     }
     const int m = int(d.e.size());
@@ -667,7 +731,9 @@ Result polarisationResistance(const LprInput &in, LprDetail *detail) {
     }
     d.area = areaOf(in.areaCm2, c.meta, &r.findings);
     const int end = firstSweepEnd(c.v, 0.003);
-    for (int k = 0; k <= end; ++k) d.e << c.v[k], d.j << c.i[k] / d.area;
+    const bool turned = cathodicPositive(c.v, c.i, 0, end);
+    if (turned) r.findings << turnedRound();
+    for (int k = 0; k <= end; ++k) d.e << c.v[k], d.j << (turned ? -c.i[k] : c.i[k]) / d.area;
     const int m = int(d.e.size());
     const double rate = sweepRate(c, 0, end);
     if (rate > 1.05e-3) r.findings << scanRateFinding(rate, QStringLiteral("the polarisation resistance"));
@@ -677,20 +743,34 @@ Result polarisationResistance(const LprInput &in, LprDetail *detail) {
                            QStringLiteral("Scan from −30 mV to +30 mV vs Eoc after the potential has settled."));
         return done();
     }
-    // Rp is the tangent dE/dj at j = 0 (ASTM G59 eq 1): E = a + b·j + c·j² over the window, Rp = b. A straight line
-    // through a Butler–Volmer curve over ±10 mV would come out about 1 % low (βa 70, βc 120 mV), the quadratic 0.3 %.
-    double tangentErr = 0;
-    auto slopeOver = [&](double w, int *count, Line *out) {
+    // Rp is the tangent dE/dj at j = 0 (ASTM G59 eq 1). The potential is set and the current is measured, so the noise is
+    // in j: a polynomial j(η) over the window, Rp = 1/(dj/dη) where j = 0. (E fitted against a noisy j comes out too flat.)
+    // The square and cubic terms, which Butler–Volmer curves have, only when the data show them: with noise they bias it.
+    struct Tangent {
+        int n = 0;
+        double e0 = kNaN, e0Err = 0, rp = kNaN, rpErr = 0;   // rp with the cell resistance
+    };
+    auto tangent = [&](double centre, double w) {
         QVector<double> x, y;
         for (int k = 0; k < m; ++k)
-            if (std::abs(d.e[k] - d.ecorr) <= w) x << d.j[k], y << d.e[k];
-        if (count) *count = int(x.size());
-        const Line l = x.size() >= 4 ? fitLine(x, y) : Line{};
-        if (out) *out = l;
-        double b = l.slope, bErr = l.slopeErr;
-        if (x.size() >= 6) tangentAtZero(x, y, &b, &bErr);
-        if (out) tangentErr = bErr;
-        return b - in.ruOhm * d.area;
+            if (std::abs(d.e[k] - centre) <= w * (1 + 1e-9)) x << d.e[k] - centre, y << d.j[k];
+        Tangent t;
+        t.n = int(x.size());
+        Poly p = polyFit(x, y, 1);
+        if (!p.ok) return t;
+        for (int deg : {2, 3}) {
+            const Poly q = t.n >= 3 * deg ? polyFit(x, y, deg) : Poly{};
+            if (q.ok && std::abs(q.c[deg]) > (deg == 2 ? 2.5 : 4) * std::sqrt(q.cov[deg][deg] * q.s2)) p = q;
+        }
+        double z = 0;
+        for (int it = 0; it < 30; ++it) z = std::clamp(z - p.at(z) / p.at(z, 1), -w, w);
+        const double g = p.at(z, 1);
+        if (!(std::abs(p.at(z)) < 1e-6 * std::abs(g) * w)) return t;   // the current does not pass zero here
+        t.e0 = centre + z;
+        t.e0Err = p.err(z) / std::abs(g);
+        t.rp = 1 / g;
+        t.rpErr = p.err(z, 1) / (g * g);
+        return t;
     };
     double lo = INFINITY, hi = -INFINITY;
     for (double e : d.e) lo = std::min(lo, e - d.ecorr), hi = std::max(hi, e - d.ecorr);
@@ -700,29 +780,41 @@ Result polarisationResistance(const LprInput &in, LprDetail *detail) {
                            QStringLiteral("The scan reaches %1 below and %2 above Ecorr: less than the ±%3 used for the slope.")
                                .arg(mv(-lo)).arg(mv(hi)).arg(mv(w)),
                            QStringLiteral("Scan from −30 mV to +30 mV vs Eoc."));
-    Line l;
-    d.rp = slopeOver(w, &d.points, &l);
+    Tangent t = tangent(d.ecorr, w);
+    if (std::isfinite(t.e0)) t = tangent(t.e0, w);   // the window about the fitted zero
+    d.points = t.n;
+    const double ruA = in.ruOhm * d.area;
+    d.rp = t.rp - ruA;
     if (d.points < 5 || !std::isfinite(d.rp)) {
         r.findings << make(Finding::Stop, QStringLiteral("Only %1 points within ±%2 of Ecorr.").arg(d.points).arg(mv(w)),
                            QStringLiteral("Use a step of ≤ 1 mV."));
         return done();
     }
-    d.slope = l.slope;
-    d.intercept = l.intercept;
-    d.rpErr = tangentErr;
-    d.rpNarrow = slopeOver(w / 2, nullptr, nullptr);
-    if (hi >= 1.8 * w && -lo >= 1.8 * w) d.rpWide = slopeOver(2 * w, nullptr, nullptr);
+    d.ecorr = t.e0;
+    // at least a tenth of a step: the potential itself is not known better
+    d.ecorrErr = std::hypot(t.e0Err, 0.1 * (hi - lo) / (m - 1));
+    d.slope = t.rp;
+    d.intercept = t.e0;
+    d.rpErr = t.rpErr;
+    d.rpNarrow = tangent(d.ecorr, w / 2).rp - ruA;
+    if (hi >= 1.8 * w && -lo >= 1.8 * w) d.rpWide = tangent(d.ecorr, 2 * w).rp - ruA;
     if (!(d.rp > 0)) {
         r.findings << make(Finding::Stop, QStringLiteral("The slope dE/di near Ecorr is not positive (less the cell resistance)."),
                            QStringLiteral("Check the cell resistance entered and the connections."));
         return done();
     }
-    if (std::isfinite(d.rpWide) && std::abs(d.rpWide - d.rp) > 0.2 * d.rp)
+    const bool noisy = d.rpErr > 0.25 * d.rp;
+    if (noisy)
+        r.findings << make(Finding::Warning,
+                           QStringLiteral("Rp is uncertain by %1 %: the current is noisy against its change over ±%2.")
+                               .arg(100 * d.rpErr / d.rp, 0, 'f', 0).arg(mv(w)),
+                           QStringLiteral("Scan slowly with more points, from −30 mV to +30 mV; use a larger area or a shielded cell."));
+    if (std::isfinite(d.rpWide) && std::abs(d.rpWide - d.rp) > 0.2 * d.rp && !noisy)
         r.findings << make(Finding::Note,
                            QStringLiteral("Over ±%1 the slope gives %2 Ω·cm², over ±%3 %4 Ω·cm²: the curve bends away from Ecorr, "
                                           "as Butler–Volmer kinetics do. The value at ±%3 is used.")
                                .arg(mv(2 * w)).arg(d.rpWide, 0, 'g', 3).arg(mv(w)).arg(d.rp, 0, 'g', 3));
-    if (std::isfinite(d.rpNarrow) && std::abs(d.rpNarrow - d.rp) > 0.25 * d.rp)
+    if (std::isfinite(d.rpNarrow) && std::abs(d.rpNarrow - d.rp) > 0.25 * d.rp && !noisy)
         r.findings << make(Finding::Warning,
                            QStringLiteral("The slope over ±%1 (%2 Ω·cm²) differs from that over ±%3: noise or a drifting potential.")
                                .arg(mv(w / 2)).arg(d.rpNarrow, 0, 'g', 3).arg(mv(w)),
@@ -739,7 +831,7 @@ Result polarisationResistance(const LprInput &in, LprDetail *detail) {
     if (in.ba > 0) d.b = sternGeary(in.ba, in.bc);
     else if (in.bV > 0) d.b = in.bV;
     r.values << Quantity{QStringLiteral("Polarisation resistance Rp"), QStringLiteral("Ω·cm²"), d.rp, d.rpErr};
-    r.values << Quantity{QStringLiteral("Corrosion potential Ecorr"), QStringLiteral("V"), d.ecorr, 0};
+    r.values << Quantity{QStringLiteral("Corrosion potential Ecorr"), QStringLiteral("V"), d.ecorr, d.ecorrErr};
     if (std::isfinite(d.b)) {
         d.icorr = d.b / d.rp;
         d.icorrErr = d.icorr * d.rpErr / d.rp;

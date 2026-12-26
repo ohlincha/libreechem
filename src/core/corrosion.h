@@ -75,9 +75,9 @@ struct LprInput {
 struct LprDetail {
     QVector<double> e, j;      // potential (V) and current density (A/cm²)
     double area = kNaN;
-    double ecorr = kNaN;
+    double ecorr = kNaN, ecorrErr = 0;   // V, where the fitted curve passes zero current
     double rp = kNaN, rpErr = 0;     // Ω·cm² (Ru subtracted)
-    double slope = kNaN, intercept = kNaN;   // E = intercept + slope·j over the window (Ω·cm²)
+    double slope = kNaN, intercept = kNaN;   // the tangent there: E = intercept + slope·j (Ω·cm²)
     double rpNarrow = kNaN, rpWide = kNaN;   // Ω·cm² over half and twice the window (linearity)
     double b = kNaN;                 // V
     bool bAssumed = false;

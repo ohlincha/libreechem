@@ -2,6 +2,7 @@
 // simulator's kinetics cells through the analyses.
 #include "core/corrosion.h"
 #include "core/sequence.h"
+#include "polcurves.h"
 
 #include <QFile>
 #include <QTemporaryDir>
@@ -124,6 +125,135 @@ private slots:
         in.ba = kNaN;
         const Result r2 = polarisationResistance(in);
         QVERIFY(r2.reportable() && !std::isfinite(value(r2, "Corrosion current")));
+    }
+
+    // ---- calculated curves of known answers (steel in NaCl or H2SO4) where the plain equation does not hold everywhere
+    static Quantity quantity(const Result &r, const QString &name) {
+        for (const Quantity &q : r.values)
+            if (q.name.startsWith(name)) return q;
+        return Quantity{name, QString(), kNaN, 0};
+    }
+    static bool says(const Result &r, const QString &text) {
+        for (const Finding &f : r.findings)
+            if (f.text.contains(text)) return true;
+        return false;
+    }
+    void cathodicPositiveIsTurnedRound() {
+        PolModel m;
+        m.ea = 0, m.ba = m.bc = 0.120, m.us = true;
+        for (bool down : {false, true}) {
+            m.down = down;
+            TafelDetail d;
+            const Result r = tafel({m.curve(), 1.0}, &d);
+            QVERIFY2(r.reportable() && std::abs(d.icorr / 10e-6 - 1) < 0.02 && std::abs(d.ba - 0.12) < 0.002, qPrintable(dump(r)));
+            QVERIFY2(says(r, "cathodic current as positive"), qPrintable(dump(r)));
+            QVERIFY(d.j[down ? 0 : d.j.size() - 1] > 0);
+        }
+        // with a cell resistance the correction has the right sign, too
+        m.ru = 20;
+        const Result r = tafel({m.curve(), 1.0, 20.0});
+        QVERIFY2(std::abs(quantity(r, "Anodic").value - 120) < 2, qPrintable(dump(r)));
+        // the polarisation resistance of the same metal
+        m.from = -0.02, m.to = 0.02;
+        LprInput in{m.curve(), 1.0, 20.0};
+        in.bV = 0.026;
+        LprDetail d;
+        const Result l = polarisationResistance(in, &d);
+        QVERIFY2(l.reportable() && std::abs(d.rp / m.rp() - 1) < 0.01 && says(l, "cathodic current as positive"), qPrintable(dump(l)));
+        // the usual convention: not a word
+        m.us = false;
+        QVERIFY(!says(tafel({m.curve(), 1.0, 20.0}), "cathodic current as positive"));
+    }
+    void passivatingAnode() {
+        PolModel m;
+        m.ba = 0.060, m.epass = m.ea + 0.070, m.ipass = 5e-6, m.wpass = 0.005, m.noise = 0.003;
+        TafelDetail d;
+        const Result r = tafel({m.curve(), 1.0}, &d);
+        QVERIFY2(r.reportable() && says(r, "passivates"), qPrintable(dump(r)));
+        QVERIFY2(std::abs(d.icorr / m.icorr() - 1) < 0.05 && std::abs(d.ecorr - m.ecorr()) < 0.001, qPrintable(dump(r)));
+        QVERIFY2(std::abs(d.ba - 0.060) < 0.006 && std::abs(d.bc - 0.120) < 0.005, qPrintable(dump(r)));
+        // passive from the start: icorr is the passive current, no anodic slope is given
+        m.epass = m.ea - 0.2;
+        const Result p = tafel({m.curve(), 1.0}, &d);
+        QVERIFY2(p.reportable() && std::abs(d.icorr / m.icorr() - 1) < 0.05 && std::abs(d.bc - 0.120) < 0.005, qPrintable(dump(p)));
+        QVERIFY2(!std::isfinite(quantity(p, "Anodic").value) && says(p, "passive"), qPrintable(dump(p)));
+        QVERIFY2(std::abs(quantity(p, "Rp").value / m.rp() - 1) < 0.05, qPrintable(dump(p)));
+    }
+    void diffusionLimitedCathode() {
+        PolModel m;   // oxygen reduction limited by diffusion, then hydrogen evolution
+        m.i0 = 30e-6, m.jlim = 30e-6, m.eher = m.ea - 0.21, m.iher = 60e-6, m.noise = 0.003;
+        TafelDetail d;
+        const Result r = tafel({m.curve(), 1.0}, &d);
+        QVERIFY2(r.reportable() && says(r, "diffusion") && says(r, "hydrogen"), qPrintable(dump(r)));
+        QVERIFY2(std::abs(d.icorr / m.icorr() - 1) < 0.08 && std::abs(d.ba - 0.070) < 0.004, qPrintable(dump(r)));
+        QVERIFY2(std::abs(quantity(r, "Rp").value / m.rp() - 1) < 0.05, qPrintable(dump(r)));
+        QVERIFY2(std::isinf(d.bc) || (d.bc > 0.08 && d.bc < 0.18), qPrintable(dump(r)));
+        // coarse steps, Ecorr between them
+        m.iher = 0, m.step = 0.025, m.noise = 0, m.i0 = 60e-6;
+        m.from = -0.262, m.to = 0.238;
+        const Result c = tafel({m.curve(), 1.0}, &d);
+        QVERIFY2(c.reportable() && says(c, "diffusion") && std::abs(d.icorr / m.icorr() - 1) < 0.08, qPrintable(dump(c)));
+    }
+    void lprFromNoisyCurrent() {
+        // Rp 100 kΩ·cm², ±10 mV, noise of half the current's spread: the mean of many scans is the true value
+        PolModel m;
+        m.ba = m.bc = 0.120, m.i0 = 0.26e-6, m.from = -0.0302, m.to = 0.0298;
+        double sum = 0;
+        int in1 = 0, in2 = 0;
+        const int N = 200;
+        for (int k = 0; k < N; ++k) {
+            m.seed = 100 + k, m.noise = 0;
+            Curve c = m.curve();
+            std::mt19937 g(k);
+            std::normal_distribution<double> n(0, 30e-9);
+            for (double &i : c.i) i += n(g);
+            LprDetail d;
+            polarisationResistance({c, 1.0}, &d);
+            sum += 1 / d.rp;
+            in1 += std::abs(d.rp - m.rp()) < d.rpErr;
+            in2 += std::abs(d.rp - m.rp()) < 2 * d.rpErr;
+        }
+        QVERIFY2(std::abs(sum / N * m.rp() - 1) < 0.04, qPrintable(QString::number(sum / N * m.rp())));
+        QVERIFY2(in1 > 0.58 * N && in2 > 0.88 * N, qPrintable(QStringLiteral("%1 %2").arg(in1).arg(in2)));
+    }
+    void ecorrFromNoisyCrossing() {
+        PolModel m;
+        m.ea = 0, m.ba = m.bc = 0.120, m.from = -0.020, m.to = 0.020;
+        // the last point zero, or a spike of the wrong sign
+        for (double last : {0.0, -5e-6}) {
+            Curve c = m.curve();
+            c.i.last() = last;
+            LprDetail d;
+            polarisationResistance({c, 1.0}, &d);
+            QVERIFY2(std::abs(d.ecorr) < 0.0005, qPrintable(QString::number(d.ecorr)));
+        }
+        // noise around the crossing: no bias towards the start of the scan, and an uncertainty that covers the error
+        double sum = 0;
+        int in2 = 0;
+        const int N = 200;
+        for (int k = 0; k < N; ++k) {
+            m.noise = 0.1, m.seed = 500 + k, m.down = k % 2;
+            LprDetail d;
+            const Result r = polarisationResistance({m.curve(), 1.0}, &d);
+            const Quantity e = quantity(r, "Corrosion potential");
+            QVERIFY(e.error > 0);
+            sum += e.value * (m.down ? -1 : 1);
+            in2 += std::abs(e.value) < 2 * e.error;
+        }
+        QVERIFY2(std::abs(sum / N) < 0.0002 && in2 > 0.88 * N, qPrintable(QStringLiteral("%1 %2").arg(sum / N).arg(in2)));
+    }
+    void tafelLinesStartPastTheReverseReaction() {
+        PolModel m;
+        m.ba = m.bc = 0.120;
+        for (double s : {0.25, 0.15}) {
+            m.from = -s, m.to = s;
+            TafelDetail d;
+            const Result r = tafel({m.curve(), 1.0}, &d);
+            QVERIFY2(!d.anodic.ok || std::abs(d.anodic.slope - 0.120) < 0.004, qPrintable(dump(r)));
+            QVERIFY2(!std::isfinite(d.icorrT) || std::abs(d.icorrT / 10e-6 - 1) < 0.05, qPrintable(dump(r)));
+            QVERIFY2(std::abs(d.icorr / 10e-6 - 1) < 0.01 && quantity(r, "Corrosion current").error / d.icorr / 1e6 < 0.03, qPrintable(dump(r)));
+            QVERIFY(s < 0.2 || std::isfinite(d.icorrT));
+        }
     }
 
     void cyclicFromSimulator() {
