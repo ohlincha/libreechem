@@ -492,6 +492,7 @@ struct CorrFit {
     bool ok = false;
     Kind kind = Plain;
     double p[5] = {0, 0, 0, 0, -9}, cov[5][5] = {};
+    double other[5] = {0, 0, 0, 0, 0};   // limited: how far the form with a cathodic slope, which fits as well, is away
     double ssr = INFINITY;
     int n = 0;
     double rho() const { return kind == Mixed ? std::pow(10, p[4]) : 0; }
@@ -541,7 +542,8 @@ CorrFit bestCorrosion(const QVector<double> &x, const QVector<double> &y, double
     // no slope left in the cathodic reaction, or none that could be told: limited
     const bool flat = f.kind == CorrFit::Mixed ? (f.p[4] > 0.5 || !(f.err(3) < 0.3 * f.p[3])) : f.p[3] < 1 / 0.4;
     if (!f.ok || flat) {
-        const CorrFit l = fitCorrosion(x, y, sc, f.ok ? f : start, CorrFit::Limited, e0);
+        CorrFit l = fitCorrosion(x, y, sc, f.ok ? f : start, CorrFit::Limited, e0);
+        for (int k = 0; k < 3 && f.ok; ++k) l.other[k] = f.p[k] - l.p[k];
         if (l.ok && (!f.ok || l.aic() < f.aic() + 6)) f = l;
     }
     return f;
@@ -608,7 +610,7 @@ Reach branchReach(const Points &b, double ecorr, int s, double noise) {
         if (l.slope < low) low = l.slope, lowErr = err, lowAt = l.mx, rising = 0;
         else if (l.slope - low > std::max(1.5, 3 * std::hypot(err, lowErr))) ++rising;
         if (rising >= 2 || (rising && u.last() == x.last())) {
-            r.eta = lowAt;
+            r.eta = std::max(0.045, 0.7 * lowAt);   // (the other reaction is already in the lowest slope)
             r.second = true;
             break;
         }
@@ -666,7 +668,7 @@ Result tafel(const TafelInput &in, TafelDetail *detail) {
         anodicExt = std::max(anodicExt, d.e[k] - d.ecorr0);
         cathodicExt = std::max(cathodicExt, d.ecorr0 - d.e[k]);
     }
-    if (anodicExt < 0.05 || cathodicExt < 0.05) {
+    if (anodicExt < 0.045 || cathodicExt < 0.045) {
         r.findings << make(Finding::Stop,
                            QStringLiteral("The scan reaches only %1 above and %2 below the corrosion potential: too little for Tafel slopes.")
                                .arg(mv(anodicExt)).arg(mv(cathodicExt)),
@@ -780,9 +782,25 @@ Result tafel(const TafelInput &in, TafelDetail *detail) {
             leaves = misfit(fit, upTo, downTo, &inflate) > 1.5;
             for (auto &row : fit.cov)
                 for (double &v : row) v *= inflate;   // residuals that hang together count for less
+            for (int a = 0; a < 3 && fit.kind == CorrFit::Limited; ++a)
+                for (int b = 0; b < 3; ++b) fit.cov[a][b] += fit.other[a] * fit.other[b];
+            // what the values change by over a window shorter by 30 %, beyond the noise, is part of their uncertainty
+            window(d.e, d.j, 0.7 * upTo, 0.7 * downTo, &x, &y);
+            const CorrFit g = fit.ok ? fitCorrosion(x, y, scale, fit, fit.kind, d.ecorr0) : CorrFit{};
+            if (g.ok) {
+                double grow[5];
+                for (int k = 0; k < fit.kind; ++k) {
+                    const double v = fit.cov[k][k], extra = std::pow(g.p[k] - fit.p[k], 2) - 2 * std::max(0.0, g.cov[k][k] - v);
+                    grow[k] = v > 0 && extra > 0 ? std::sqrt(1 + extra / v) : 1;
+                }
+                for (int a = 0; a < fit.kind; ++a)
+                    for (int b = 0; b < fit.kind; ++b) fit.cov[a][b] *= grow[a] * grow[b];
+            }
         }
     }
     d.bvOk = fit.ok;
+    // a cathodic slope this large belongs to a diffusion limit, not to a reaction
+    auto noSlope = [&](double bc) { return bc > (down.second ? 0.2 : 0.4); };
     d.window = std::max(upTo, downTo);
     d.fitAbove = upTo, d.fitBelow = downTo;
     if (fit.ok) {
@@ -790,7 +808,7 @@ Result tafel(const TafelInput &in, TafelDetail *detail) {
         d.icorr = std::pow(10, fit.p[1]), d.icorrErr = d.icorr * kLn10 * fit.err(1);
         d.ba = 1 / fit.p[2], d.baErr = fit.err(2) / (fit.p[2] * fit.p[2]);
         d.rho = fit.rho();
-        d.cathodicLimited = fit.kind != CorrFit::Plain;
+        d.cathodicLimited = fit.kind != CorrFit::Plain || noSlope(1 / fit.p[3]);
         const bool flat = fit.kind == CorrFit::Limited;
         d.bc = flat ? INFINITY : 1 / fit.p[3], d.bcErr = flat ? 0 : fit.err(3) / (fit.p[3] * fit.p[3]);
         if (leaves)
@@ -806,9 +824,14 @@ Result tafel(const TafelInput &in, TafelDetail *detail) {
     }
     if (d.cathodicLimited)
         r.findings << make(Finding::Note,
-                           d.rho > 0 ? QStringLiteral("The cathodic current levels off at %1: diffusion limits it (often oxygen reduction). βc is that of "
-                                                      "the reaction before the limit; B and Rp include the diffusion.")
-                                           .arg(withUnit(d.icorr * (1 + d.rho) / d.rho, QStringLiteral("A/cm²")))
+                           d.rho > 0 ? QStringLiteral("The cathodic current levels off at %1: diffusion limits it (often oxygen reduction). %2; "
+                                                      "B and Rp include the diffusion.")
+                                           .arg(withUnit(d.icorr * (1 + d.rho) / d.rho, QStringLiteral("A/cm²")),
+                                                d.bcErr < 0.4 * d.bc && !noSlope(d.bc) ? QStringLiteral("βc is that of the reaction before the limit")
+                                                                                       : QStringLiteral("this curve does not fix βc"))
+                           : fit.kind == CorrFit::Plain
+                               ? QStringLiteral("The cathodic current hardly rises with the potential: diffusion limits it (often oxygen reduction). "
+                                                "icorr is close to the limiting current; there is no cathodic Tafel slope.")
                                      : QStringLiteral("The cathodic current levels off: the cathodic reaction is limited by diffusion (often "
                                                       "oxygen reduction). icorr is then the limiting current; βc is taken as infinite."),
                            QStringLiteral("For an activation-controlled cathode, de-aerate the solution."));
@@ -880,14 +903,14 @@ Result tafel(const TafelInput &in, TafelDetail *detail) {
                            QStringLiteral("The curve is not simple Butler–Volmer kinetics (diffusion, passivation or iR). Treat "
                                           "icorr as an estimate within a factor of a few."));
     // a slope is given only when the curve fixes it
-    const bool baFlat = useBv && fit.p[2] + 2 * fit.err(2) < 1 / 0.4, baKnown = baErr < 0.4 * ba && !baFlat, bcKnown = bcErr < 0.4 * bc;
+    const bool baFlat = useBv && fit.p[2] + 2 * fit.err(2) < 1 / 0.4, baKnown = baErr < 0.4 * ba && !baFlat, bcFlat = useBv && noSlope(bc), bcKnown = bcErr < 0.4 * bc && !bcFlat;
     if (baFlat)
         r.findings << make(Finding::Warning, QStringLiteral("The anodic current hardly rises with the potential: the metal is passive at Ecorr. icorr is the "
                                                             "passive current; there is no anodic Tafel slope."),
                            QStringLiteral("Enter B yourself for a polarisation resistance (βa infinite: B = βc/2.303)."));
-    else if (!baKnown || !bcKnown)
+    else if (!baKnown || !(bcKnown || bcFlat || d.rho > 0))
         r.findings << make(Finding::Warning,
-                           QStringLiteral("This curve does not fix %1.").arg(!baKnown && !bcKnown ? QStringLiteral("the Tafel slopes") : !baKnown ? QStringLiteral("βa") : QStringLiteral("βc")),
+                           QStringLiteral("This curve does not fix %1.").arg(!baKnown && !(bcKnown || bcFlat || d.rho > 0) ? QStringLiteral("the Tafel slopes") : !baKnown ? QStringLiteral("βa") : QStringLiteral("βc")),
                            passivates ? QStringLiteral("The active range is too short; use the polarisation resistance.")
                                       : QStringLiteral("Scan to ±250 mV, slowly and with less noise."));
     if (icorrErr > 0.5 * icorr)
