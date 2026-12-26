@@ -1411,7 +1411,8 @@ Result cyclicPolarisation(const CycPolInput &in, CycPolDetail *detail) {
         const double wide = std::isfinite(d.loopTop) ? d.loopTop - d.loopBottom : 0;
         const bool below = !broke || d.loopBottom < d.ebreak - 0.03;   // also where the forward scan was still passive
         const QString range = std::isfinite(d.loopTop) ? QStringLiteral("from %1 down to %2 the reverse current is above the forward one, by up to a factor of %3")
-                                                             .arg(volts(d.loopTop), volts(d.loopBottom)).arg(d.loopFactor, 0, 'g', d.loopFactor < 10 ? 2 : 1)
+                                                             .arg(volts(d.loopTop), volts(d.loopBottom))
+                                                             .arg(d.loopFactor < 10 ? QString::number(d.loopFactor, 'g', 2) : QString::number(10 * std::round(d.loopFactor / 10), 'f', 0))
                                                        : QString();
         const QString open = std::isfinite(d.erp) || !(wide > 0) ? QString() : QStringLiteral(" and does not come back to it");
         if (d.loopFactor > 2 && wide >= (broke ? 0.05 : 0.1) && below && (d.passive || (d.loopFactor > 10 && wide >= 0.1))) {
