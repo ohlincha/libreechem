@@ -60,16 +60,15 @@ private slots:
         x.couples[0].k0 = 3e-3;
         CvInput in = series(x, {-0.2, 0.65, -0.2}, rates);
         CvDetail d;
-        Result r = cyclicVoltammetry(in, &d);
-        for (double s : d.capShare) NEAR(s, 0.0, 0.12);
-        QVERIFY(says(r, QStringLiteral("percentage points")));
-        x.cdl = 3e-5;
+        cyclicVoltammetry(in, &d);
+        for (double s : d.capShare) NEAR(s, 0.0, 0.035);
+        x.cdl = 3e-5, x.g = 1e-5, x.ru = 100;   // with a double layer, a steady background and iR drop
         in = series(x, {-0.2, 0.65, -0.2}, rates);
-        r = cyclicVoltammetry(in, &d);
+        cyclicVoltammetry(in, &d);
         for (int k = 0; k < rates.size(); ++k) {
             double all = 0;
             for (int j = 0; j < 850; ++j) all += std::abs(in.curves[k].i[j]);
-            NEAR(d.capShare[k], 850 * x.cdl * rates[k] / all, 0.06);
+            NEAR(d.capShare[k], 850 * x.cdl * rates[k] / all, std::min(0.03, 2 * d.capShareErr[k]));
         }
     }
     void otherSign() {   // 2: oxidation drawn negative

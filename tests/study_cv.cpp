@@ -65,6 +65,14 @@ int main(int argc, char **argv) {
             for (int k = 0; k < m; ++k) cap += x.cdl * v, all += std::abs(a.i[k]);
             share << cap / all;
         }
+        if (q % 5 == 4)   // three cycles instead of one: the last counts
+            for (int k = 0; k < rates.size(); ++k) {
+                in.curves[k] = cvsim::curve(cvsim::run(x, {lo, hi, lo, hi, lo, hi, lo}, rates[k]), rates[k], x.area, 0, kind == 3 ? -1 : 1);
+                double cap = 0, all = 0;
+                const int m = int(std::lround((hi - lo) / 1e-3));
+                for (int j = 4 * m; j < 5 * m; ++j) cap += x.cdl * rates[k], all += std::abs(in.curves[k].i[j]);
+                share[k] = cap / all;
+            }
         in.electrons = 1, in.concMolL = c.c * 1e3, in.areaCm2 = x.area;
         if (x.ru > 0) in.ruOhm = x.ru;
         CvDetail d;
@@ -77,11 +85,18 @@ int main(int argc, char **argv) {
             add("E1/2 (mV)", w.anodic.found && w.cathodic.found ? (w.anodic.ep + w.cathodic.ep) / 2 : kNaN, (epa[k] + epc[k]) / 2, false);
             add("ipa (%)", w.anodic.found ? w.anodic.ip : kNaN, ipa[k], true, fl);
             add("ipc (%)", w.cathodic.found ? w.cathodic.ip : kNaN, ipc[k], true, fl);
-            if (!clean) add("cap. share (points)", k < d.capShare.size() ? d.capShare[k] * .1 : kNaN, share[k] * .1, false);
+            if (std::getenv("SHOW") && std::abs(d.capShare[k] - share[k]) > 2 * d.capShareErr[k])
+                printf("%d kind %d rate %g share %.3f found %.3f +- %.3f\n", q, kind, rates[k], share[k], d.capShare[k], d.capShareErr[k]);
+            if (!clean) add("cap. share (points)", k < d.capShare.size() ? d.capShare[k] * .1 : kNaN, share[k] * .1, false, true, k < d.capShareErr.size() ? d.capShareErr[k] * .1 : kNaN);
         }
         const bool dw = warns(r, {QStringLiteral("estimate of D"), QStringLiteral("D ")});
         add("D anodic (%)", d.dA, c.D, true, dw, d.dAErr);
         add("D cathodic (%)", d.dC, c.D, true, dw, d.dCErr);
+        if (std::getenv("SHOWB")) {
+            printf("%3d kind %d ru %4.0f b %.3f+-%.3f:", q, kind, x.ru, d.bA, d.bAErr);
+            for (int k = 0; k < 5; ++k) printf(" %6.1f", 100 * (d.curves[k].anodic.ip / ipa[k] - 1));
+            printf("  noise %.4f g %.2f cdl %.2f flat %d\n", x.noise / ip1, x.g / ip1, x.cdl * .1 / ip1, d.curves[0].anodic.flatBaseline);
+        }
         double sa = 0, sb = 0, sab = 0, saa = 0;   // the true b of the couple alone
         for (int k = 0; k < 5; ++k) { const double u = std::log(rates[k]), y = std::log(ipa[k]); sa += u, sb += y, sab += u * y, saa += u * u; }
         add("b anodic (x1000)", d.bA, (5 * sab - sa * sb) / (5 * saa - sa * sa), false, true, d.bAErr);

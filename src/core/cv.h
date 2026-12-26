@@ -1,5 +1,5 @@
 // Cyclic voltammetry: peaks over a baseline, cycle to cycle, and over several scan rates the b-value
-// (i = a·v^b), the capacitive share (Dunn: i = k1·v + k2·v^½) and Randles–Ševčík diffusion coefficients.
+// (i = a·v^b), the capacitive share (k1·v + k2·v^½ over the loop area) and Randles–Ševčík diffusion coefficients.
 #pragma once
 
 #include "core/methods.h"
@@ -59,9 +59,8 @@ struct CvDetail {
     QVector<CvCurveDetail> curves;
     double bA = kNaN, bAErr = kNaN, bC = kNaN, bCErr = kNaN;   // log|ip| against log v
     double logaA = kNaN, logaC = kNaN;                          // intercepts (A, V/s)
-    QVector<double> dunnE;                // V, the common potentials of the anodic sweeps
-    QVector<double> dunnK1, dunnK2;       // per potential: i = k1·v + k2·v^½
-    QVector<double> capShare;             // per curve, 0..1 (NaN: not worked out)
+    QVector<double> capShare;             // per curve, 0..1 (NaN: not worked out): the charge that grows with v
+    QVector<double> capShareErr;          // 1 sigma, 0..1
     double dA = kNaN, dAErr = kNaN, dC = kNaN, dCErr = kNaN;   // cm²/s
 };
 

@@ -671,7 +671,7 @@ private slots:
         QVERIFY(std::abs(d.curves[0].anodic.ip / (A * std::sqrt(0.001)) - 1) < 0.02);
         QVERIFY(std::abs(d.dA / D - 1) < 0.05);
         QCOMPARE(d.curves[0].cycles, 3);
-        // capacitive share: exactly Cdl·v against the total over the common range
+        // capacitive share: Cdl·v against the total, more of it at the faster scan
         QVERIFY(d.capShare[0] > 0 && d.capShare[0] < d.capShare[4]);
         // an overloaded peak: one of several rates is left out with a warning; a single file is not reportable
         Curve &c = in.curves[0];
@@ -703,7 +703,7 @@ private slots:
         }
         r = echem::cyclicVoltammetry(cap, &d);
         QVERIFY(r.reportable());
-        QVERIFY(std::abs(d.capShare[0] - 1) < 1e-6);
+        QVERIFY(std::abs(d.capShare[0] - 1) < 0.02);   // the turning point itself is one of 100 points
     }
 
     void csvLoading() {

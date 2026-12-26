@@ -1033,71 +1033,113 @@ Result cyclicVoltammetry(const CvInput &in, CvDetail *detail) {
         }
     }
 
-    // ---- Dunn: i(E) = k1·v + k2·v^½ over the anodic sweeps
-    d.capShare = QVector<double>(nc, kNaN);
+    // ---- capacitive share. i = k1·v + k2·v^½ (Dunn) at one potential fails where the peak moves with the scan rate, and a
+    // steady background goes into k2. Half the area of the loop does not see either: ½∮i dE = Q·v + B·√v·G, with Q the
+    // charge stored at the surface over the range. G is what a moving wave does to the area: the surface switches at the
+    // half-wave of each sweep (X before the turning point, Y after it), and with planar diffusion each switch has passed
+    // 2√(time since) of charge. One cycle over a range W: 2√X − √(X+W) + √(W−Y); earlier cycles add their switches.
+    d.capShare = d.capShareErr = QVector<double>(nc, kNaN);
     if (rateSeries) {
-        QVector<Interp> ip;   // per used curve (order)
+        QVector<Interp> up, down;
+        QVector<bool> upFirst;
         double lo = -INFINITY, hi = INFINITY, minSpan = INFINITY;
         for (int f : order) {
-            const CvCurveDetail &cd = d.curves[f];
-            const CvSweep *s = nullptr;
-            for (const CvSweep &x : cd.sweeps)
-                if (x.anodic) s = &x;
+            const CvSweep *s = nullptr, *q = nullptr;
+            for (const CvSweep &x : d.curves[f].sweeps) (x.anodic ? s : q) = &x;
             if (!s) break;
-            ip << Interp(rows[f], *s);
-            if (ip.last().e.size() < 2) break;
-            lo = std::max(lo, ip.last().e.first());
-            hi = std::min(hi, ip.last().e.last());
-            minSpan = std::min(minSpan, ip.last().e.last() - ip.last().e.first());
+            up << Interp(rows[f], *s);
+            if (up.last().e.size() < 2) { up.removeLast(); break; }
+            auto cover = [&](const Interp &x) {
+                lo = std::max(lo, x.e.first()), hi = std::min(hi, x.e.last());
+                minSpan = std::min(minSpan, x.e.last() - x.e.first());
+            };
+            cover(up.last());
+            if (!q) continue;
+            const Interp back(rows[f], *q);
+            if (back.e.size() < 2 || back.e.last() - back.e.first() < 0.5 * minSpan) continue;
+            cover(back);
+            down << back, upFirst << (s->first < q->first);
         }
-        if (ip.size() == nu && hi - lo >= 0.5 * minSpan) {
-            const int m = 101;
-            double bad = 0, whole = 0;   // of the current at the fastest rate
-            QVector<double> sumCap(nu, 0), sumAll(nu, 0);
-            for (int g = 0; g < m; ++g) {
-                const double e = lo + (hi - lo) * g / (m - 1);
-                QVector<double> x, y, cur;
-                bool ok = true;
-                for (int u = 0; u < nu; ++u) {
-                    const double i = ip[u].at(e), v = d.curves[order[u]].rate;
-                    if (!std::isfinite(i)) ok = false;
-                    x << std::sqrt(v), y << i / std::sqrt(v), cur << i;
-                }
-                if (!ok) continue;   // a potential not covered by every sweep
-                const Fit1 l = line(x, y);
-                d.dunnE << e, d.dunnK1 << l.slope, d.dunnK2 << l.intercept;
-                double mean = 0;
-                for (double i : cur) mean += i;
-                const double top = std::abs(cur.last());
-                whole += top;
-                if (l.slope * mean < 0 || l.intercept * mean < 0) bad += top;
-                for (int u = 0; u < nu; ++u) {
-                    // k₁·v against the current's direction, or more than the current, is no charging current
-                    sumCap[u] += std::clamp(l.slope * d.curves[order[u]].rate * (cur[u] < 0 ? -1 : 1), 0.0, std::abs(cur[u]));
-                    sumAll[u] += std::abs(cur[u]);
+        const bool loop = down.size() == nu;
+        const CvCurveDetail &sl = d.curves[order.first()], &fa = d.curves[order.last()];
+        const double moved = sl.anodic.found && fa.anodic.found ? std::abs(fa.anodic.ep - sl.anodic.ep) : 0;
+        if (up.size() == nu && hi - lo >= 0.5 * minSpan) {
+            const int m = 401;
+            const double W = hi - lo;
+            QVector<double> all(nu, 0), up1(nu, 0), half(nu, 0), root;
+            for (int u = 0; u < nu; ++u) {
+                root << std::sqrt(d.curves[order[u]].rate);
+                for (int g = 0; g < m; ++g) {
+                    const double e = lo + W * g / (m - 1), w = (g == 0 || g == m - 1 ? 0.5 : 1.0) / (m - 1), i = up[u].at(e);
+                    all[u] += w * std::abs(i), up1[u] += w * i;
+                    if (loop) half[u] += w * (i - down[u].at(e)) / 2;
                 }
             }
-            for (int u = 0; u < nu; ++u)
-                d.capShare[order[u]] = sumAll[u] > 0 && std::isfinite(sumCap[u]) ? std::clamp(sumCap[u] / sumAll[u], 0.0, 1.0) : kNaN;
-            if (bad > 0.2 * whole)
+            // y = Q·√v + B·G over the rates, y = area/√v: every rate counts by its relative error
+            auto split = [&](const QVector<double> &area, const QVector<double> &G, double *err) {
+                double pp = 0, pq = 0, qq = 0, py = 0, qy = 0, ss = 0;
+                for (int u = 0; u < nu; ++u) {
+                    const double y = area[u] / root[u];
+                    pp += G[u] * G[u], pq += G[u] * root[u], qq += root[u] * root[u], py += G[u] * y, qy += root[u] * y;
+                }
+                const double det = pp * qq - pq * pq, B = (py * qq - qy * pq) / det, Q = (qy * pp - py * pq) / det;
+                for (int u = 0; u < nu; ++u) ss += std::pow(area[u] / root[u] - B * G[u] - Q * root[u], 2);
+                const double t = nu > 5 ? 1.1 : nu > 4 ? 1.2 : nu > 3 ? 1.32 : 1.84;   // Student: few rates
+                *err = t * std::sqrt(ss / (nu - 2) * pp / det);
+                return Q;
+            };
+            QVector<double> G(nu, 1.0);
+            const double toHalf = 0.0285 * (in.tempC + 273.15) / 298.15 / std::max(1, in.electrons);   // peak to half-wave
+            bool waves = loop;
+            for (int u = 0; waves && u < nu; ++u) {
+                const CvCurveDetail &cd = d.curves[order[u]];
+                if (!cd.anodic.found || !cd.cathodic.found) { waves = false; break; }
+                double X = hi - (cd.anodic.ep - toHalf), Y = hi - (cd.cathodic.ep + toHalf);
+                if (!upFirst[u]) { const double x = X; X = W - Y, Y = W - x; }
+                if (X < 0.02 || W - Y < 0.02 || Y < 0) { waves = false; break; }
+                auto passed = [&](double t) {
+                    double s = 0;
+                    for (int j = 0, n = std::clamp(cd.cycle > 0 ? cd.cycle : cd.cycles, 1, 50); j < n; ++j)
+                        s += 2 * (std::sqrt(std::max(0.0, t - (W - X) + 2 * W * j)) - std::sqrt(std::max(0.0, t - (W + Y) + 2 * W * j)));
+                    return s;
+                };
+                G[u] = passed(W) - (passed(0) + passed(2 * W)) / 2;
+            }
+            double e0 = 0, e1 = 0;
+            const QVector<double> ones(nu, 1.0);
+            const double q0 = split(loop ? half : up1, ones, &e0), q1 = waves ? split(half, G, &e1) : q0;
+            if (!waves) G = ones, e1 = e0;
+            bool negative = false, wide = false;
+            for (int u = 0; u < nu; ++u) {
+                if (!(all[u] > 0)) continue;
+                const double v = root[u] * root[u], share = q1 * v / all[u];
+                double err = std::hypot(e1 * v / all[u], (q1 - q0) * v / all[u] / 2);
+                if (!loop) err = std::hypot(err, 0.15);   // the sweep back would remove the background
+                else if (waves || moved > 0) err = std::hypot(err, 0.01);
+                if (share < -2 * err) { negative = true; continue; }
+                wide = wide || err > 0.10;
+                d.capShare[order[u]] = std::clamp(share, 0.0, 1.0), d.capShareErr[order[u]] = err;
+            }
+            if (negative) {
+                d.capShare = d.capShareErr = QVector<double>(nc, kNaN);
                 r.findings << make(Finding::Warning,
-                                   QStringLiteral("For %1 % of the current there is no split into a positive k₁·v and "
-                                                  "k₂·√v: the capacitive shares are unreliable.").arg(std::round(100.0 * bad / whole)),
-                                   QStringLiteral("Common causes: iR drop at the fast scans, a mechanism that changes with scan "
-                                                  "rate, unsettled cycles."));
-            const CvCurveDetail &sl = d.curves[order.first()], &fa = d.curves[order.last()];
-            const double moved = sl.anodic.found && fa.anodic.found ? std::abs(fa.anodic.ep - sl.anodic.ep) : 0;
-            if (moved > 0.010)
-                r.findings << make(Finding::Warning,
-                                   QStringLiteral("The peak moves by %1 mV with the scan rate, which k₁·v + k₂·√v does not describe: the "
-                                                  "capacitive shares are good to about 20 percentage points.").arg(moved * 1e3, 0, 'f', 0),
-                                   QStringLiteral("Use slower scan rates, where the peak stays put, and iR compensation."));
-            r.findings << make(Finding::Note, QStringLiteral("Capacitive share from the anodic sweeps between %1 and %2 V, assuming "
-                                                             "the current is k₁·v + k₂·√v at every potential (Dunn).")
-                                                  .arg(lo, 0, 'f', 2).arg(hi, 0, 'f', 2));
+                                   QStringLiteral("No capacitive share: the current grows more slowly than √v, so it has no part "
+                                                  "that grows with v."),
+                                   QStringLiteral("Common causes: iR drop or slow kinetics at the fast scans, unsettled cycles. Use slower "
+                                                  "scans and iR compensation, or take the double layer from a potential range without a peak."));
+            } else {
+                r.findings << make(wide ? Finding::Warning : Finding::Note,
+                                   QStringLiteral("Capacitive share: the part of the charge in the anodic sweep, %1 to %2 V, that grows with v "
+                                                  "and not with √v%3.%4").arg(lo, 0, 'f', 2).arg(hi, 0, 'f', 2)
+                                       .arg(loop ? QStringLiteral(", from the area between the two sweeps") : QString(),
+                                            wide ? QStringLiteral(" It is uncertain by more than 10 percentage points here: give it as a range.")
+                                                 : QString()),
+                                   !loop  ? QStringLiteral("Record complete cycles: the sweep back removes the steady background.")
+                                   : wide ? QStringLiteral("Measure more scan rates over a wider range, slow enough that the peak stays put.")
+                                          : QStringLiteral("It cannot tell a double layer from a fast reaction of bound species: both grow with v."));
+            }
         } else {
-            r.findings << make(Finding::Note, QStringLiteral("The anodic sweeps share too small a potential range for the "
-                                                             "capacitive share."));
+            r.findings << make(Finding::Note, QStringLiteral("The sweeps share too small a potential range for the capacitive share."));
         }
     }
 
@@ -1215,7 +1257,7 @@ Result cyclicVoltammetry(const CvInput &in, CvDetail *detail) {
     for (int j : order)
         if (std::isfinite(d.capShare[j]))
             shares << Quantity{QStringLiteral("Capacitive share at %1 mV/s").arg(d.curves[j].rate * 1e3, 0, 'g', 3), QStringLiteral("%"),
-                               std::round(d.capShare[j] * 1000) / 10, 0};
+                               std::round(d.capShare[j] * 1000) / 10, d.capShareErr[j] * 100};
     QVector<Quantity> diff;
     if (std::isfinite(d.dA)) diff << Quantity{QStringLiteral("Diffusion coefficient (anodic peak)"), QStringLiteral("cm²/s"), d.dA, d.dAErr};
     if (std::isfinite(d.dC)) diff << Quantity{QStringLiteral("Diffusion coefficient (cathodic peak)"), QStringLiteral("cm²/s"), d.dC, d.dCErr};

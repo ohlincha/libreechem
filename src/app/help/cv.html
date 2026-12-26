@@ -27,9 +27,12 @@ single sweep is taken as it is.</li>
 <li>A scan that starts inside the window has one direction in two parts: the part with the larger peak is used.</li>
 <li>b-value: slope of log i<sub>p</sub> against log v (i<sub>p</sub> = a·v<sup>b</sup>). b ≈ 0.5: diffusion-limited;
 b ≈ 1: surface-controlled (capacitive or pseudocapacitive) [1, 2].</li>
-<li>Capacitive share: at each potential of the anodic sweeps the current is split into k<sub>1</sub>·v + k<sub>2</sub>·v<sup>½</sup>
-[1]; the share is the k<sub>1</sub>·v part of the total. It assumes one mechanism at all scan rates. Slow kinetics and iR drop move the peak and break the assumption: in
-calculated voltammograms with both, the share was off by 7 percentage points (median) and by up to 19 in nine of ten.</li>
+<li>Capacitive share: the part of the charge in the anodic sweep that grows with v and not with v<sup>½</sup> [1]. The split is
+made on the area between the two sweeps, not potential by potential: a steady background drops out, and a peak that moves
+with the scan rate (slow kinetics, iR drop) is allowed for, with planar diffusion. In calculated voltammograms with all of these
+the share was off by 0.5 percentage points (median) and by up to 2 in nine of ten; the split at each potential, used up to
+0.8.1, by 7 and 19. Without the sweep back the share is only good to about 15 points. A thin film that is used up during the
+sweep, or a mechanism that changes with the scan rate, is not described.</li>
 <li>Diffusion coefficient (Randles–Ševčík, reversible couple): i<sub>p</sub> = 0.4463·nFAC·(nFvD/RT)<sup>½</sup>,
 from the slope of i<sub>p</sub> against v<sup>½</sup> [3]. Only given when b is near 0.5. The
 constant is that of a reversible couple [4]. When the peak separation grows with the scan rate, each peak current is first
