@@ -67,7 +67,7 @@ private slots:
         cyclicVoltammetry(in, &d);
         for (int k = 0; k < rates.size(); ++k) {
             double all = 0;
-            for (int j = 0; j < 850; ++j) all += std::abs(in.curves[k].i[j]);
+            for (int j = 0; j < 850; ++j) all += std::abs(in.curves[k].i[j] - x.g * in.curves[k].v[j]);   // without the background
             NEAR(d.capShare[k], 850 * x.cdl * rates[k] / all, std::min(0.03, 2 * d.capShareErr[k]));
         }
     }
@@ -162,6 +162,75 @@ private slots:
             if (k0 < 0.5 && k0 > 1e-3) NEAR(ed.k0Mean / k0, 1.0, 0.12);
             if (k0 > 0.5) QVERIFY(!(ed.k0Mean > 0) && ed.k0Lower > 0.02 && ed.k0Lower < 1.0);
         }
+    }
+    void reductionFirst() {   // the oxidised form in solution: the cathodic peak is the forward one
+        for (const QVector<double> &p : {QVector<double>{0.8, -0.3, 0.8}, QVector<double>{0.5, 0.8, -0.3, 0.5}})
+            for (const double k0 : {3e-3, 5e-4}) {
+                Cell x;
+                x.couples << Couple{};
+                x.couples[0].k0 = k0, x.couples[0].startOx = true;
+                CvInput in = series(x, p, rates);
+                in.electrons = 1, in.concMolL = 1e-3, in.ruOhm = 1;
+                CvDetail d;
+                cyclicVoltammetry(in, &d);
+                NEAR(d.dC / 7e-6, 1.0, 0.05);   // 1.35 with the tables of the two sweeps exchanged
+                NEAR(d.dA / 7e-6, 1.0, 0.05);
+                EtInput e;
+                e.curves = in.curves, e.concMolL = 1e-3, e.areaCm2 = x.area, e.ruOhm = 1;
+                EtDetail ed;
+                electronTransfer(e, &ed);
+                if (k0 > 1e-3) NEAR(ed.k0Mean / k0, 1.0, 0.05);
+            }
+    }
+    void shareWithSteadyBackground() {   // the share of the anodic sweep is that without the background, either way
+        for (const bool ox : {false, true})
+            for (const double bg : {0.0, -0.3, 0.3})
+                for (const double slope : {0.0, 0.3}) {
+                    Cell x;
+                    x.couples << Couple{};
+                    x.couples[0].startOx = ox;
+                    const double ip = rs(x.couples[0], x.area, 0.1);
+                    x.cdl = 4 * ip;
+                    Cell y = x;
+                    y.i0 = bg * ip, y.g = slope * ip;
+                    const QVector<double> p = ox ? QVector<double>{0.65, -0.2, 0.65} : QVector<double>{-0.2, 0.65, -0.2};
+                    const CvInput in = series(y, p, rates), pure = series(x, p, rates);
+                    CvDetail d;
+                    cyclicVoltammetry(in, &d);
+                    for (int k = 0; k < rates.size(); ++k) {
+                        double all = 0;
+                        for (int j = ox ? 851 : 1; j < (ox ? 1701 : 851); ++j) all += std::abs(pure.curves[k].i[j]);
+                        NEAR(d.capShare[k], 850 * x.cdl * rates[k] / all, 0.02);
+                    }
+                }
+    }
+    void cyclesUncertainty() {   // the 3 % between cycles reaches the peaks and b of several rates as well
+        Cell x;
+        x.couples << Couple{};
+        const QVector<double> p{-0.2, 0.65, -0.2, 0.65, -0.2};
+        CvDetail one, many;
+        cyclicVoltammetry(series(x, p, {0.1}), &one);
+        cyclicVoltammetry(series(x, p, rates), &many);
+        const CvPeak &a = one.curves[0].anodic, &b = many.curves[3].anodic;
+        QVERIFY(one.curves[0].cycles == 2);
+        NEAR(b.ipErr / b.ip, a.ipErr / a.ip, 1e-6);
+    }
+    void rateConstantTwoElectrons() {   // 2 mV in the separation are 4 mV on the scale of Nicholson's table
+        auto run1 = [&](int n, double k0) {
+            Cell x;
+            x.couples << Couple{};
+            x.couples[0].n = n, x.couples[0].k0 = k0;
+            EtInput e;
+            e.curves = series(x, {-0.15, 0.6, -0.15}, rates).curves;
+            e.electrons = n, e.dCm2s = 7e-6, e.ruOhm = 1, e.areaCm2 = x.area;
+            EtDetail d;
+            electronTransfer(e, &d);
+            return d;
+        };
+        // the same couple on the table's scale: k0 larger by the root of n
+        const EtDetail a = run1(1, 0.04), b = run1(2, 0.04 * std::sqrt(2.0));
+        QVERIFY(a.k0Mean > 0 && b.k0Mean > 0);
+        QVERIFY2(b.k0Err / b.k0Mean > 1.4 * a.k0Err / a.k0Mean, qPrintable(QStringLiteral("%1 %2").arg(a.k0Err / a.k0Mean).arg(b.k0Err / b.k0Mean)));
     }
     void slopingNoisyBackground() {   // b and k0 with a sloping background, noise, a double layer and iR drop
         Cell x;
@@ -259,6 +328,15 @@ private slots:
         QString all;
         for (const Finding &f : r.findings) all += f.text;
         QVERIFY2(all.contains("falls from cycle to cycle"), qPrintable(all));
+        Cell y = x;   // the same couple reduced first: its forward peak is the cathodic one
+        y.couples[0].startOx = true;
+        CvInput m = series(y, {0.65, -0.1, 0.65, -0.1, 0.65, -0.1, 0.65}, {0.005, 0.05, 0.1, 0.2, 1});
+        m.electrons = 1, m.concMolL = 1e-3, m.ruOhm = x.ru;
+        CvDetail md;
+        all.clear();
+        for (const Finding &f : cyclicVoltammetry(m, &md).findings) all += f.text;
+        QVERIFY2(all.contains("cathodic peak falls from cycle to cycle"), qPrintable(all));
+        QCOMPARE(std::isfinite(md.dC), std::isfinite(d.dA));
         if (std::isfinite(d.dA)) QVERIFY2(std::abs(d.dA - c.D) < 2.5 * d.dAErr && d.dA > 0.6 * c.D, qPrintable(QStringLiteral("%1 +- %2").arg(d.dA).arg(d.dAErr)));
     }
     void startInside() {   // 8: from the open-circuit potential

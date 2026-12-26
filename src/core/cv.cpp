@@ -551,11 +551,12 @@ QVector<CvCouple> pairPeaks(const QVector<CvPeak> &pa, const QVector<CvPeak> &pc
 
 // How much lower than a reversible peak a slower couple's peak is, from its separation n·ΔEp (mV, 25 °C): calculated
 // by us from the diffusion problem with Butler–Volmer kinetics (α = 0.5, turned 0.45 V past E½; tests/cvsim.h).
-double heightRatio(double x, bool anodic) {
+// forward: the sweep that converts the form in solution, whichever direction that is.
+double heightRatio(double x, bool forward) {
     static const double dep[] = {57.5, 61, 64, 70.5, 82.5, 104.5, 142, 216.5, 284.5, 378.5, 450.5, 545};
-    static const double an[] = {1, .9904, .9836, .9687, .9429, .9043, .8589, .8125, .7957, .7878, .7862, .7856};
-    static const double ca[] = {1, .9911, .9847, .9705, .9452, .9044, .8491, .7710, .7205, .6650, .6270, .5784};
-    const double *y = anodic ? an : ca;
+    static const double fwd[] = {1, .9904, .9836, .9687, .9429, .9043, .8589, .8125, .7957, .7878, .7862, .7856};
+    static const double back[] = {1, .9911, .9847, .9705, .9452, .9044, .8491, .7710, .7205, .6650, .6270, .5784};
+    const double *y = forward ? fwd : back;
     if (!(x > dep[0])) return 1;
     for (int k = 1; k < 12; ++k)
         if (x <= dep[k]) return y[k - 1] + (y[k] - y[k - 1]) * (x - dep[k - 1]) / (dep[k] - dep[k - 1]);
@@ -1042,8 +1043,11 @@ Result cyclicVoltammetry(const CvInput &in, CvDetail *detail) {
             r.findings << make(Finding::Note, tag(c, QStringLiteral("No peak: the current has no maximum that stands out from the "
                                                                    "curve (by 3 % of its current range) before the vertex.")));
         // from the second cycle on, the sweep starts from what the one before left at the electrode
-        if (cd.cycles > 1)
+        if (cd.cycles > 1) {
             for (CvPeak *p : {&cd.anodic, &cd.cathodic}) p->ipErr = std::hypot(p->ipErr, 0.03 * p->ip);
+            for (QVector<CvPeak> *ps : {&cd.peaksA, &cd.peaksC})   // several rates read their peaks from these
+                for (CvPeak &p : *ps) p.ipErr = std::hypot(p.ipErr, 0.03 * p.ip);
+        }
         d.curves[f] = cd;
     }
 
@@ -1242,6 +1246,31 @@ Result cyclicVoltammetry(const CvInput &in, CvDetail *detail) {
                     if (loop) half[u] += w * (i - down[u].at(e)) / 2;
                 }
             }
+            // the share is one of the anodic sweep without the steady background: the mean of the two sweeps has no
+            // charging current, only the background and diffusion (√v), so the background is what is left at v = 0.
+            // A straight line over the potential, from that value at every potential.
+            QVector<double> whole = all;
+            if (loop) {
+                double sg = 0, sx = 0, sxx = 0, sy = 0, sxy = 0;
+                for (int g = 0; g < m; ++g) {
+                    const double e = lo + W * g / (m - 1);
+                    double w0 = 0, wx = 0, wxx = 0, wy = 0, wxy = 0;
+                    for (int u = 0; u < nu; ++u) {
+                        const double w = 1 / (root[u] * root[u]), y = (up[u].at(e) + down[u].at(e)) / 2;
+                        w0 += w, wx += w * root[u], wxx += w * root[u] * root[u], wy += w * y, wxy += w * root[u] * y;
+                    }
+                    const double y = (wy * wxx - wxy * wx) / (w0 * wxx - wx * wx);
+                    sg += 1, sx += e, sxx += e * e, sy += y, sxy += e * y;
+                }
+                const double slope = (sg * sxy - sx * sy) / (sg * sxx - sx * sx), at0 = (sy - slope * sx) / sg;
+                for (int u = 0; u < nu; ++u) {
+                    all[u] = 0;
+                    for (int g = 0; g < m; ++g) {
+                        const double e = lo + W * g / (m - 1);
+                        all[u] += (g == 0 || g == m - 1 ? 0.5 : 1.0) / (m - 1) * std::abs(up[u].at(e) - at0 - slope * e);
+                    }
+                }
+            }
             // y = Q·√v + B·G over the rates, y = area/√v: every rate counts by its relative error
             auto split = [&](const QVector<double> &area, const QVector<double> &G, double *err) {
                 double pp = 0, pq = 0, qq = 0, py = 0, qy = 0, ss = 0;
@@ -1283,6 +1312,7 @@ Result cyclicVoltammetry(const CvInput &in, CvDetail *detail) {
                 double err = std::hypot(e1 * v / all[u], (q1 - q0) * v / all[u] / 2);
                 if (!loop) err = std::hypot(err, 0.15);   // the sweep back would remove the background
                 else if (waves || moved > 0) err = std::hypot(err, 0.01);
+                if (loop) err = std::hypot(err, 0.15 * share * (whole[u] / all[u] - 1));   // the background taken off is itself estimated
                 if (share < -2 * err) { negative = true; continue; }
                 d.curves[order[u]].charging = std::max(0.0, q1 * v);
                 wide = wide || err > 0.10;
@@ -1299,7 +1329,7 @@ Result cyclicVoltammetry(const CvInput &in, CvDetail *detail) {
                 r.findings << make(wide ? Finding::Warning : Finding::Note,
                                    QStringLiteral("Capacitive share: the part of the charge in the anodic sweep, %1 to %2 V, that grows with v "
                                                   "and not with √v%3.%4").arg(lo, 0, 'f', 2).arg(hi, 0, 'f', 2)
-                                       .arg(loop ? QStringLiteral(", from the area between the two sweeps") : QString(),
+                                       .arg(loop ? QStringLiteral(", from the area between the two sweeps, without the steady background") : QString(),
                                             wide ? QStringLiteral(" It is uncertain by more than 10 percentage points here: give it as a range.")
                                                  : QString()),
                                    !loop  ? QStringLiteral("Record complete cycles: the sweep back removes the steady background.")
@@ -1333,6 +1363,12 @@ Result cyclicVoltammetry(const CvInput &in, CvDetail *detail) {
                 if (std::isfinite(x)) sLo = std::min(sLo, x), sHi = std::max(sHi, x);
             }
             const bool slower = sHi - sLo > 3;
+            // a scan starts where the form in solution is stable: below the couple it is oxidised first
+            auto oxidisedFirst = [&](int f) {
+                for (double e : rows[f].v)
+                    if (std::isfinite(e)) return e < (d.curves[f].anodic.ep + d.curves[f].cathodic.ep) / 2;
+                return true;
+            };
             auto rs = [&](bool anodic, double *D, double *DErr) {
                 const double b = anodic ? d.bA : d.bC;
                 const QString which = anodic ? QStringLiteral("anodic") : QStringLiteral("cathodic");
@@ -1345,27 +1381,32 @@ Result cyclicVoltammetry(const CvInput &in, CvDetail *detail) {
                 }
                 QVector<double> x, y, w;
                 QStringList out;
+                QString falling;
                 double lowest = 1, under = 0;
-                for (const CvCurveDetail &cd : d.curves) {
+                for (int f = 0; f < nc; ++f) {
+                    const CvCurveDetail &cd = d.curves[f];
                     const CvPeak &p = anodic ? cd.anodic : cd.cathodic;
                     if (!p.found) continue;
                     // a peak that falls from cycle to cycle: the solution at the electrode does not recover in between
                     double first = kNaN;
-                    for (double v : cd.cycleIpa)
+                    const bool ox = !cd.anodic.found || !cd.cathodic.found || oxidisedFirst(f);
+                    const CvPeak &fp = ox ? cd.anodic : cd.cathodic;   // the forward peak
+                    for (double v : ox ? cd.cycleIpa : cd.cycleIpc)
                         if (!std::isfinite(first)) first = std::abs(v);
-                    if (cd.cycle > 1 && cd.anodic.found && std::isfinite(first) && std::abs(cd.anodic.iRaw) < 0.92 * first) {
+                    if (cd.cycle > 1 && fp.found && std::isfinite(first) && std::abs(fp.iRaw) < 0.92 * first) {
+                        falling = ox ? QStringLiteral("anodic") : QStringLiteral("cathodic");
                         out << QString::number(cd.rate * 1e3, 'g', 3);
                         continue;
                     }
                     double h = 1;   // the peak of a slower couple is lower than the equation's: from the separation
-                    if (slower && std::isfinite(separation(cd))) h = heightRatio(separation(cd), anodic);
+                    if (slower && std::isfinite(separation(cd))) h = heightRatio(separation(cd), anodic == oxidisedFirst(f));
                     lowest = std::min(lowest, h);
                     h *= 1 - 0.06 * std::min(1.0, p.ip * ru * n * kFaraday / (kGas * T));   // and by the resistance
                     x << std::sqrt(cd.rate), y << p.ip / h, w << std::pow(h / std::max(p.ipErr, 0.005 * p.ip), 2), under += p.ipErr / p.ip;
                 }
                 under /= std::max(1, int(x.size()));
-                const QString fell = QStringLiteral("At %1 mV/s the anodic peak falls from cycle to cycle: the solution at the electrode does not "
-                                                    "recover on the return sweep (slow couple, cell resistance), or the electrode changes.").arg(out.join(QStringLiteral(", ")));
+                const QString fell = QStringLiteral("At %1 mV/s the %2 peak falls from cycle to cycle: the solution at the electrode does not "
+                                                    "recover on the return sweep (slow couple, cell resistance), or the electrode changes.").arg(out.join(QStringLiteral(", ")), falling);
                 {   // two different rates or more that have this peak
                     double xmin = INFINITY, xmax = 0;
                     for (double q : x) xmin = std::min(xmin, q), xmax = std::max(xmax, q);

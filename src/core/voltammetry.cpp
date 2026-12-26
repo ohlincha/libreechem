@@ -355,6 +355,7 @@ Result electronTransfer(const EtInput &in, EtDetail *detail) {
         // below 63 mV ψ rises steeply and the separation can no longer be told from the reversible 59 mV)
         QVector<double> ks, rel;   // k₀ and its relative uncertainty from 2 mV in ΔEp
         int reversible = 0, wide = 0;
+        const double dx = 2.0 * n * 298.15 / T;   // the 2 mV on the scale of the table
         for (int k = 0; k < m; ++k) {
             const double x = n * d.dEp[k] * 1e3 * 298.15 / T;
             double psi = kNaN, k0 = kNaN;
@@ -364,7 +365,7 @@ Result electronTransfer(const EtInput &in, EtDetail *detail) {
                 psi = nicholsonPsi(x);
                 k0 = psi * std::sqrt(kPi * d.dUsed * f * d.rate[k]);
                 ks << k0;
-                rel << 0.5 * std::log(nicholsonPsi(std::max(61.0, x - 2)) / nicholsonPsi(std::min(212.0, x + 2)));
+                rel << 0.5 * std::log(nicholsonPsi(std::max(61.0, x - dx)) / nicholsonPsi(std::min(212.0, x + dx)));
             }
             d.psi << psi;
             d.k0 << k0;
@@ -395,8 +396,8 @@ Result electronTransfer(const EtInput &in, EtDetail *detail) {
                               : 0.5 * (std::isfinite(cd.dAErr) ? cd.dAErr : std::isfinite(cd.dCErr) ? cd.dCErr : 0) / d.dUsed;
             if (ks.size() > 1) {
                 double ss = 0;
-                for (double x : ks) ss += std::pow(x - d.k0Mean, 2);
-                const double sd = std::sqrt(ss / (ks.size() - 1));
+                for (int k = 0; k < ks.size(); ++k) ss += std::pow((ks[k] - d.k0Mean) / rel[k], 2);   // weighted like the mean
+                const double sd = std::sqrt(ss / sw * ks.size() / (ks.size() - 1));
                 d.k0Err = std::hypot(sd / std::sqrt(double(ks.size())), d.k0Mean * std::hypot(best, dD, 0.1));   // 10 %: α and the turning potential in the table
                 if (sd > 0.5 * d.k0Mean)
                     r.findings << make(Finding::Warning,
