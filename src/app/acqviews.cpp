@@ -407,7 +407,7 @@ SetupView::SetupView(QWidget *parent) : QWidget(parent) {
     cellName_->setPlaceholderText(QStringLiteral("Cell name"));
     bl->addWidget(cellName_);
     rv->addWidget(box);
-    auto *cf = new QFormLayout;
+    auto *cf = cellForm_ = new QFormLayout;
     cf->setHorizontalSpacing(10);
     cf->setVerticalSpacing(5);
     electrodes_ = new QComboBox(right);
@@ -521,6 +521,13 @@ SetupView::SetupView(QWidget *parent) : QWidget(parent) {
     }
     const auto selected = std::find_if(entries.cbegin(), entries.cend(), [&](const MethodEntry &e) { return methodKey(e) == key; });
     selectMethod(selected == entries.cend() ? 0 : int(selected - entries.cbegin()));
+}
+
+// a low screen (1366 × 768): the rows closer together, so the settings of a step need no scrolling
+void SetupView::resizeEvent(QResizeEvent *e) {
+    for (QFormLayout *f : {cellForm_, form_})
+        if (f) f->setVerticalSpacing(height() < 650 ? 1 : 5);
+    QWidget::resizeEvent(e);
 }
 
 bool SetupView::eventFilter(QObject *o, QEvent *e) {
@@ -666,7 +673,7 @@ void SetupView::rebuildSettings() {
     form_ = new QFormLayout(settings_);
     form_->setContentsMargins(0, 0, 0, 0);
     form_->setHorizontalSpacing(10);
-    form_->setVerticalSpacing(5);
+    form_->setVerticalSpacing(height() < 650 ? 1 : 5);
     form_->setRowWrapPolicy(QFormLayout::WrapLongRows);   // a narrow panel: the field under its name, not cut
     auto changed = [this, k] {
         // refresh the step's card without losing the form

@@ -63,7 +63,23 @@ QString formatValue(const Quantity &q) {
     return big ? sci(q.value, 4) : QString::number(q.value, 'g', 4);
 }
 
+namespace {
+// an electrode potential (not a difference of two): it means something only with its reference electrode
+bool againstReference(const Quantity &q) {
+    if (q.unit != QLatin1String("V") && q.unit != QLatin1String("mV")) return false;
+    const QString n = q.name.toLower();
+    for (const char *w : {"overpotential", "separation", "difference", "drift", "change", "shift", "polarisation", "δ"})
+        if (n.contains(QString::fromUtf8(w))) return false;
+    return n.contains(QLatin1String("potential")) || n.startsWith(QLatin1String("onset")) || n.contains(QStringLiteral("e½"));
+}
+}  // namespace
+
+static QString plainQuantity(const Quantity &q);
 QString formatQuantity(const Quantity &q) {
+    return againstReference(q) && std::isfinite(q.value) ? plainQuantity(q) + QStringLiteral(" vs. the reference used") : plainQuantity(q);
+}
+
+static QString plainQuantity(const Quantity &q) {
     // SI units take a prefix that fits the value (2.51 ± 0.19 pF, not (2.51 ± 0.19) × 10⁻¹² F); a resistance or a
     // frequency below 10⁵ keeps its plain unit (2000.1 ± 0.1 Ω)
     static const QStringList prefixable{QStringLiteral("F"), QStringLiteral("Ω"), QStringLiteral("H"), QStringLiteral("A"),

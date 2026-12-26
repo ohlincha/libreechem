@@ -489,7 +489,7 @@ View curveView(const Curve &c, const QString &title) {
     const Scale sc = currentScale(imax);
     const QString x = c.meta.experiment.toUpper();
     const bool vsTime = x.contains(QLatin1String("CHRONO")) || x.contains(QLatin1String("GALV")) || !(vmax - vmin > 0.005);
-    View v{title.isEmpty() ? QStringLiteral("Curve") : title, {}, vsTime ? QStringLiteral("Time (s)") : QStringLiteral("Potential (V)"),
+    View v{title.isEmpty() ? QStringLiteral("Curve") : title, {}, vsTime ? QStringLiteral("Time (s)") : QStringLiteral("Potential (V vs. the reference used)"),
            QStringLiteral("Current (%1)").arg(sc.unit), false, false, false, {}};
     Plot::Series s{{}, cData, true, c.i.size() < 600, QString(), {}, {}};
     for (int k = 0; k < c.i.size(); ++k) {
@@ -1469,7 +1469,7 @@ public:
                     .arg(metal_->currentData().toString())};
     }
     QVector<View> views() const override {
-        View v{QStringLiteral("Current density"), {}, QStringLiteral("Potential (V)"), QStringLiteral("|Current density| (mA/cm²)"),
+        View v{QStringLiteral("Current density"), {}, QStringLiteral("Potential (V vs. the reference used)"), QStringLiteral("|Current density| (mA/cm²)"),
                false, true, false, QStringLiteral("Open the linear sweep")};
         if (!loaded_ || !(area() > 0)) {
             if (loaded_) return {curveView(c_)};
@@ -1633,7 +1633,7 @@ public:
         const bool dens = area > 0;
         const double scale = dens ? 1e3 / area : 1e3;
         const QString iLabel = dens ? QStringLiteral("Current density (mA/cm²)") : QStringLiteral("Current (mA)");
-        View cv{QStringLiteral("Voltammograms"), {}, QStringLiteral("Potential (V)"), iLabel, false, false, false, empty};
+        View cv{QStringLiteral("Voltammograms"), {}, QStringLiteral("Potential (V vs. the reference used)"), iLabel, false, false, false, empty};
         View bv{QStringLiteral("b-value"), {}, QStringLiteral("Scan rate (mV/s)"), QStringLiteral("Peak current (mA)"), true, true,
                 false, QStringLiteral("Needs three or more scan rates")};
         View dunn{QStringLiteral("Capacitive share"), {}, QStringLiteral("Scan rate (mV/s)"), QStringLiteral("Capacitive share (%)"),

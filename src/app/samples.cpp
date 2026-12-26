@@ -4,6 +4,7 @@
 #include <QDir>
 #include <QFileInfo>
 #include <QFile>
+#include <QHash>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -17,6 +18,27 @@ SampleStore &SampleStore::instance() {
 
 QString SampleStore::path() const {
     return QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + QStringLiteral("/samples.json");
+}
+
+// a result kept by version 0.8.0 or older, under its present name: compared with new ones by name
+QString SampleStore::currentName(const QString &name, const QString &unit) {
+    static const QHash<QString, QString> renamed{
+        {QStringLiteral("Read at"), QStringLiteral("Current read at potential")},
+        {QStringLiteral("ik read at"), QStringLiteral("Kinetic current ik read at potential")},
+        {QStringLiteral("Limiting current read at"), QStringLiteral("Limiting current read at potential")},
+        {QStringLiteral("Deviation"), QStringLiteral("Deviation from the resistor's nominal value")},
+        {QStringLiteral("Record length"), QStringLiteral("Length of the open-circuit record")},
+        {QStringLiteral("Specific capacity"), QStringLiteral("Specific discharge capacity (last cycle)")},
+        {QStringLiteral("ΔV"), QStringLiteral("Polarisation voltage ΔV")},
+        {QStringLiteral("Capacitance (last cycle)"), QStringLiteral("Cell capacitance (last cycle)")},
+        {QStringLiteral("Rest time"), QStringLiteral("Length of the rest")},
+        {QStringLiteral("Area-specific resistance"), QStringLiteral("Resistance × geometric area")},
+        {QStringLiteral("Frequency used"), QStringLiteral("Capacitance taken at frequency")},
+        {QStringLiteral("Fit mean deviation"), QStringLiteral("Mean deviation of the fit from the data")},
+    };
+    if (name == QLatin1String("Drift at the end"))
+        return unit.contains(QLatin1Char('V')) ? QStringLiteral("Potential drift at the end") : QStringLiteral("Current drift at the end of the hold");
+    return renamed.value(name, name);
 }
 
 SampleStore::SampleStore() {
@@ -36,8 +58,8 @@ SampleStore::SampleStore() {
         SavedResult r;
         r.method = o.value("method").toString();
         r.sample = o.value("sample").toString();
-        r.quantity = o.value("quantity").toString();
         r.unit = o.value("unit").toString();
+        r.quantity = currentName(o.value("quantity").toString(), r.unit);
         r.date = o.value("date").toString();
         r.value = o.value("value").toDouble();
         r.error = o.value("error").toDouble();

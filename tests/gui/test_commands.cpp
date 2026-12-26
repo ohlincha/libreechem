@@ -6,6 +6,7 @@
 #include "app/mainwindow.h"
 #include "core/xytext.h"
 #include "app/remote.h"
+#include "app/samples.h"
 #include "app/windowcommands.h"
 
 #include <QApplication>
@@ -169,6 +170,13 @@ private slots:
             for (const char *n : {"cv.electrons", "cv.concentration", "macmullin.layer-thickness-uncertainty", "corrosion.stern-geary-b"})
                 check(names.contains(n), n);
         });
+    }
+    // results kept by 0.8.0 carry the names of that version: found again beside new ones
+    void olderResultNames() {
+        QCOMPARE(SampleStore::currentName("Deviation", "%"), QString("Deviation from the resistor's nominal value"));
+        QCOMPARE(SampleStore::currentName("Drift at the end", "mV/min"), QString("Potential drift at the end"));
+        QCOMPARE(SampleStore::currentName("Drift at the end", "%/min"), QString("Current drift at the end of the hold"));
+        QCOMPARE(SampleStore::currentName("Peak potential", "V"), QString("Peak potential"));
     }
     void circuitBuilder() {
         outside([this] {

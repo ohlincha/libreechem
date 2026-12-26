@@ -391,8 +391,8 @@ private:
         note_->setText(QString::fromUtf8(notes[std::max(0, mode_->currentIndex())]));
     }
     QVector<View> tafelViews(const QString &empty) const {
-        View tv{QStringLiteral("Tafel plot"), {}, QStringLiteral("|Current density| (A/cm²)"), QStringLiteral("Potential (V)"), true, false, false, empty};
-        View lin{QStringLiteral("Curve"), {}, QStringLiteral("Potential (V)"), QStringLiteral("Current density (A/cm²)"), false, false, false, empty};
+        View tv{QStringLiteral("Tafel plot"), {}, QStringLiteral("|Current density| (A/cm²)"), QStringLiteral("Potential (V vs. the reference used)"), true, false, false, empty};
+        View lin{QStringLiteral("Curve"), {}, QStringLiteral("Potential (V vs. the reference used)"), QStringLiteral("Current density (A/cm²)"), false, false, false, empty};
         if (!loaded_ || tafelD_.e.isEmpty()) return {tv, lin};
         const TafelDetail &d = tafelD_;
         double jmax = 0;
@@ -442,8 +442,8 @@ private:
         return {tv, lin};
     }
     QVector<View> lprViews(const QString &empty) const {
-        View nv{QStringLiteral("Near Ecorr"), {}, QStringLiteral("Current density (A/cm²)"), QStringLiteral("Potential (V)"), false, false, false, empty};
-        View lin{QStringLiteral("Curve"), {}, QStringLiteral("Potential (V)"), QStringLiteral("Current density (A/cm²)"), false, false, false, empty};
+        View nv{QStringLiteral("Near Ecorr"), {}, QStringLiteral("Current density (A/cm²)"), QStringLiteral("Potential (V vs. the reference used)"), false, false, false, empty};
+        View lin{QStringLiteral("Curve"), {}, QStringLiteral("Potential (V vs. the reference used)"), QStringLiteral("Current density (A/cm²)"), false, false, false, empty};
         if (!loaded_ || lprD_.e.isEmpty()) return {nv, lin};
         const LprDetail &d = lprD_;
         double jmax = 0;
@@ -471,8 +471,8 @@ private:
         return {nv, lin};
     }
     QVector<View> cycViews(const QString &empty) const {
-        View pv{QStringLiteral("Polarisation curve"), {}, QStringLiteral("|Current density| (A/cm²)"), QStringLiteral("Potential (V)"), true, false, false, empty};
-        View lin{QStringLiteral("Current"), {}, QStringLiteral("Potential (V)"), QStringLiteral("Current density (A/cm²)"), false, false, false, empty};
+        View pv{QStringLiteral("Polarisation curve"), {}, QStringLiteral("|Current density| (A/cm²)"), QStringLiteral("Potential (V vs. the reference used)"), true, false, false, empty};
+        View lin{QStringLiteral("Current"), {}, QStringLiteral("Potential (V vs. the reference used)"), QStringLiteral("Current density (A/cm²)"), false, false, false, empty};
         if (!loaded_ || cycD_.e.isEmpty()) return {pv, lin};
         const CycPolDetail &d = cycD_;
         double jmax = 0;
@@ -508,7 +508,7 @@ private:
         return {pv, lin};
     }
     QVector<View> ocpViews(const QString &empty) const {
-        View v{QStringLiteral("Potential"), {}, QStringLiteral("Time (min)"), QStringLiteral("Potential (V)"), false, false, false, empty};
+        View v{QStringLiteral("Potential"), {}, QStringLiteral("Time (min)"), QStringLiteral("Potential (V vs. the reference used)"), false, false, false, empty};
         if (!loaded_ || c_.t.isEmpty()) return {v};
         const double t0 = c_.t.first();
         Plot::Series m = series(cData, true, c_.t.size() < 300, QStringLiteral("Measured"));
@@ -611,7 +611,7 @@ public:
     }
     QVector<View> views() const override {
         const QString empty = QStringLiteral("Add linear sweeps at several rotation rates");
-        View sw{QStringLiteral("Sweeps"), {}, QStringLiteral("Potential (V)"), QStringLiteral("Current"), false, false, false, empty};
+        View sw{QStringLiteral("Sweeps"), {}, QStringLiteral("Potential (V vs. the reference used)"), QStringLiteral("Current"), false, false, false, empty};
         View lev{QStringLiteral("Levich"), {}, QStringLiteral("ω^½ (rad^½ s^-½)"), QStringLiteral("Limiting current"), false, false, false,
                  QStringLiteral("Needs two or more rotation rates")};
         View kl{QStringLiteral("Koutecký–Levich"), {}, QStringLiteral("ω^-½ (s^½ rad^-½)"), QStringLiteral("1/I"), false, false, false,
@@ -744,8 +744,8 @@ public:
     }
     QVector<View> views() const override {
         const QString empty = QStringLiteral("Open a Mott–Schottky file or spectra at several DC potentials");
-        View ms{QStringLiteral("Mott–Schottky"), {}, QStringLiteral("Potential (V)"), QStringLiteral("1/C² (cm⁴/F²)"), false, false, false, empty};
-        View ph{QStringLiteral("Phase"), {}, QStringLiteral("Potential (V)"), QStringLiteral("−Phase (°)"), false, false, false, empty};
+        View ms{QStringLiteral("Mott–Schottky"), {}, QStringLiteral("Potential (V vs. the reference used)"), QStringLiteral("1/C² (cm⁴/F²)"), false, false, false, empty};
+        View ph{QStringLiteral("Phase"), {}, QStringLiteral("Potential (V vs. the reference used)"), QStringLiteral("−Phase (°)"), false, false, false, empty};
         View tab{QStringLiteral("Frequencies"), {}, {}, {}, false, false, false, empty};
         tab.tableHeaders = {QStringLiteral("Frequency (Hz)"), QStringLiteral("Type"), QStringLiteral("Efb (V)"), QStringLiteral("N (cm⁻³)"),
                             QStringLiteral("r²"), QStringLiteral("Straight from (V)"), QStringLiteral("to (V)")};

@@ -14,6 +14,7 @@ struct SavedResult {
 class SampleStore {
 public:
     static SampleStore &instance();
+    static QString currentName(const QString &name, const QString &unit);
     const QVector<SavedResult> &all() const { return items_; }
     QVector<SavedResult> forMethod(const QString &method) const;
     void add(const SavedResult &r);      // replaces a saved result of the same method and sample

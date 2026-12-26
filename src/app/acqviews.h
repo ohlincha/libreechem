@@ -66,7 +66,8 @@ private:
     QBoxLayout *seqTop_ = nullptr;
     QLabel *seqTitle_, *seqInfo_, *checks_, *stepTitle_, *startWhy_;
     QWidget *settings_;
-    QFormLayout *form_ = nullptr;
+    void resizeEvent(QResizeEvent *e) override;
+    QFormLayout *form_ = nullptr, *cellForm_ = nullptr;
     QLineEdit *cellName_, *electrolyte_, *separator_;
     QComboBox *electrodes_;
     QDoubleSpinBox *area_;

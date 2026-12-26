@@ -232,7 +232,7 @@ protected:
         return !data_.isEmpty() && errors_.isEmpty();
     }
     View curvesView(const QString &empty, double eMark = kNaN) const {
-        View v = view(QStringLiteral("Voltammograms"), QStringLiteral("Potential (V)"), QStringLiteral("Current"), empty);
+        View v = view(QStringLiteral("Voltammograms"), QStringLiteral("Potential (V vs. the reference used)"), QStringLiteral("Current"), empty);
         double imax = 0;
         for (const Curve &c : data_)
             for (double i : c.i) imax = std::max(imax, std::abs(i));
@@ -747,7 +747,7 @@ public:
     }
     QVector<View> views() const override {
         const QString empty = QStringLiteral("Add differential pulse or square-wave voltammograms");
-        View v = view(QStringLiteral("Voltammograms"), QStringLiteral("Potential (V)"), QStringLiteral("Difference current"), empty);
+        View v = view(QStringLiteral("Voltammograms"), QStringLiteral("Potential (V vs. the reference used)"), QStringLiteral("Difference current"), empty);
         View cal = view(QStringLiteral("Calibration"), QStringLiteral("Concentration"), QStringLiteral("Peak current"), QStringLiteral("Needs three or more concentrations"));
         View tab = tableView(QStringLiteral("Peaks"), {QStringLiteral("File"), QStringLiteral("Conc."), QStringLiteral("Ep (V)"),
                                                        QStringLiteral("ip (A)"), QStringLiteral("Width (mV)"), QStringLiteral("Noise (A)")},
