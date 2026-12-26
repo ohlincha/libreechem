@@ -50,6 +50,13 @@ GITT, PITT, chronocoulometry, charge-discharge:
 - Uncertainties for ESR, the efficiencies, lowest and highest D; more complete ones for D, Qdl and the adsorbed amount.
 - Charge-discharge: ESR of a curved discharge from a parabola; discharge capacity, retention and voltage retention have an uncertainty.
 
+Window:
+
+- The legend of a plot no longer covers a curve: it moves to a free place, or the plot gets head room.
+- A note that applies to several files is given once, with the files named.
+- Electron transfer and double-layer capacitance: files with oxidation negative are drawn turned round, as the note says.
+- Long names in the value table wrap instead of ending in "…"; units are no longer broken over two lines.
+
 ## 0.8.1
 
 - `libreechem-cli --remote COMMAND`: the open window from the command line, every control and menu entry by name, answers in JSON (`libreechem-cli --help`).
