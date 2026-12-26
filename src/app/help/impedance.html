@@ -39,6 +39,16 @@ its value.</li>
 <li>A CPE exponent n below about 0.8 means a strongly distributed process; Q is then not a capacitance. Convert with
 the Brug formula [6] if a capacitance is needed, and say so.</li>
 </ul>
+<h3>Single wrong points and the Kramers–Kronig check</h3>
+<p>Each point is compared with a curve through its neighbours in frequency. A point is left out of the fit, the
+Kramers–Kronig check and the relaxation times, and named, when it is off by more than 5 % and by more than eight times
+the scatter of the spectrum, and its neighbours agree with each other without it. At most a tenth of the points are left
+out in this way. A step or a drift, which many points show, is not left out: it is reported by the Kramers–Kronig check.
+A point at the very end of the spectrum is recognised only when it is off by 30 % or more.</p>
+<p>The check compares the spectrum with a sum of RC elements at fixed time constants. When points fail, the time constants
+are also tried between their usual places; this counts only when no point fails then and the mean residual is less than
+half. Repeated frequencies count once. With more than about 1 % noise single points can pass 2 % without any drift.</p>
+
 <h3>What is checked</h3>
 <ul>
 <li>Kramers–Kronig consistency (Lin-KK [2,3]): residuals above 2 % mark points from a drifting, non-linear or

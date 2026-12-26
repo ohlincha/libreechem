@@ -309,8 +309,9 @@ QVector<Preset> presets() {
 
 // ------------------------------------------------------------------ shape
 
-Shape suggestCircuit(const Spectrum &s) {
+Shape suggestCircuit(const Spectrum &all) {
     Shape out;
+    const Spectrum s = withoutPoints(all, strayPoints(all));
     const int n = int(s.freq.size());
     if (n < 5) return out;
     QVector<int> idx(n);
@@ -367,10 +368,179 @@ Shape suggestCircuit(const Spectrum &s) {
     return out;
 }
 
+// ------------------------------------------------------------------ stray points
+
+int distinctFrequencies(const QVector<double> &freq) {
+    QVector<double> f = freq;
+    std::sort(f.begin(), f.end());
+    int k = 0;
+    double first = 0;
+    for (double x : f)
+        if (k == 0 || x > first * 1.01) ++k, first = x;
+    return k;
+}
+
+Spectrum withoutPoints(const Spectrum &s, const QVector<int> &leaveOut) {
+    if (leaveOut.isEmpty()) return s;
+    Spectrum o;
+    for (int i = 0; i < s.freq.size(); ++i)
+        if (!leaveOut.contains(i)) o.freq << s.freq[i], o.z << s.z[i];
+    return o;
+}
+
+QVector<int> strayPoints(const Spectrum &s) {
+    const int n = int(s.freq.size());
+    QVector<int> out;
+    QVector<bool> gone(n, false), usable(n, false);
+    QVector<int> idx;
+    for (int i = 0; i < n; ++i) {
+        usable[i] = s.freq[i] > 0 && std::isfinite(s.freq[i]) && std::isfinite(s.z[i].real()) && std::isfinite(s.z[i].imag());
+        if (usable[i] && std::abs(s.z[i]) == 0) gone[i] = true, out << i;   // no impedance is zero: a dropout
+        if (usable[i]) idx << i;
+    }
+    if (idx.size() - out.size() < 8) return out;
+    std::sort(idx.begin(), idx.end(), [&s](int a, int b) { return s.freq[a] < s.freq[b]; });
+    // points at the same frequency (within 1 %) form one group: they are neighbours of the others, not of each other
+    QVector<QVector<int>> groups;
+    for (int i : idx) {
+        if (groups.isEmpty() || s.freq[i] > s.freq[groups.last().first()] * 1.01) groups << QVector<int>();
+        groups.last() << i;
+    }
+    const int G = int(groups.size());
+    if (G < 8) return out;
+    auto median = [](QVector<double> v) {
+        std::sort(v.begin(), v.end());
+        const int k = int(v.size());
+        return k % 2 ? v[k / 2] : 0.5 * (v[k / 2 - 1] + v[k / 2]);
+    };
+    QVector<double> x(G);
+    for (int g = 0; g < G; ++g) x[g] = std::log(s.freq[groups[g].first()]);
+    auto mean = [&](int g, cplx *z) {   // the group's value: the median of its points that are still in
+        QVector<double> re, im;
+        for (int i : groups[g])
+            if (!gone[i]) re << s.z[i].real(), im << s.z[i].imag();
+        if (re.isEmpty()) return false;
+        *z = cplx(median(re), median(im));
+        return true;
+    };
+    struct Dev { double d = 0, t = 0, floor = 0; };   // off by d (share of the neighbours' |Z|); t: d per unit of noise
+    auto deviation = [&](int g, int i) {
+        Dev o;
+        QVector<int> lo, hi;
+        QVector<cplx> zg(G);
+        for (int k = g - 1; k >= 0 && lo.size() < 3; --k)
+            if (mean(k, &zg[k])) lo << k;
+        for (int k = g + 1; k < G && hi.size() < 3; ++k)
+            if (mean(k, &zg[k])) hi << k;
+        const bool end = lo.isEmpty() || hi.isEmpty();
+        QVector<int> use;   // two on each side; near an end one and three; beyond the end three on one side
+        if (end) use = lo.isEmpty() ? hi : lo;
+        else {
+            const int a = hi.size() < 2 ? 3 : lo.size() < 2 ? 1 : 2;
+            use = lo.mid(0, a) + hi.mid(0, 4 - a);
+        }
+        if (use.size() < 3) return o;
+        cplx p = 0;
+        double ww = 1, prod = 1;
+        QVector<double> mod;
+        for (int a : use) {   // Lagrange's polynomial in ln f through them
+            double w = 1;
+            for (int b : use)
+                if (b != a) w *= (x[g] - x[b]) / (x[a] - x[b]);
+            p += w * zg[a];
+            ww += w * w;
+            mod << std::abs(zg[a]);
+            prod *= std::abs(x[g] - x[a]);
+        }
+        const double scale = median(mod);
+        if (!(scale > 0)) return o;
+        o.d = std::abs(s.z[i] - p) / scale;
+        o.t = o.d / std::sqrt(ww);
+        // what the curve itself can be off by between points this far apart: the polynomial's error term, Π|x − x_a| / k!
+        // times the k-th derivative, which is about |Z| at most (1/ω); three times that
+        o.floor = end ? std::max(0.3, prod / 2) : std::max(0.05, prod / 8);
+        return o;
+    };
+    QVector<int> groupOf(n, -1);
+    for (int g = 0; g < G; ++g)
+        for (int i : groups[g]) groupOf[i] = g;
+    double sigma = 0;
+    auto stands = [&](int i) {
+        const Dev v = deviation(groupOf[i], i);
+        return v.d > v.floor && v.t > 8 * sigma ? v.t / std::max(sigma, 1e-12) : 0.0;
+    };
+    auto calm = [&](int g) {   // everything near group g agrees with its neighbours
+        for (int k = std::max(0, g - 3); k <= std::min(G - 1, g + 3); ++k)
+            for (int i : groups[k])
+                if (!gone[i] && stands(i) > 0) return false;
+        return true;
+    };
+    // off the straight line through the next two points on either side, too: a point beside a step follows its own side
+    auto alone = [&](int i) {
+        const int g = groupOf[i];
+        const double whole = deviation(g, i).d;
+        for (int dir : {-1, 1}) {
+            QVector<int> near;
+            cplx a, b;
+            for (int k = g + dir; k >= 0 && k < G && near.size() < 2; k += dir)
+                if (mean(k, near.isEmpty() ? &a : &b)) near << k;
+            if (near.size() < 2) continue;
+            const cplx p = a + (b - a) * (x[g] - x[near[0]]) / (x[near[1]] - x[near[0]]);
+            if (!(std::abs(s.z[i] - p) > 0.5 * whole * std::max(std::abs(a), std::abs(b)))) return false;
+        }
+        return true;
+    };
+    const int most = std::max(2, n / 10);
+    QVector<bool> kept(n, false);   // stood out, but leaving it out does not settle its surroundings
+    while (true) {
+        QVector<double> ts;
+        for (int i : idx)
+            if (!gone[i]) ts << deviation(groupOf[i], i).t;
+        sigma = median(ts) / 1.18;   // the median modulus of complex noise is 1.18 times the scatter of one part
+        int worst = -1;
+        double big = 0;
+        for (int i : idx)
+            if (!gone[i] && !kept[i])
+                if (const double v = stands(i); v > big) big = v, worst = i;
+        if (worst < 0) break;
+        const int g = groupOf[worst];
+        gone[worst] = true;
+        QVector<int> found;
+        if (calm(g)) found << worst;
+        else {   // two bad points close to each other
+            for (int k = std::max(0, g - 3); k <= std::min(G - 1, g + 3) && found.isEmpty(); ++k)
+                for (int i : groups[k]) {
+                    if (gone[i] || !(stands(i) > 0)) continue;
+                    gone[i] = true;
+                    if (calm(g) && alone(worst) && alone(i)) {
+                        found << worst << i;
+                        break;
+                    }
+                    gone[i] = false;
+                }
+        }
+        if (found.isEmpty()) gone[worst] = false, kept[worst] = true;
+        out << found;
+        if (out.size() > most) {   // not single points any more: only the zeros stay out
+            out.clear();
+            for (int i : idx)
+                if (std::abs(s.z[i]) == 0) out << i;
+            break;
+        }
+    }
+    std::sort(out.begin(), out.end());
+    return out;
+}
+
 // ------------------------------------------------------------------ starting values
 
-Choice chooseCircuit(const Spectrum &s, double fmin, double fmax) {
+Choice chooseCircuit(const Spectrum &all, double fmin, double fmax) {
     Choice best;
+    // only the range asked for: starting values from an inductive or blocking end outside it would be far off
+    Spectrum s;
+    const QVector<int> strays = strayPoints(all);
+    for (int i = 0; i < all.freq.size(); ++i)
+        if (!(fmin > 0 && all.freq[i] < fmin) && !(fmax > 0 && all.freq[i] > fmax) && !strays.contains(i)) s.freq << all.freq[i], s.z << all.z[i];
     double bestBic = std::numeric_limits<double>::max();
     bool bestDetermined = false;
     // simplest first: a resistor (a dummy cell, a calibration resistor; 12-19 a 2 kOhm cell got R0-p(R1,Q1)-p(R2,Q2)
@@ -385,7 +555,7 @@ Choice chooseCircuit(const Spectrum &s, double fmin, double fmax) {
         QVector<Parameter> start = c.parameters();
         const QVector<double> g = initialGuess(c, s);
         for (int k = 0; k < start.size(); ++k) start[k].value = g[k];
-        const FitResult r = fit(c, s, start, fmin, fmax);
+        const FitResult r = fit(c, s, start);
         ++best.tried;
         if (!r.ok || !(r.chi2 >= 0)) continue;
         const int npts = 2 * r.points, k = int(start.size());
@@ -429,7 +599,8 @@ double highFrequencyIntercept(const Spectrum &s) {
     return s.z[best].real();
 }
 
-QVector<double> initialGuess(const Circuit &c, const Spectrum &s) {
+QVector<double> initialGuess(const Circuit &c, const Spectrum &all) {
+    const Spectrum s = withoutPoints(all, strayPoints(all));
     QVector<Parameter> ps = c.parameters();
     QVector<double> v;
     for (const Parameter &p : ps) v << p.value;
@@ -661,7 +832,9 @@ Run levenbergMarquardt(const Problem &P, QVector<double> u) {
                     chi = cn;
                     lambda = std::max(lambda / 10, 1e-12);
                     improved = true;
-                    if (rel < 1e-12) {
+                    // a tiny gain ends the fit only when the step was a full one: a step cut short by a large λ gains
+                    // little anywhere, also far from the minimum
+                    if (rel < 1e-12 && lambda <= 1e-2) {
                         run.u = u;
                         run.chi2 = chi;
                         run.ok = true;
@@ -678,7 +851,28 @@ Run levenbergMarquardt(const Problem &P, QVector<double> u) {
     run.u = u;
     run.chi2 = chi;
     run.ok = true;
-    run.converged = run.iterations < 500;
+    // at a minimum the full (Gauss-Newton) step has nothing left to gain; otherwise the search was stuck on its way
+    run.converged = run.iterations < 500 && [&] {
+        QVector<double> A(n * n), b(n), d(n), x;
+        QVector<double> JtJ(n * n, 0), Jtr(n, 0);
+        for (int i = 0; i < m; ++i)
+            for (int a = 0; a < n; ++a) {
+                Jtr[a] += J[i * n + a] * r[i];
+                for (int c = 0; c < n; ++c) JtJ[a * n + c] += J[i * n + a] * J[i * n + c];
+            }
+        double dmax = 0;
+        for (int a = 0; a < n; ++a) d[a] = std::sqrt(JtJ[a * n + a]), dmax = std::max(dmax, d[a]);
+        for (int a = 0; a < n; ++a) {   // a parameter at its limit has no slope: left out
+            const bool in = d[a] > 1e-7 * dmax;
+            b[a] = in ? -Jtr[a] / d[a] : 0;
+            for (int c = 0; c < n; ++c)
+                A[a * n + c] = a == c ? 1 + 1e-8 : in && d[c] > 1e-7 * dmax ? JtJ[a * n + c] / (d[a] * d[c]) : 0;
+        }
+        if (!solve(A, b, n, &x)) return false;
+        double gain = 0;
+        for (int a = 0; a < n; ++a) gain += b[a] * x[a];
+        return !(gain > 1e-4 * chi) || chi < 1e-16 * m;
+    }();
     return run;
 }
 }  // namespace
@@ -687,9 +881,17 @@ FitResult fit(const Circuit &c, const Spectrum &s, const QVector<Parameter> &sta
     FitResult out;
     out.params = start;
     Problem P{c, {}, {}, start, {}};
+    const QVector<int> strays = strayPoints(s);
     for (int i = 0; i < s.freq.size(); ++i) {
         if ((fmin > 0 && s.freq[i] < fmin) || (fmax > 0 && s.freq[i] > fmax)) continue;
-        if (!std::isfinite(s.z[i].real()) || !std::isfinite(s.z[i].imag()) || std::abs(s.z[i]) == 0) continue;
+        if (!std::isfinite(s.z[i].real()) || !std::isfinite(s.z[i].imag()) || std::abs(s.z[i]) == 0) {
+            if (std::abs(s.z[i]) == 0) out.strays << s.freq[i];
+            continue;
+        }
+        if (strays.contains(i)) {
+            out.strays << s.freq[i];
+            continue;
+        }
         P.f << s.freq[i];
         P.z << s.z[i];
     }
@@ -1026,10 +1228,24 @@ bool lstsq(QVector<double> A, QVector<double> b, int rows, int cols, QVector<dou
 }
 }  // namespace
 
+namespace {
+KkResult linKKused(const Spectrum &s, const Spectrum &all, const QVector<int> &strays);
+}
+
 KkResult linKK(const Spectrum &s) {
+    const QVector<int> strays = strayPoints(s);
+    KkResult r = linKKused(withoutPoints(s, strays), s, strays);
+    r.strays = strays;
+    return r;
+}
+
+namespace {
+// the model from the points of s; the residuals of all points against it
+KkResult linKKused(const Spectrum &s, const Spectrum &all, const QVector<int> &strays) {
     KkResult out;
     const int n = int(s.freq.size());
-    if (n < 6) return out;
+    const int nf = distinctFrequencies(s.freq);   // a repeated frequency says nothing new about the shape
+    if (nf < 6) return out;
     double fmin = s.freq[0], fmax = s.freq[0];
     for (double f : s.freq) {
         fmin = std::min(fmin, f);
@@ -1039,12 +1255,12 @@ KkResult linKK(const Spectrum &s) {
     for (int i = 0; i < n; ++i)
         if (!(s.freq[i] > 0) || !std::isfinite(s.z[i].real()) || !std::isfinite(s.z[i].imag())) return out;
     const double tmin = 1 / (2 * kPi * fmax), tmax = 1 / (2 * kPi * fmin);
-    const int mMax = std::min(80, n / 2);   // at most one element per two points: more would follow any noise
+    const int mMax = std::min(80, nf / 2);   // at most one element per two frequencies: more would follow any noise
     const int mStart = std::min(mMax, std::max(3, int(std::ceil(2 * std::log10(fmax / fmin)))));
     // fit with m RC elements; mu = 1 - (sum of negative weights / sum of positive ones)
-    auto fitM = [&](int m, QVector<double> *x, double *mu) {
+    auto fitM = [&](int m, double shift, QVector<double> *x, double *mu) {
         QVector<double> tau(m);
-        for (int k = 0; k < m; ++k) tau[k] = tmin * std::pow(tmax / tmin, double(k) / (m - 1));
+        for (int k = 0; k < m; ++k) tau[k] = tmin * std::pow(tmax / tmin, (k + shift) / (m - 1));
         const int cols = m + 3, rows = 2 * n;   // R0, L, 1/C, R1..Rm
         QVector<double> A(rows * cols, 0), b(rows);
         for (int i = 0; i < n; ++i) {
@@ -1068,22 +1284,27 @@ KkResult linKK(const Spectrum &s) {
         return true;
     };
     // the residuals of a fit with m elements
-    auto residuals = [&](int m, const QVector<double> &x) {
+    auto residuals = [&](int m, double shift, const QVector<double> &x) {
         KkResult r;
         r.ok = true;
         r.m = m;
         QVector<double> tau(m);
-        for (int k = 0; k < m; ++k) tau[k] = tmin * std::pow(tmax / tmin, double(k) / (m - 1));
+        for (int k = 0; k < m; ++k) tau[k] = tmin * std::pow(tmax / tmin, (k + shift) / (m - 1));
         double sum = 0;
-        for (int i = 0; i < n; ++i) {
-            const double w = 2 * kPi * s.freq[i];
+        for (int i = 0; i < all.freq.size(); ++i) {
+            const double w = 2 * kPi * all.freq[i];
             cplx z = x[0] + cplx(0, w * x[1]) + cplx(0, -x[2] / w);
             for (int k = 0; k < m; ++k) z += x[3 + k] / cplx(1, w * tau[k]);
             r.zKk << z;
-            const double mod = std::max(std::abs(s.z[i]), 1e-300);
-            const double dr = (s.z[i].real() - z.real()) / mod, di = (s.z[i].imag() - z.imag()) / mod;
+            const bool stray = strays.contains(i);   // as a share of the model: its own |Z| is wrong, or 0
+            const double mod = std::max(std::abs(stray ? z : all.z[i]), 1e-300);
+            const double dr = (all.z[i].real() - z.real()) / mod, di = (all.z[i].imag() - z.imag()) / mod;
             r.resReal << dr;
             r.resImag << di;
+            if (stray) {
+                ++r.bad;
+                continue;
+            }
             sum += std::abs(dr) + std::abs(di);
             r.maxAbs = std::max({r.maxAbs, std::abs(dr), std::abs(di)});
             if (!(std::max(std::abs(dr), std::abs(di)) <= KkResult::badLimit)) ++r.bad;   // NaN counts as failing
@@ -1098,7 +1319,7 @@ KkResult linKK(const Spectrum &s) {
     for (int m = 3; m <= mMax; ++m) {
         QVector<double> x;
         double mu = 1;
-        if (!fitM(m, &x, &mu)) break;
+        if (!fitM(m, 0, &x, &mu)) break;
         mStop = m;
         if (mu <= 0.85 && m >= mStart) break;
     }
@@ -1113,21 +1334,36 @@ KkResult linKK(const Spectrum &s) {
     // at M = 11 and none at M = 12). So the search goes on to at least 2.5 elements per decade (at most one per three
     // points): still far too few to follow noise
     const double decades = std::log10(fmax / fmin);
-    mStop = std::max(mStop, std::min(std::max(3, n / 3), int(std::ceil(2.5 * decades))));
-    for (int m = std::min(mStart, mStop); m <= mStop; ++m) {
-        QVector<double> x;
-        double mu = 1;
-        if (!fitM(m, &x, &mu)) break;
-        KkResult r = residuals(m, x);
-        r.mu = mu;
-        if (r.ok && (!have || r.bad < out.bad || (r.bad == out.bad && r.meanAbs < out.meanAbs))) {
-            out = r;
-            have = true;
+    mStop = std::max(mStop, std::min(std::max(3, nf / 3), int(std::ceil(2.5 * decades))));
+    // Points that still fail: the same numbers of elements with the grid moved by a fraction of its spacing. An inductive
+    // loop (a second sharp time constant, with a negative weight) measured with 5-6 points per decade otherwise fails by
+    // up to 4 % without any error in it; moving the grid adds no element that could follow drift.
+    // Last, 2.5 elements per decade even where that is more than one per three points (never more than one per two).
+    double plain = 0;   // the mean residual with the grid in its usual place
+    const int mLast = std::max(mStop, std::min(mMax, int(std::ceil(2.5 * decades))));
+    for (const auto &[shift, mTop] : {std::pair<double, int>{0.0, mStop}, {1.0 / 3, mStop}, {-1.0 / 3, mStop}, {0.5, mStop}, {0.0, mLast}}) {
+        const bool first = !have;
+        for (int m = std::min(mStart, mStop); m <= mTop; ++m) {
+            QVector<double> x;
+            double mu = 1;
+            if (!fitM(m, shift, &x, &mu)) break;
+            KkResult r = residuals(m, shift, x);
+            r.mu = mu;
+            // a moved grid counts only when it settles the matter: no point fails and the mean residual falls to less than
+            // half. Drift and noise fall by little, whatever the grid
+            if (!first && !(r.bad == int(strays.size()) && r.meanAbs < 0.5 * plain)) continue;
+            if (r.ok && (!have || r.bad < out.bad || (r.bad == out.bad && r.meanAbs < out.meanAbs))) {
+                out = r;
+                have = true;
+            }
         }
+        if (!have || out.bad == int(strays.size())) break;
+        if (first) plain = out.meanAbs;
     }
     if (!std::isfinite(out.meanAbs)) out.ok = false;
     return out;
 }
+}  // namespace
 
 bool firstArc(const Spectrum &s, double *fmin, double *fmax) {
     const int n = int(s.freq.size());

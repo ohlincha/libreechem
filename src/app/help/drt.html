@@ -15,6 +15,11 @@ each residual divided by |Z|, with Tikhonov regularisation on the first derivati
 parameter λ is taken at the corner of the L-curve [3]; generalised cross-validation [4] is the fallback. Cross-validation
 often chooses too weak a regularisation and splits arcs into many small peaks, so the L-curve is the default. λ can be set by hand. The grey curves are γ at λ/3 and 3λ: a peak that changes much between them is not
 well defined, and its resistance's uncertainty comes from that spread.</p>
+<p>The change of γ from one time constant to the next is counted relative to |Z| there, so that small and large arcs are
+smoothed alike. A peak is listed when it is higher than 3 % of the largest, or, beside a large tail, when it is higher than
+10 % of |Z| at its own frequency and the phase there is below 50°. Two tops within a factor of 2 in τ are one peak.
+Semi-infinite diffusion and blocking electrodes are not sums of relaxations: peaks along their tail are not processes.</p>
+
 <h3>What is checked</h3>
 <ul>
 <li>Kramers–Kronig: end points that fail are left out; more than 10 % failing stops the result.</li>
