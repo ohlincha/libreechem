@@ -3,7 +3,10 @@
 
 #include <QElapsedTimer>
 #include <QThread>
+#include <QDir>
+#include <QFileInfo>
 #include <QSettings>
+#include <QStandardPaths>
 #include <QtEndian>
 #include <cmath>
 #include <complex>
@@ -324,6 +327,15 @@ bool G1010Instrument::connectOver(std::unique_ptr<G1010Link::Transport> t, QStri
     return true;
 }
 
+namespace {
+QString runLock(const QString &serial) {
+    // in memory on Linux (a lock on a busy disk would hold up every step); gone after a restart, as the program is
+    QString dir = QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation);
+    if (dir.isEmpty() || !QFileInfo(dir).isWritable()) dir = QDir::tempPath();
+    return QDir(dir).filePath(QStringLiteral("libreechem-g1010-%1.lock").arg(serial));
+}
+}  // namespace
+
 QString G1010Instrument::cellStateKey() const {
     return QStringLiteral("g1010/%1/cellOffUnconfirmed").arg(id_.serial.isEmpty() ? QStringLiteral("unknown") : id_.serial);
 }
@@ -332,7 +344,11 @@ bool G1010Instrument::cellLeftOn() {
     QSettings st;
     st.beginGroup(QStringLiteral("g1010"));
     for (const QString &serial : st.childGroups())
-        if (st.value(serial + QStringLiteral("/cellOffUnconfirmed"), false).toBool()) return true;
+        if (st.value(serial + QStringLiteral("/cellOffUnconfirmed"), false).toBool()) {
+            QLockFile run(runLock(serial));
+            run.setStaleLockTime(0);   // stale only when its program is gone, however long the run
+            if (run.tryLock(0) || run.error() != QLockFile::LockFailedError) return true;   // (released again here)
+        }
     return false;
 }
 
@@ -457,6 +473,9 @@ bool G1010Instrument::run(const Step &s, double ocp, const std::function<void(co
     if (stop) return false;
     // from here on every path ends with the cell off: the setup (which may switch the cell on) is inside the guard
     cellOffUnconfirmed_ = true;
+    running_ = std::make_unique<QLockFile>(runLock(id_.serial.isEmpty() ? QStringLiteral("unknown") : id_.serial));
+    running_->setStaleLockTime(0);
+    running_->tryLock(0);
     rememberCellState(true);
     bool ok = true, done = false;
     link_->setStop(&stop);
@@ -482,6 +501,7 @@ bool G1010Instrument::run(const Step &s, double ocp, const std::function<void(co
     }
     cellOffUnconfirmed_ = !off;
     rememberCellState(!off);
+    running_.reset();
     // every stop and release is tried (one refused, e.g. an object never created, does not keep the others from
     // being released); two failures in a row mean the link is gone
     QString e2;

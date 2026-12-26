@@ -219,7 +219,8 @@ private slots:
                     if (k.startsWith("g1010/")) left[k] = s.value(k);
                 return 0;
             });
-            check(echem::G1010Instrument::cellLeftOn(), "marked");
+            check(!left.isEmpty(), "marked");
+            check(!echem::G1010Instrument::cellLeftOn(), "a second window during the run");
             check(good("stop"), "stop");
         });
         QTRY_VERIFY(w_->findChild<QWidget *>("instrumentMenu")->isEnabled());

@@ -795,6 +795,7 @@ private slots:
             QVERIFY2(fake->cell == CellOff && inst.cellConfirmedOff(), at + "not off");
             QVERIFY2(took.elapsed() < 4000, at + QByteArray::number(took.elapsed()) + " ms");
             on += onsBefore > 0;
+            if (qEnvironmentVariableIsSet("FAKE_TIMES")) qInfo("%d %lld ms", n, took.elapsed());
         }
         QSettings().remove("g1010");
         if (!was) qunsetenv("LIBREECHEM_1010E_TRIAL");

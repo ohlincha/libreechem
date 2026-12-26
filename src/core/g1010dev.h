@@ -14,6 +14,7 @@
 #include <QMutex>
 #include <QSet>
 #include <QFile>
+#include <QLockFile>
 #include <QElapsedTimer>
 #include <memory>
 
@@ -85,7 +86,8 @@ public:
     // after a run: did the instrument confirm that the cell is off?
     bool cellConfirmedOff() const { return !cellOffUnconfirmed_; }
     // the mark kept on disk from before the cell is switched on until its cell-off is confirmed is still there: the
-    // program ended in between (a crash, a power loss), or the cell-off was never confirmed. Sends nothing.
+    // program ended in between (a crash, a power loss), or the cell-off was never confirmed. False while the program that
+    // set it is still running (a second window during a run). Sends nothing.
     static bool cellLeftOn();
     const G1010Identity &identity() const { return id_; }
     const g1010::Calibration &calibration() const { return cal_; }
@@ -130,6 +132,7 @@ private:
     void loadIeTable();
     QString cellStateKey() const;
     void rememberCellState(bool unknown);   // kept in the settings: survives a reconnect or a restart
+    std::unique_ptr<QLockFile> running_;    // held from before the cell is switched on until the run has ended
     int32_t calibratingRange_ = -1;
     int32_t ctrlMode_ = -1;   // the control mode the instrument was last set to (-1: not known; sent with the next run)
     int pauseMs_ = 1000;
