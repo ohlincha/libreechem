@@ -335,7 +335,8 @@ Result distributionOfRelaxationTimes(const DrtInput &in, DrtDetail *detail) {
             int at = 0;
             for (int i = 1; i < n; ++i)
                 if (std::abs(std::log(fq[i] * 2 * rg::kPi) + u[m]) < std::abs(std::log(fq[at] * 2 * rg::kPi) + u[m])) at = i;
-            if (-std::arg(zq[at]) * 180 / rg::kPi > 70) continue;
+            const double angle = -std::arg(zq[at]) * 180 / rg::kPi;   // an arc just before a large one reaches 50-70°, and stands out more
+            if (angle > 70 || (angle > 50 && !(d.gamma[m] > 0.3 * modulusAt(u[m])))) continue;
             auto falls = [&](int dir) {
                 for (int k = m + dir; k >= 0 && k < M && d.gamma[k] <= d.gamma[m]; k += dir)
                     if (d.gamma[k] < 0.5 * d.gamma[m]) return true;
@@ -351,12 +352,12 @@ Result distributionOfRelaxationTimes(const DrtInput &in, DrtDetail *detail) {
         }
         tops << m;
     }
-    // of the weak ones, those at least half as large (relative to |Z|) as any other weak one within 1.5 decades: the arc, not
-    // its ripples
+    // of the weak ones, those at least half as large (relative to |Z|) as any other weak one within 1.5 decades, a
+    // quarter further away: the arc, not its ripples
     tops.erase(std::remove_if(tops.begin(), tops.end(), [&](int m) {
         double strongest = 0;
         for (int k : weak)
-            if (std::abs(u[k] - u[m]) < std::log(30.0)) strongest = std::max(strongest, d.gamma[k] / modulusAt(u[k]));
+            strongest = std::max(strongest, d.gamma[k] / modulusAt(u[k]) * (std::abs(u[k] - u[m]) < std::log(30.0) ? 1 : 0.5));
         return weak.contains(m) && d.gamma[m] / modulusAt(u[m]) < 0.5 * strongest; }), tops.end());
     QVector<int> boundaries{0};
     for (int k = 1; k < tops.size(); ++k) {
