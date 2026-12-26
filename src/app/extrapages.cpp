@@ -857,12 +857,13 @@ public:
         area_ = number("gitt/area", 0, 0, 1e5, 4, QStringLiteral(" cm²"), QStringLiteral("From the file"));
         step(QStringLiteral("Electrode area"), area_);
         len_ = number("gitt/len", 0, 0, 1e4, 3, QStringLiteral(" µm"), QStringLiteral("— (from mass and area)"));
-        len_->setToolTip(QStringLiteral("The diffusion length directly, e.g. the particle radius, instead of m·V_M/(M·S)"));
-        step(QStringLiteral("Diffusion length"), len_);
+        len_->setToolTip(QStringLiteral("Instead of m·V_M/(M·S). Slab: the film's thickness (one face blocked). Sphere: the particle's radius r (the "
+                                       "program takes volume/area = r/3 for GITT)."));
+        step(QStringLiteral("Film thickness or particle radius"), len_, {"diffusion-length"});
         geometry_ = new QComboBox(this);
         geometry_->addItems({QStringLiteral("Choose geometry"), QStringLiteral("Slab"), QStringLiteral("Sphere")});
         connect(geometry_, &QComboBox::currentIndexChanged, this, [this] { recompute(); });
-        step(QStringLiteral("PITT geometry"), geometry_);
+        step(QStringLiteral("Geometry"), geometry_, {"pitt-geometry"});
         note(QStringLiteral("GITT: short current pulses, each followed by a rest until the potential is steady. PITT: small "
                             "potential steps held until the current has decayed."));
     }
@@ -909,7 +910,8 @@ public:
                     ds.pts << QPointF(std::isfinite(st.x) ? st.x : k + 1, st.d);
                         }
                 tab.tableRows << QStringList{QString::number(k + 1), fmt(st.x, 3), fmt(st.v, 4), fmt(st.charge), fmt(st.early ? kNaN : st.d),
-                                             st.early ? QStringLiteral("too early") : !std::isfinite(st.slope) ? QStringLiteral("no straight part") : QString()};
+                                             st.early ? QStringLiteral("too early") : !std::isfinite(st.slope) ? QStringLiteral("no exponential part")
+                                             : st.residual != 0         ? QStringLiteral("residual %1 A").arg(fmt(st.residual)) : QString()};
             }
             dd.series << ds;
             if (!d_.steps.isEmpty()) {   // ln|I| of the middle step
@@ -957,8 +959,9 @@ public:
             one.series << m;
             if (std::isfinite(p.slope)) {
                 const double x1 = std::sqrt(p.tau);
-                one.series << Plot::Series{{QPointF(0, p.e0plus), QPointF(x1, p.e0plus + p.slope * x1)}, cFit, true, false,
-                                           QStringLiteral("Straight in √t"), {}, {}};
+                Plot::Series fit{{}, cFit, true, false, QStringLiteral("Fit"), {}, {}};
+                for (int k = 0; k <= 40; ++k) fit.pts << QPointF(x1 * k / 40, p.e0plus + p.slope * echem::pulseAbscissa(p, x1 * x1 * k * k / 1600));
+                one.series << fit;
             }
             if (std::isfinite(p.e0))
                 one.series << Plot::Series{{QPointF(0, p.e0)}, cSecond, false, true, QStringLiteral("Relaxed before"), {}, {}};
