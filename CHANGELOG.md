@@ -18,6 +18,7 @@ Corrosion:
 - The Tafel lines start where the reverse reaction is below 2 % of the current (they started 30 mV from Ecorr, which made icorr from the lines about 15 % low for slopes of 120 mV/decade).
 - All values have an uncertainty, also when only the Tafel lines are used (icorr, Ecorr and the corrosion rate showed ± 0); it includes what the values change by over a shorter part of the curve.
 - Cyclic polarisation: pitting is judged from both scan directions over the whole reverse scan on a logarithmic scale: likely, not seen or not decided, with the reason. Before, the current 50 mV below the vertex decided, so real pitting could be reported as "not pitting" and transpassive dissolution as pitting. Erp has an uncertainty.
+- Cyclic polarisation with cathodic current positive: also recognised when the scan starts above Ecorr and turns back soon after the breakdown.
 
 Impedance:
 
@@ -28,6 +29,7 @@ Impedance:
 - Repeated frequencies count once in the Kramers–Kronig check and in the points per decade of the relaxation times.
 - A fit says "converged" only at a minimum; the choice of circuit takes its starting values from the chosen range.
 - Kramers–Kronig check: the limit follows the noise of the spectrum (2 % for a quiet one, more for a noisy one), so noise alone seldom fails a valid spectrum. Points that are off together fail also below the limit. The result and the plot show the limit used.
+- Kramers–Kronig check: one bad point no longer hides a drift, and valid spectra with noise near 1 % are rejected about a third as often (3 % instead of 8 % of calculated ones).
 - Relaxation times: the ± of the polarisation resistance and of the peaks was about a tenth of the real error (it came only from λ); now from parts of the spectrum and other λ, it covers the true value. A peak counts only when it is stable; others are called possible, with a warning (false peaks on calculated spectra: from 0.43 to 0.03 per spectrum).
 
 Voltammetry:
@@ -39,6 +41,9 @@ Voltammetry:
 - Several scan rates: the same peak is followed at every rate.
 - Scans that start inside the window: both peaks are found, and the last cycle is used.
 - Capacitive share: from the area between the two sweeps instead of potential by potential. A steady background and a peak that moves with the scan rate no longer distort it; the median error on calculated series fell from 7 to 0.5 percentage points. It has an uncertainty, and none is given where it does not apply.
+- Capacitive share: it is the share without the steady background, which is now also taken off the total (at 0.1 to 0.3 of the peak current it moved the share by 10 to 50 percentage points).
+- Couples that are reduced first: the forward peak is the cathodic one, also for the correction of D and for peaks that fall from cycle to cycle.
+- Several cycles at several scan rates: the 3 % between cycles is in the ± of every peak, of b and of D. The ± of k0 for n > 1 allows for 2 mV in the separation itself.
 - Peak currents on a sloping or noisy background: the baseline is fitted together with the foot of the wave (it lay too low, the peak came out a few per cent too large). b follows, with a realistic uncertainty.
 - Cell resistance: it separates the peaks by more than current times resistance (about 1.4 times, calculated). k0 from slow or resistive cells came out about 10 % too low.
 - Slow scans with noise: the baseline could be missed (ipa up to 35 % too large, without a warning). Every peak current, peak potential, the separation and ipa/ipc now have an uncertainty; on calculated voltammograms it covers the true value.
@@ -54,6 +59,8 @@ GITT, PITT, chronocoulometry, charge-discharge:
 - Charge-discharge: ESR from the straight start of a curved discharge; no energy efficiency for potentials below 0 V.
 - Uncertainties for ESR, the efficiencies, lowest and highest D; more complete ones for D, Qdl and the adsorbed amount.
 - Charge-discharge: ESR of a curved discharge from a parabola; discharge capacity, retention and voltage retention have an uncertainty.
+- Charge-discharge: the ESR is right when the rest before the discharge is logged more slowly than the discharge. The ± of the voltage after a rest no longer grows where the logging slows down.
+- Chronocoulometry: the ± of D and of the adsorbed amount includes the uncertainty of the blank's residual current and the whole charge missed before the first sample. GITT with spheres: the ± of D for long pulses (it was up to a third too small).
 
 Window:
 
