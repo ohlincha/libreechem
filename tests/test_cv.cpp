@@ -168,7 +168,7 @@ private slots:
         x.couples << Couple{};
         x.couples[0].k0 = 5e-3;
         const double ip = rs(x.couples[0], x.area, 0.1);
-        x.cdl = 2 * ip, x.g = 0.2 * ip, x.noise = 0.002 * ip, x.ru = 0.01 / ip;
+        x.cdl = 0.6 * ip, x.g = 0.2 * ip, x.noise = 0.002 * ip, x.ru = 0.01 / ip;
         CvInput in = series(x, {-0.15, 0.6, -0.15}, rates);
         CvDetail d;
         cyclicVoltammetry(in, &d);

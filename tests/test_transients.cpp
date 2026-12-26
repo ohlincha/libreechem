@@ -278,6 +278,27 @@ private slots:
         in.sweep = c;
         QVERIFY(has(stabilityWindow(in, &d).findings, Finding::Warning, QStringLiteral("plateau")));
     }
+    void curvedDischarge() {   // the IR drop of a curved discharge: within its uncertainty; capacity and retention have one
+        GcdInput in;
+        const double I = 0.01, R = 5, dt = 0.5;
+        Curve &c = in.curve;
+        double x = 0, t = 0;
+        c.t << 0, c.v << 0.05, c.i << -I;
+        for (int cy = 0; cy < 2; ++cy)
+            for (int dir : {1, -1})
+                for (;;) {
+                    x += dir * I / 2 * dt, t += dt;
+                    c.t << t, c.v << x - 0.4 * (1 - x) * (1 - x) + 0.4 + dir * I * R + 1e-4 * std::sin(12.9 * c.t.size() * c.t.size()), c.i << dir * I;
+                    if (dir > 0 ? x >= 1 : x <= 0.05) break;
+                }
+        GcdDetail d;
+        const Result r = chargeDischarge(in, &d);
+        QVERIFY(!d.cycles.isEmpty());
+        const GcdCycle &k = d.cycles.last();
+        QVERIFY2(std::abs(k.esr - R) < std::max(0.05, 2 * k.esrErr) && k.esrErr < 0.3, qPrintable(QStringLiteral("%1 ± %2").arg(k.esr).arg(k.esrErr)));
+        for (const Quantity &q : r.values)
+            if (q.name.startsWith(QStringLiteral("Discharge capacity")) || q.name.startsWith(QStringLiteral("Retention"))) QVERIFY(q.error > 0);
+    }
 };
 
 QTEST_GUILESS_MAIN(TestTransients)

@@ -192,7 +192,7 @@ SetupView::SetupView(QWidget *parent) : QWidget(parent) {
     // left: the methods
     QFrame *left = sidePanel("left", 250, this);
     auto *lv = new QVBoxLayout(left);
-    lv->setContentsMargins(16, 14, 16, 14);
+    lv->setContentsMargins(14, 14, 14, 14);
     lv->addWidget(section(QStringLiteral("Method"), left));
     // type to narrow the list: names, abbreviations and other names of the methods
     auto *search = new QLineEdit(left);

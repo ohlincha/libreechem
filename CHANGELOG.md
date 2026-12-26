@@ -9,7 +9,7 @@ Corrosion, impedance, voltammetry, GITT, chronocoulometry and charge-discharge: 
 Corrosion:
 
 - Tafel: only the part of the curve that the corrosion equation describes is fitted. A passivating anode, a diffusion-limited cathode (also with hydrogen evolution after it, or with coarse steps) and an unnoticed cell resistance no longer distort icorr, Ecorr and the slopes; the plot shows the fit over the part used. A current that levels off is fitted with its limit, and βc is that of the reaction before it.
-- A slope that the curve does not fix is not given; the program says so and what to do. This holds above all for βc with diffusion and hydrogen evolution.
+- A slope that the curve does not fix is not given, above all βc with diffusion and hydrogen evolution.
 - Passivation is reported also when the current later rises above the active peak (transpassive range, pitting).
 - Cell resistance not entered: the ± of icorr and of the slopes allows for it.
 - Files that count the cathodic current as positive are recognised and turned round, with a note (Tafel, polarisation resistance and cyclic polarisation, also when the scan starts at Ecorr).
@@ -23,7 +23,6 @@ Impedance:
 - A single wrong point (a range change, a dropout, |Z| = 0) no longer takes over the circuit fit, the Kramers–Kronig check and the relaxation times. It is left out and named, e.g. "The point at 50 Hz does not fit the rest of the spectrum".
 - Kramers–Kronig check: valid spectra with sharp arcs or an inductive loop, measured with 5–6 points per decade, no longer fail.
 - Relaxation times: a small arc beside a diffusion or blocking tail, or before a much larger arc, is found; two tops within a factor of 2 in τ are one peak.
-- A wrong point inside the fitted range is found also when many points outside it are wrong; the last slow point of a blocking tail measured with few points is no longer taken for wrong.
 - Drift at an end is recognised as such also when the outermost point is a dropout.
 - Repeated frequencies count once in the Kramers–Kronig check and in the points per decade of the relaxation times.
 - A fit says "converged" only at a minimum; the choice of circuit takes its starting values from the chosen range.
@@ -32,12 +31,14 @@ Impedance:
 Voltammetry:
 
 - Cyclic voltammetry: the peak of the return sweep and a second peak are measured above the earlier peak's decaying current (ipc was typically 10 % too small, D from it accordingly).
-- Diffusion coefficient and k0 of quasi-reversible couples are corrected for their lower peaks; uncertainties include it. k0 weights the scan rates by how well they define it and says when it hardly can.
+- Diffusion coefficient and k0 of quasi-reversible couples are corrected for their lower peaks; uncertainties include it.
 - Files that draw oxidation negative are recognised and turned round, with a note (peaks, double-layer capacitance, electron transfer).
 - Peaks on a background of the other sign are found; the main peak is the largest above its baseline.
 - Several scan rates: the same peak is followed at every rate.
 - Scans that start inside the window: both peaks are found, and the last cycle is used.
-- Capacitive share: current against the direction of the sweep no longer counts as capacitive; a warning when the peak moves with the scan rate.
+- Capacitive share: from the area between the two sweeps instead of potential by potential. A steady background and a peak that moves with the scan rate no longer distort it; the median error on calculated series fell from 7 to 0.5 percentage points. It has an uncertainty, and none is given where it does not apply.
+- Peak currents on a sloping or noisy background: the baseline is fitted together with the foot of the wave (it lay too low, the peak came out a few per cent too large). b follows, with a realistic uncertainty.
+- Cell resistance: it separates the peaks by more than current times resistance (about 1.4 times, calculated). k0 from slow or resistive cells came out about 10 % too low.
 - Pulse voltammetry: the baseline goes past noise to the foot of the peak.
 
 GITT, PITT, chronocoulometry, charge-discharge:
@@ -47,6 +48,7 @@ GITT, PITT, chronocoulometry, charge-discharge:
 - Chronocoulometry: pre-step and residual current of the blank; the first sample of an integrated current no longer counts 1.5 times (adsorbed amount too large before).
 - Charge-discharge: ESR from the straight start of a curved discharge; no energy efficiency for potentials below 0 V.
 - Uncertainties for ESR, the efficiencies, lowest and highest D; more complete ones for D, Qdl and the adsorbed amount.
+- Charge-discharge: ESR of a curved discharge from a parabola; discharge capacity, retention and voltage retention have an uncertainty.
 
 ## 0.8.1
 
