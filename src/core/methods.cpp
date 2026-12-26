@@ -121,6 +121,28 @@ Intercept highIntercept(const Spectrum &s) {
 }
 }  // namespace
 
+Quantity polarisationResistanceOf(const Circuit &c, const FitResult &f, double fmin, double fmax) {
+    Quantity q{QStringLiteral("Polarisation resistance Rp"), QStringLiteral("Ω"), kNaN, 0};
+    QVector<double> v;
+    for (const Parameter &p : f.params) v << p.value;
+    const double hi = 1e9 * fmax;
+    auto at = [&](double lo) { return c.impedance(lo, v).real() - c.impedance(hi, v).real(); };
+    const double r = at(1e-12 * fmin), before = at(1e-9 * fmin);
+    if (!std::isfinite(r) || !(r > 1e-6 * std::abs(c.impedance(hi, v).real())) || std::abs(r - before) > 1e-3 * r ||
+        std::abs(c.impedance(1e-12 * fmin, v).imag()) > 0.01 * r)
+        return q;
+    double s2 = 0;
+    for (int k = 0; k < v.size(); ++k) {
+        const double x = v[k], dx = std::max(1e-4 * std::abs(x), 1e-300);
+        if (!(f.params[k].error > 0)) continue;
+        v[k] = x + dx;
+        s2 += std::pow((at(1e-12 * fmin) - r) / dx * f.params[k].error, 2);
+        v[k] = x;
+    }
+    q.value = r, q.error = std::sqrt(s2);
+    return q;
+}
+
 Intercept readIntercept(const Spectrum &s, bool bulkArc) {
     Intercept x = highIntercept(s);
     x.rHigh = x.r;

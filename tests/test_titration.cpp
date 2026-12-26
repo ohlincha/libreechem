@@ -153,6 +153,29 @@ private slots:
         QVERIFY2(std::abs(d.dMedian - D) < 3 * d.dMedianErr, qPrintable(dump(r)));
     }
 
+    void pittLogSampled() {   // too few points at the end of a step are named as the reason
+        const double D = 6e-11, R = 5e-4, k = D / (R * R);
+        const DiffusionTable m = diffusionTable(true, false);
+        for (const double ratio : {1.05, 1.13, 1.6}) {
+            std::mt19937 rng(4);
+            std::normal_distribution<double> nz(0, 1e-8);
+            Curve c;
+            c.meta.areaCm2 = 1;
+            c.t << 0, c.v << 3.8, c.i << 0;
+            for (int p = 0; p < 4; ++p)
+                for (double t = 1; t < 3600; t *= ratio) {
+                    const double h = 1e-3 * t, flux = (m.at((t + h) * k) - m.at((t - h) * k)) / (2 * h * k);
+                    c.t << p * 3600 + t, c.v << 3.81 + 0.01 * p, c.i << 1e-4 * (0.5 * flux + 0.01) + nz(rng);
+                }
+            GittInput in;
+            in.curve = c, in.lengthCm = R, in.geometry = PittGeometry::Sphere;
+            GittDetail d;
+            const Result r = titration(in, &d);
+            if (ratio < 1.2) QVERIFY2(near(d.dMedian, D, 0.06) && std::abs(d.dMedian - D) < 3 * d.dMedianErr, qPrintable(dump(r)));
+            else QVERIFY2(!r.reportable() && dump(r).contains("fewer than six points"), qPrintable(dump(r)));
+        }
+    }
+
     // chronocoulometry: K t^½ + Qdl + Qads + residual current, after a quiet pre-step
     static CoulometryData cc(double K, double qdl, double qads, double ires, bool pre, bool back, bool charge, double dt = 1e-3, unsigned seed = 5) {
         std::mt19937 rng(seed);

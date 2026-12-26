@@ -322,6 +322,12 @@ QString Page::sample() const {
     return known.contains(fi.suffix().toLower()) ? fi.completeBaseName() : fi.fileName();
 }
 
+QString Page::dataName() const {
+    const bool series = firstFile() != Page::firstFile() && filesToCheck().size() > 1;
+    if (series && !(sample_ && !sample_->text().trimmed().isEmpty())) return QStringLiteral("%1 files").arg(filesToCheck().size());
+    return sample();
+}
+
 void Page::setSample(const QString &name) {
     if (sample_) sample_->setText(name);
 }
@@ -807,10 +813,14 @@ protected:
                                                 .arg(ch.circuit).arg(ch.fit.meanError * 100, 0, 'f', 1),
                                             QStringLiteral("Choose it under step 2 if it suits the system.")};
         }
-        if (fit_.ok) result_.values << Quantity{QStringLiteral("Mean deviation of the fit"), QStringLiteral("%"),
-                                                std::round(fit_.meanError * 1000) / 10, 0};
-        if (fit_.ok)
-            for (const Parameter &p : fit_.params) result_.values << Quantity{p.name, p.unit, p.value, p.error};
+        if (fit_.ok) {   // the resistances first, how well the circuit fits last
+            const Quantity rp = polarisationResistanceOf(c_, fit_, fmin_, fmax_);
+            if (std::isfinite(rp.value)) result_.values << rp;
+            for (const bool first : {true, false})
+                for (const Parameter &p : fit_.params)
+                    if ((p.unit == QStringLiteral("Ω")) == first) result_.values << Quantity{p.name, p.unit, p.value, p.error};
+            result_.values << Quantity{QStringLiteral("Mean deviation of the fit"), QStringLiteral("%"), std::round(fit_.meanError * 1000) / 10, 0};
+        }
         fillTable();
     }
 

@@ -951,7 +951,7 @@ void MainWindow::refresh() {
         headline_->setText(QStringLiteral("<span style='color:#be1e1e'>Not reportable</span>"));
     } else {
         const Quantity &q = r.values.first();
-        const QString who = p->sample().isEmpty() ? QString() : QStringLiteral(" <span style='font-weight:normal'>(%1)</span>").arg(esc(p->sample()));
+        const QString who = p->dataName().isEmpty() ? QString() : QStringLiteral(" <span style='font-weight:normal'>(%1)</span>").arg(esc(p->dataName()));
         headline_->setText(esc(QStringLiteral("%1 = %2").arg(q.name, formatQuantity(q))) + who);
         results_->setRowCount(int(r.values.size()));
         for (int k = 0; k < r.values.size(); ++k) {
@@ -1013,7 +1013,7 @@ QString MainWindow::report() const {
     QStringList l;
     l << QStringLiteral("LibreEchem %1 — %2").arg(QApplication::applicationVersion(), p->title())
       << QStringLiteral("Date: %1").arg(QDateTime::currentDateTime().toString(QStringLiteral("yyyy-MM-dd HH:mm")));
-    if (p->analysis() && !p->sample().isEmpty()) l << QStringLiteral("Sample: %1").arg(p->sample());
+    if (p->analysis() && !p->dataName().isEmpty()) l << QStringLiteral("Sample: %1").arg(p->dataName());
     l << QString() << QStringLiteral("Inputs");
     for (const QString &s : p->inputs()) l << QStringLiteral("  ") + s;
     l << QString();
@@ -1323,7 +1323,7 @@ bool MainWindow::writePdf(const QString &path) const {
         g.drawText(QRectF(indent, y, W - indent, br.height()), Qt::TextWordWrap, s);
         y += br.height() + 2 * pt;
     };
-    text(QStringLiteral("%1%2").arg(p->title(), p->sample().isEmpty() || !p->analysis() ? QString() : QStringLiteral(": ") + p->sample()), 16, true);
+    text(QStringLiteral("%1%2").arg(p->title(), p->dataName().isEmpty() || !p->analysis() ? QString() : QStringLiteral(": ") + p->dataName()), 16, true);
     text(QStringLiteral("LibreEchem %1 · %2").arg(QApplication::applicationVersion(),
                                                    QDateTime::currentDateTime().toString(QStringLiteral("yyyy-MM-dd HH:mm"))),
          9, false, Qt::darkGray);

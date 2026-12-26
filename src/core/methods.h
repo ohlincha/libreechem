@@ -22,6 +22,10 @@ struct Result {
     bool reportable() const { return !blocks(findings) && !values.isEmpty() && std::isfinite(values.first().value); }
 };
 
+// The polarisation resistance of a fitted circuit: Z′ at frequency zero less that at infinite frequency, with the
+// uncertainties of the parameters. Not finite: the circuit ends in a capacitance or open diffusion, or has no arc.
+Quantity polarisationResistanceOf(const Circuit &c, const FitResult &f, double fmin, double fmax);
+
 // ---- resistance of an electrolyte layer from a spectrum (blocking electrodes): the high-frequency intercept
 struct Intercept {
     double r = kNaN;    // ohm: the resistance used

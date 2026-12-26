@@ -90,14 +90,17 @@ Decay fitDecay(const QVector<double> &t, const QVector<double> &y, int a, int b,
         if (out) out->tau = tau, out->amp = A, out->inf = I;
         return ss;
     };
-    const double l0 = std::log(T / n), l1 = std::log(30 * T);
+    double dt = T / n;   // the shortest interval: a step may be sampled closer at its start
+    for (int k = a + 1; k <= b; ++k)
+        if (t[k] > t[k - 1]) dt = std::min(dt, t[k] - t[k - 1]);
+    const double l0 = std::log(dt), l1 = std::log(30 * T);
     int kb = 0;
-    for (int k = 0; k <= 40; ++k) {
-        const double ss = solve(std::exp(l0 + (l1 - l0) * k / 40), nullptr);
+    for (int k = 0; k <= 60; ++k) {
+        const double ss = solve(std::exp(l0 + (l1 - l0) * k / 60), nullptr);
         if (ss < bestS) bestS = ss, kb = k;
     }
-    if (kb == 0 || kb == 40) return best;
-    double lo = l0 + (l1 - l0) * (kb - 1) / 40, hi = l0 + (l1 - l0) * (kb + 1) / 40;
+    if (kb == 0 || kb == 60) return best;
+    double lo = l0 + (l1 - l0) * (kb - 1) / 60, hi = l0 + (l1 - l0) * (kb + 1) / 60;
     for (int k = 0; k < 45; ++k) {
         const double u = lo + 0.381966 * (hi - lo), v = hi - 0.381966 * (hi - lo);
         if (solve(std::exp(u), nullptr) < solve(std::exp(v), nullptr)) hi = v;
@@ -337,6 +340,7 @@ Result titration(const GittInput &in, GittDetail *detail) {
                                                              "the pulses are small for this cell's resistance, and ΔEt is read less precisely."));
     } else {
         // PITT: each potential step's current decay
+        int few = 0;   // steps with fewer than six points in the exponential part
         for (int k = 1; k < ps.size(); ++k) {
             const Seg &s = ps[k];
             if (s.last - s.first < 8) continue;
@@ -350,21 +354,30 @@ Result titration(const GittInput &in, GittDetail *detail) {
             const double from = sphere ? 2 : 0.74, scale = sphere ? 1 : 4;
             int a = s.first;
             Decay f;
+            bool sparse = false;
             for (int pass = 0; pass < 12; ++pass) {
                 f = fitDecay(c.t, c.i, a, s.last, true);
                 if (!std::isfinite(f.tau)) break;
                 int next = s.first;
                 while (next < s.last && c.t[next] - st.tStart < from * f.tau) ++next;
-                if (next == a || s.last - next < 7) break;
+                if (s.last - next < 5) {   // the fit takes six points
+                    sparse = c.t[s.last] - st.tStart > (from + 1.5) * f.tau;
+                    if (sparse) f = Decay{};
+                    break;
+                }
+                if (next == a) break;
                 a = next;
             }
             // a residual current that is not significant is taken as zero; what it could change is in the uncertainty
-            const Decay zero = fitDecay(c.t, c.i, a, s.last, false);
+            const Decay zero = sparse ? Decay{} : fitDecay(c.t, c.i, a, s.last, false);
+            few += sparse;
             const bool free = std::isfinite(f.tau) && (std::abs(f.inf) > 3 * f.infErr || !std::isfinite(zero.tau));
             const Decay use = free ? f : zero;
             if (std::isfinite(use.tau)) {
                 // the same decay over the later half of the stretch, or it is not an exponential
-                const Decay late = fitDecay(c.t, c.i, (a + s.last) / 2, s.last, free);
+                int half = a;
+                while (half < s.last && c.t[half] - c.t[a] < 0.5 * std::min(c.t[s.last] - c.t[a], 4 * use.tau)) ++half;
+                const Decay late = fitDecay(c.t, c.i, half, s.last, free);
                 const bool same = !std::isfinite(late.tau) || std::abs(late.tau - use.tau) < std::max(0.1 * use.tau, 4 * late.tauErr);
                 const double range = std::abs(use.amp) * (1 - std::exp(-(c.t[s.last] - c.t[a]) / use.tau));
                 if (same && range > 5 * use.sd) {
@@ -391,10 +404,14 @@ Result titration(const GittInput &in, GittDetail *detail) {
             r.findings << make(Finding::Note, QStringLiteral("%1 of %2 steps end at a constant residual current; it is fitted with the decay and "
                                                              "does not enter D.").arg(residual).arg(d.steps.size()));
         for (const PittStep &st : d.steps) early += st.early, none += !std::isfinite(st.slope);
+        none -= few;
         if (d.steps.isEmpty()) {
             r.findings << make(Finding::Stop, QStringLiteral("No potential step long enough to analyse."));
             return done();
         }
+        if (few > 0)
+            r.findings << make(Finding::Warning, QStringLiteral("%1 of %2 steps have fewer than six points in the last, exponential part of the current: no D there.").arg(few).arg(d.steps.size()),
+                               QStringLiteral("Sample evenly in time towards the end of a step, not logarithmically."));
         if (none > 0)
             r.findings << make(Finding::Warning, QStringLiteral("In %1 of %2 steps the current does not end as one exponential (plus a constant): no D there.").arg(none).arg(d.steps.size()),
                                QStringLiteral("Hold each step until the current has fallen to about 1 % of its start."));

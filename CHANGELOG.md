@@ -49,7 +49,7 @@ Voltammetry:
 GITT, PITT, chronocoulometry, charge-discharge:
 
 - GITT: a particle radius is now used as volume/area = r/3, with the solution for a sphere. D was up to 9 times too large when a radius was entered (0.7.0 to 0.8.1). Slab or sphere must be chosen when a length is entered.
-- GITT: right start of the pulse when the rest is sampled coarsely. PITT: a residual current is fitted with the decay.
+- GITT: right start of the pulse when the rest is sampled coarsely. PITT: a residual current is fitted with the decay; steps sampled logarithmically are fitted, too, or the program says that the end of the step has too few points.
 - Chronocoulometry: pre-step and residual current of the blank; the first sample of an integrated current no longer counts 1.5 times (adsorbed amount too large before).
 - Charge-discharge: ESR from the straight start of a curved discharge; no energy efficiency for potentials below 0 V.
 - Uncertainties for ESR, the efficiencies, lowest and highest D; more complete ones for D, Qdl and the adsorbed amount.
@@ -57,6 +57,8 @@ GITT, PITT, chronocoulometry, charge-discharge:
 
 Window:
 
+- Impedance: the first result is the polarisation resistance with its ± (for a circuit that ends in a capacitance or open diffusion, its resistances), not the deviation of the fit.
+- An unnamed series is headed "5 files", not by the name of its first file.
 - The legend of a plot no longer covers a curve: it moves to a free place, or the plot gets head room.
 - A note that applies to several files is given once, with the files named.
 - Electron transfer and double-layer capacitance: files with oxidation negative are drawn turned round, as the note says.

@@ -91,6 +91,7 @@ public:
     echem::Result result() const;
     void setRunIncomplete(bool incomplete);
     QString sample() const;              // the sample's name (typed, else the first file's name)
+    QString dataName() const;            // for the headline and the report: as sample(), but "4 files" for an unnamed series
     void setSample(const QString &name);
     // the cell's electrodes as Set up records them ("Na | Na", "Li | Li", ...): a run of ours sets the page's cell type
     virtual void setElectrodes(const QString &electrodes) { Q_UNUSED(electrodes); }
