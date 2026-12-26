@@ -1,6 +1,10 @@
 # Versions
 
-LibreEchem, LibreCycler and DTA Converter share one version number.
+LibreEchem and DTA Converter share one version number.
+
+## 0.8.0
+
+- LibreCycler has its own repository from version 0.8.0: https://github.com/ohlincha/librecycler. An installed LibreCycler stays as it is.
 
 ## 0.7.50 (25 December 2026)
 

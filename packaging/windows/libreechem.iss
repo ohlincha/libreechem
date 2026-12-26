@@ -41,11 +41,10 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 [Files]
 Source: "..\..\dist\LibreEchem\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
-; Up to 0.7.1 this installer also carried LibreCycler; it now has its own (librecycler.iss). Remove the old copy and links.
+; Up to 0.7.1 this installer also carried LibreCycler; it now has its own. Remove the old copy; the desktop link stays (it may be that of the new one).
 [InstallDelete]
 Type: files; Name: "{app}\LibreCycler.exe"
 Type: files; Name: "{group}\LibreCycler.lnk"
-Type: files; Name: "{autodesktop}\LibreCycler.lnk"
 
 [Icons]
 Name: "{group}\LibreEchem"; Filename: "{app}\LibreEchem.exe"

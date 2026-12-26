@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(LibreEchem VERSION 0.7.50 LANGUAGES CXX)
+project(LibreEchem VERSION 0.8.0 LANGUAGES CXX)
 
 # LibreEchem: open software for electrochemistry. So far: DTA Converter (Gamry .DTA -> Excel/CSV).
 # Layout:  src/core  data files and their export (Qt Core): shared with the coming LibreEchem program
@@ -25,12 +25,11 @@ add_library(echem_core STATIC ${CORE_SOURCES})
 target_include_directories(echem_core PUBLIC src)
 target_link_libraries(echem_core PUBLIC Qt6::Core)
 if(WIN32)
-  target_link_libraries(echem_core PUBLIC setupapi iphlpapi advapi32)
+  target_link_libraries(echem_core PUBLIC setupapi advapi32)
 else()
   if(APPLE)   # the USB thermometer
     target_link_libraries(echem_core PUBLIC "-framework IOKit" "-framework CoreFoundation")
   endif()
-  # libpcap is loaded at run time (dlopen) for listening to the cycler; no build-time dependency
   target_link_libraries(echem_core PUBLIC ${CMAKE_DL_LIBS})
 endif()
 
@@ -38,8 +37,6 @@ add_executable(dtaconvert src/cli/main.cpp)
 target_link_libraries(dtaconvert PRIVATE echem_core)
 add_executable(echemcheck src/cli/check.cpp src/cli/checkextra.cpp)
 target_link_libraries(echemcheck PRIVATE echem_core)
-add_executable(cyclecheck src/cli/cyclecheck.cpp)
-target_link_libraries(cyclecheck PRIVATE echem_core)
 add_executable(g1010probe src/cli/g1010probe.cpp)
 target_link_libraries(g1010probe PRIVATE echem_core)
 add_executable(g1010run src/cli/g1010run.cpp)
@@ -65,25 +62,6 @@ if(LIBREECHEM_GUI)
   if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(libreechem PRIVATE -Wno-missing-field-initializers)   # View{...}, Series{...} leave the rest default
   endif()
-  # LibreCycler: battery cycling; shares the core and the plot, theme and number formatting with LibreEchem
-  file(GLOB CYCLER_SOURCES CONFIGURE_DEPENDS src/cycler/*.cpp src/cycler/*.h)
-  qt_add_executable(librecycler WIN32 MACOSX_BUNDLE ${CYCLER_SOURCES} src/app/instrumentmenu.h src/app/plot.cpp src/app/plot.h src/app/sispinbox.cpp src/app/sispinbox.h src/app/theme.cpp
-                    src/app/theme.h src/app/thermo.cpp src/app/thermo.h src/app/format.cpp src/app/format.h)
-  qt_add_resources(librecycler cyclericon PREFIX "/" BASE resources/cycler FILES resources/cycler/icon.png)
-  set(CYCLER_THEME resources/theme.qss resources/chevron.png
-      resources/fonts/Inter-Regular.ttf resources/fonts/Inter-Medium.ttf resources/fonts/Inter-SemiBold.ttf
-      resources/fonts/Inter-Bold.ttf resources/fonts/JetBrainsMono-Regular.ttf resources/fonts/JetBrainsMono-SemiBold.ttf)
-  qt_add_resources(librecycler cyclertheme PREFIX "/" BASE resources FILES ${CYCLER_THEME})
-  file(GLOB CYCLER_HELP CONFIGURE_DEPENDS src/cycler/help/*.html)
-  qt_add_resources(librecycler cyclerhelp PREFIX "/help" BASE src/cycler/help FILES ${CYCLER_HELP})
-  target_link_libraries(librecycler PRIVATE echem_core Qt6::Widgets Qt6::Network)
-  add_executable(librecycler-cli src/cli/cyclerremote.cpp src/cycler/remoteclient.h)   # drives the open window
-  target_link_libraries(librecycler-cli PRIVATE Qt6::Core Qt6::Network)
-  target_include_directories(librecycler-cli PRIVATE src)
-  set_target_properties(librecycler PROPERTIES OUTPUT_NAME LibreCycler)
-  if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-    target_compile_options(librecycler PRIVATE -Wno-missing-field-initializers)
-  endif()
 endif()
 
 include(cmake/Install.cmake)
@@ -106,14 +84,7 @@ if(LIBREECHEM_GUI)   # the windows themselves (without a screen)
                    resources/fonts/Inter-Regular.ttf resources/fonts/Inter-Medium.ttf resources/fonts/Inter-SemiBold.ttf
                    resources/fonts/Inter-Bold.ttf resources/fonts/JetBrainsMono-Regular.ttf resources/fonts/JetBrainsMono-SemiBold.ttf)
   target_link_libraries(test_echemwindow PRIVATE echem_core Qt6::Widgets Qt6::Network Qt6::Test)
-  set(CYCLER_WINDOW ${CYCLER_SOURCES})
-  list(FILTER CYCLER_WINDOW EXCLUDE REGEX "/main\\.cpp$")
-  add_executable(test_cyclerwindow tests/gui/test_cyclerwindow.cpp ${CYCLER_WINDOW} src/app/instrumentmenu.h src/app/plot.cpp src/app/plot.h
-                 src/app/sispinbox.cpp src/app/sispinbox.h src/app/theme.cpp src/app/theme.h src/app/thermo.cpp src/app/thermo.h src/app/format.cpp src/app/format.h)
-  target_link_libraries(test_cyclerwindow PRIVATE echem_core Qt6::Widgets Qt6::Network Qt6::Test)
-  qt_add_resources(test_cyclerwindow testcyclericon PREFIX "/" BASE resources/cycler FILES resources/cycler/icon.png)
-  qt_add_resources(test_cyclerwindow testcyclertheme PREFIX "/" BASE resources FILES ${CYCLER_THEME})
-  foreach(name test_echemwindow test_cyclerwindow)
+  foreach(name test_echemwindow)
     target_compile_definitions(${name} PRIVATE TEST_DATA="${CMAKE_CURRENT_SOURCE_DIR}/tests/data")
     if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
       target_compile_options(${name} PRIVATE -Wno-missing-field-initializers)

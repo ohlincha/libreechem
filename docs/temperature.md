@@ -20,17 +20,3 @@
    The numbers are made again from the column on reading (`temperatureMean`, measure.h): header, plot and findings agree.
    Points or records with a reading for less than 90 % of them: plot, table and findings say for how many.
 5. Without a reading during the step neither column nor header lines are written: the file is as before.
-6. LibreCycler: the readings go with their times (computer's clock, UTC) into `temperature.csv` in the recording folder:
-   time, °C, place, the sensor's name, its key (`echemcheck --thermometers` lists the keys), the probes' values as sent.
-7. A record takes the reading nearest in time, at most 60 s away; the cycler's clock is moved to the computer's by the
-   smallest delay (arrival minus the cycler's time) heard around that hour (`BtsListener::data`).
-   A jump between the cycler's time and the test time (a clock set, summer time, a pause) ends that: records beyond it
-   have no temperature unless one of them was heard without delay (`BtsListener::madeAt`). The same for a file whose clock
-   is neither the cycler's nor the computer's, and for times that came twice because the computer's clock was set back.
-   After a restart the records from the cycler's files have their times from there (`CyclerData::atMs`), and the readings
-   come back from `temperature.csv`: a running test keeps its temperatures.
-   One sensor for a whole test, never two mixed (`TemperatureLog::best`): one at the cell before one in the room, of
-   several the one with readings for most of the records. Its place is that of the last
-   reading, so a corrected place counts for all of a running test (LibreEchem: for all of a running step).
-8. They are saved in the column `Temperature (°C)` of LibreCycler's record, with the place and the sensor's name in the
-   lines above the table. A test with temperatures of its own keeps them.

@@ -7,7 +7,6 @@ Open software for electrochemistry: measure with a potentiostat, analyse, and ge
 | Program | For |
 |---|---|
 | **LibreEchem** | Potentiostats: measurement (Gamry Interface 1010E) and analysis |
-| **LibreCycler** | Battery cyclers: live view and analysis (Neware) → [its own page](docs/librecycler.md) |
 | **DTA Converter** | Gamry .DTA files to Excel and CSV |
 
 ## Install
@@ -17,7 +16,7 @@ Open software for electrochemistry: measure with a potentiostat, analyse, and ge
 | System | File |
 |---|---|
 | Windows 10, 11 | `…-Windows-x64-Setup.exe` (no administrator rights needed) |
-| Windows 7 | `…-Windows7-x64-Setup.exe` (LibreEchem, LibreCycler) |
+| Windows 7 | `…-Windows7-x64-Setup.exe` (LibreEchem) |
 | macOS 12 or later | `…-macOS-universal.dmg`. First start: open it once, then *System Settings ▸ Privacy & Security ▸ Open Anyway* |
 | Debian 13, Ubuntu 24.04 | `.deb`, or `sudo apt install libreechem` from the [APT repository](https://ohlincha.github.io/apt) |
 
@@ -90,6 +89,8 @@ Qt 6.2 or later and CMake 3.21 or later:
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build build && ctest --test-dir build
 ```
 
-[What is new](CHANGELOG.md) · [For scripts and AI assistants](AGENTS.md) · [Neware message format](protocols/neware-bts.md)
+[What is new](CHANGELOG.md)
+
+LibreCycler (battery cyclers) has its own repository: https://github.com/ohlincha/librecycler
 
 C. André Ohlin, Umeå University. MIT licence.
