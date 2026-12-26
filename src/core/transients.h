@@ -91,6 +91,7 @@ struct GcdCycle {
     double irDrop = kNaN, esr = kNaN, esrErr = 0;    // V, Ω
     bool esrFit = false;                 // extrapolated from a straight stretch (else the first point)
     double ce = kNaN, ee = kNaN;         // coulombic and energy efficiency (0..1); no energy efficiency (NaN) below 0 V
+    double qErr = 0;                     // of the discharge, relative: its end is known to a sample interval
     double ceErr = 0;                    // relative, of both: each step's ends are known to a sample interval
 };
 struct GcdSegment {
@@ -106,6 +107,7 @@ struct GcdDetail {
     // self-discharge: the first open-circuit rest after a charge or hold
     int restSeg = -1;
     double v0 = kNaN, vEnd = kNaN, restS = kNaN;   // V at the start and end of the rest, its length
+    double vErr = 0;                     // V: the noise of one reading during the rest
     double vRetention = kNaN;            // vEnd / v0
     double dropPerHour = kNaN;           // V/h over the rest's first hour (or all of it)
     double leakage = kNaN;               // A, current at the end of a constant-voltage hold

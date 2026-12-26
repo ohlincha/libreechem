@@ -969,6 +969,11 @@ Result chargeDischarge(const GcdInput &in, GcdDetail *detail) {
             else if (x.last > x.first) q += y[x.first] * (c.t[x.first + 1] - c.t[x.first]);
             return q;
         };
+        auto endError = [&](const GcdSegment &x) {   // one interval, evenly distributed
+            const int points = x.last - x.first;
+            return points > 0 ? 1 / (points * std::sqrt(12.0)) : 1.0;
+        };
+        cy.qErr = endError(g);
         cy.qDischarge = charge(g, false);
         cy.eDischarge = charge(g, true);
         if (cy.charge >= 0) {
@@ -981,10 +986,6 @@ Result chargeDischarge(const GcdInput &in, GcdDetail *detail) {
             for (const GcdSegment *x : {&ch, &g})
                 for (int k = x->first; k <= x->last; ++k) lo = std::min(lo, c.v[k]), hi = std::max(hi, c.v[k]);
             if (lo > -0.05 * (hi - lo) && cy.eCharge > 0) cy.ee = cy.eDischarge / cy.eCharge;
-            auto endError = [&](const GcdSegment &x) {   // one interval, evenly distributed
-                const int points = x.last - x.first;
-                return points > 0 ? 1 / (points * std::sqrt(12.0)) : 1.0;
-            };
             cy.ceErr = std::hypot(endError(ch), endError(g));
         }
         Line l;
@@ -1018,8 +1019,46 @@ Result chargeDischarge(const GcdInput &in, GcdDetail *detail) {
                 const rg::Line part = rg::fitLine(c.t, c.v, from, from + (end - from) / 2);
                 const double at = std::hypot(first.sd / std::sqrt(double(first.n)),
                                              first.slopeErr * (0.5 * (c.t[from] + c.t[end]) - tPrev));
-                const double bend = end - from >= 8 ? std::abs(part.at(tPrev) - vAt) : 0;
+                // (its own scatter counts, too: a bend may cancel against the noise)
+                const double bend = end - from >= 8 ? std::hypot(part.at(tPrev) - vAt, part.sd / std::sqrt(double(part.n)),
+                                                                 part.slopeErr * (0.25 * (3 * c.t[from] + c.t[end]) - tPrev)) : 0;
                 vErr = std::sqrt(at * at + first.sd * first.sd + 16.0 / 9 * bend * bend);   // sd: the point before the switch
+                if (end < g.last) {   // the discharge is curved: a parabola over half as much again, instead of the line
+                    const int to = std::min(g.last, end + (end - from) / 2);
+                    const double mid = 0.5 * (c.t[from] + c.t[to]), half = 0.5 * (c.t[to] - c.t[from]);
+                    double A[3][4] = {}, I[3][3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}}, ss = 0;
+                    auto basis = [&](double t, double *b) { const double u = (t - mid) / half; b[0] = 1, b[1] = u, b[2] = u * u - 1.0 / 3; };
+                    double b[3];
+                    for (int k = from; k <= to; ++k) {
+                        basis(c.t[k], b);
+                        for (int q = 0; q < 3; ++q) {
+                            for (int z = 0; z < 3; ++z) A[q][z] += b[q] * b[z];
+                            A[q][3] += b[q] * c.v[k];
+                        }
+                    }
+                    for (int q = 0; q < 3; ++q) {
+                        const double w = A[q][q];
+                        for (int z = 0; z < 4; ++z) A[q][z] /= w;
+                        for (int z = 0; z < 3; ++z) I[q][z] /= w;
+                        for (int r2 = 0; r2 < 3; ++r2) {
+                            if (r2 == q) continue;
+                            const double f = A[r2][q];
+                            for (int z = 0; z < 4; ++z) A[r2][z] -= f * A[q][z];
+                            for (int z = 0; z < 3; ++z) I[r2][z] -= f * I[q][z];
+                        }
+                    }
+                    for (int k = from; k <= to; ++k) {
+                        basis(c.t[k], b);
+                        ss += std::pow(c.v[k] - b[0] * A[0][3] - b[1] * A[1][3] - b[2] * A[2][3], 2);
+                    }
+                    basis(tPrev, b);
+                    const double s2 = ss / std::max(1, to - from - 2), line = vAt;
+                    double var = 0;
+                    for (int q = 0; q < 3; ++q)
+                        for (int z = 0; z < 3; ++z) var += b[q] * I[q][z] * b[z] * s2;
+                    vAt = b[0] * A[0][3] + b[1] * A[1][3] + b[2] * A[2][3];
+                    vErr = std::sqrt(var + s2 + (line - vAt) * (line - vAt) / 9);   // a third of the step: the next term
+                }
                 cy.esrFit = true;
             }
             cy.irDrop = vPrev - vAt;
@@ -1040,6 +1079,9 @@ Result chargeDischarge(const GcdInput &in, GcdDetail *detail) {
         d.vEnd = c.v[g.last];
         d.restS = c.t[g.last] - c.t[g.first];
         d.vRetention = d.v0 != 0 ? d.vEnd / d.v0 : kNaN;
+        double ss = 0;   // the noise of a reading, from the second differences (the decay itself drops out)
+        for (int k = g.first + 2; k <= g.last; ++k) ss += std::pow(c.v[k] - 2 * c.v[k - 1] + c.v[k - 2], 2) / 6;
+        d.vErr = std::sqrt(ss / (g.last - g.first - 1));
         // the drop over the first hour (or the whole rest if shorter)
         const double tEnd = std::min(c.t[g.first] + 3600, c.t[g.last]);
         int kEnd = g.first;
@@ -1149,12 +1191,13 @@ Result chargeDischarge(const GcdInput &in, GcdDetail *detail) {
                                        .arg(last.capIntegral, 0, 'g', 3).arg((last.capIntegral / cap - 1) * 100, 0, 'f', 0));
         } else {
             d.retention = good.size() > 1 ? last.qDischarge / first.qDischarge : kNaN;
-            r.values << Quantity{QStringLiteral("Discharge capacity (last cycle)"), QStringLiteral("mAh"), last.qDischarge / 3.6, 0};
+            r.values << Quantity{QStringLiteral("Discharge capacity (last cycle)"), QStringLiteral("mAh"), last.qDischarge / 3.6, last.qDischarge / 3.6 * last.qErr};
             if (mass > 0)
-                r.values << Quantity{QStringLiteral("Specific discharge capacity (last cycle)"), QStringLiteral("mAh/g"), last.qDischarge / 3.6 / mass, 0};
+                r.values << Quantity{QStringLiteral("Specific discharge capacity (last cycle)"), QStringLiteral("mAh/g"), last.qDischarge / 3.6 / mass, last.qDischarge / 3.6 / mass * last.qErr};
             r.findings << make(Finding::Note,
                                QStringLiteral("The discharge is not a straight line (r² = %1): battery-like or pseudocapacitive. "
-                                              "The capacity is given; a capacitance from such a curve means little.")
+                                              "The capacity is given; a capacitance from such a curve means little. Its ± is one sample "
+                                              "interval at the end; the accuracy of the current and the mass comes on top.")
                                    .arg(linear, 0, 'f', 3));
         }
         if (std::isfinite(last.esr)) {
@@ -1194,7 +1237,8 @@ Result chargeDischarge(const GcdInput &in, GcdDetail *detail) {
                                    QStringLiteral("Lower the upper voltage limit or check the electrolyte's stability window."));
         }
         if (std::isfinite(d.retention)) r.values << Quantity{QStringLiteral("Retention (last / first cycle)"), QStringLiteral("%"), d.retention * 100,
-                                 capacitive ? d.retention * 100 * std::hypot(last.capErr / last.cap, first.capErr / first.cap) : 0};
+                                 d.retention * 100 * (capacitive ? std::hypot(last.capErr / last.cap, first.capErr / first.cap)
+                                                                 : std::hypot(last.qErr, first.qErr))};
         r.values << Quantity{QStringLiteral("Cycles"), QString(), double(good.size()), 0};
         for (int k : good) {
             const GcdSegment &g = d.segs[d.cycles[k].discharge];
@@ -1210,8 +1254,9 @@ Result chargeDischarge(const GcdInput &in, GcdDetail *detail) {
     }
     if (d.restSeg >= 0) {
         const bool main = r.values.isEmpty();
-        r.values << Quantity{QStringLiteral("Voltage retention"), QStringLiteral("%"), d.vRetention * 100, 0};
-        r.values << Quantity{QStringLiteral("Voltage after the rest"), QStringLiteral("V"), d.vEnd, 0};
+        r.values << Quantity{QStringLiteral("Voltage retention"), QStringLiteral("%"), d.vRetention * 100,
+                             100 * d.vErr / std::abs(d.v0) * std::hypot(1.0, d.vRetention)};
+        r.values << Quantity{QStringLiteral("Voltage after the rest"), QStringLiteral("V"), d.vEnd, d.vErr};
         r.values << Quantity{QStringLiteral("Length of the rest"), QStringLiteral("h"), d.restS / 3600, 0};
         if (std::isfinite(d.dropPerHour)) r.values << Quantity{QStringLiteral("Voltage drop, first hour"), QStringLiteral("mV/h"), d.dropPerHour * 1e3, 0};
         if (std::isfinite(d.leakage)) r.values << scaled(QStringLiteral("Leakage current (end of hold)"), d.leakage, 0, QStringLiteral("A"));

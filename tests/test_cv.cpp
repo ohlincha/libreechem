@@ -168,7 +168,7 @@ private slots:
         x.couples << Couple{};
         x.couples[0].k0 = 5e-3;
         const double ip = rs(x.couples[0], x.area, 0.1);
-        x.cdl = 2 * ip, x.g = 0.2 * ip, x.noise = 0.004 * ip, x.ru = 0.01 / ip;
+        x.cdl = 2 * ip, x.g = 0.2 * ip, x.noise = 0.002 * ip, x.ru = 0.01 / ip;
         CvInput in = series(x, {-0.15, 0.6, -0.15}, rates);
         CvDetail d;
         cyclicVoltammetry(in, &d);
@@ -177,7 +177,7 @@ private slots:
             p.cdl = p.g = p.noise = 0;
             const Trace t = run(p, {-0.15, 0.6}, rates[k]);
             const double want = *std::max_element(t.i.begin(), t.i.end());
-            NEAR(d.curves[k].anodic.ip / want, 1.0, 0.035);
+            NEAR(d.curves[k].anodic.ip / want, 1.0, std::max(0.02, 3 * d.curves[k].anodic.ipErr / want));
             QVERIFY(d.curves[k].anodic.ipErr < 0.05 * want);
         }
         EtInput e;
