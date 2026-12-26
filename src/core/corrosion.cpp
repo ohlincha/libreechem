@@ -244,16 +244,23 @@ double signChange(const QVector<double> &e, const QVector<double> &j, int a, int
 }
 
 // true when the file counts cathodic currents as positive: the current is negative at the high end of the potential and
-// positive at the low end. In the usual convention (ASTM G3) a polarisation curve can only do the opposite.
-bool cathodicPositive(const QVector<double> &e, const QVector<double> &i, int a, int b) {
+// positive at the low end. In the usual convention (ASTM G3) a polarisation curve can only do the opposite. A long scan
+// may reach only little below Ecorr, and a cyclic polarisation may start at or above it (fromEcorr): then the negative
+// current grows with the potential, which the usual convention cannot do either.
+bool cathodicPositive(const QVector<double> &e, const QVector<double> &i, int a, int b, bool fromEcorr = false) {
     double lo = INFINITY, hi = -INFINITY;
     for (int k = a; k <= b; ++k) lo = std::min(lo, e[k]), hi = std::max(hi, e[k]);
-    QVector<double> low, high;
+    QVector<double> low, lowest, high;
     for (int k = a; k <= b; ++k) {
         if (e[k] < lo + 0.2 * (hi - lo)) low << i[k];
+        if (e[k] < lo + 0.03 * (hi - lo)) lowest << i[k];
         if (e[k] > hi - 0.2 * (hi - lo)) high << i[k];
     }
-    return median(low) > 0 && median(high) < 0;
+    const double top = median(high);
+    if (!(top < 0)) return false;
+    if (median(low) > 0) return true;
+    if (hi - lo > 0.4 && lowest.size() >= 3 && median(lowest) > 0) return true;
+    return fromEcorr && !lowest.isEmpty() && top < 3 * std::min(0.0, median(lowest));
 }
 Finding turnedRound() {
     return make(Finding::Note, QStringLiteral("The file counts the cathodic current as positive; its sign was turned round (anodic positive, ASTM G3)."));
@@ -509,13 +516,18 @@ struct CorrFit {
         return std::pow(10, eta * p[2]) - c;
     }
 };
-CorrFit fitCorrosion(const QVector<double> &x, const QVector<double> &y, double sc, CorrFit start, CorrFit::Kind kind, double e0) {
+// rho: the share of the diffusion limit when it is given instead of fitted (kind Plain then)
+CorrFit fitCorrosion(const QVector<double> &x, const QVector<double> &y, double sc, CorrFit start, CorrFit::Kind kind, double e0, double rho = 0) {
     CorrFit f = start;
     f.kind = kind;
     f.ok = false;
     f.n = int(x.size());
     if (f.n < kind + 2) return f;
-    auto model = [sc, kind](const QVector<double> &p, double e) {
+    auto model = [sc, kind, rho](const QVector<double> &p, double e) {
+        if (rho > 0) {
+            const double q[5] = {p[0], p[1], p[2], p[3], std::log10(rho)};
+            return std::asinh(std::pow(10, q[1]) * CorrFit::relative(q, CorrFit::Mixed, e) / (2 * sc));
+        }
         return std::asinh(std::pow(10, p[1]) * CorrFit::relative(p.constData(), kind, e) / (2 * sc));
     };
     if (kind == CorrFit::Mixed && !(f.p[4] > -1.5)) f.p[4] = -0.5;
@@ -586,12 +598,18 @@ Reach branchReach(const Points &b, double ecorr, int s, double noise) {
         x << eta, y << std::log10(b.j[k] * s), se << noise / kLn10 / std::sqrt(b.n[k]);
     }
     if (s > 0) {
-        double peak = -INFINITY, after = INFINITY, sd = 0;
+        // the deepest fall behind any peak: the current may rise above the active peak again (transpassive, pitting). Two
+        // neighbours must have fallen, or the last one: one low point alone is not a passive film
+        double top = -INFINITY, topSd = 0, peak = 0, sd = 0, fall = 0, after = 0;
         for (int k = 0; k < x.size(); ++k) {
-            if (y[k] > peak) peak = y[k], after = INFINITY, sd = se[k];
-            else after = std::min(after, y[k]);
+            if (y[k] > top) {
+                top = y[k], topSd = se[k];
+                continue;
+            }
+            const double both = k + 1 < x.size() ? std::max(y[k], y[k + 1]) : y[k];
+            if (both - top < fall) fall = both - top, after = std::min(y[k], both), peak = top, sd = topSd;
         }
-        if (after - peak < std::min(-0.1, -6 * sd)) {
+        if (fall < std::min(-0.1, -6 * sd)) {
             r.fallsTo = std::pow(10, after - peak);
             for (int k = 0; k < x.size() && !std::isfinite(r.eta); ++k)
                 if (y[k] > peak - 0.3) r.eta = std::max(0.015, k ? x[k - 1] : x[k]);
@@ -701,7 +719,7 @@ Result tafel(const TafelInput &in, TafelDetail *detail) {
         r.findings << make(Finding::Warning,
                            QStringLiteral("The anodic current falls to %1 of its peak as the potential rises: the metal passivates. "
                                           "icorr and the slopes come from the cathodic branch and the anodic one up to %2 above Ecorr; "
-                                          "they do not describe the passive metal.").arg(up.fallsTo, 0, 'f', 2).arg(mv(up.eta)),
+                                          "they do not describe the passive metal.").arg(up.fallsTo, 0, 'g', 2).arg(mv(up.eta)),
                            QStringLiteral("For the passive behaviour record a cyclic polarisation."));
     if (up.second)
         r.findings << make(Finding::Note, QStringLiteral("More than %1 above Ecorr the anodic current rises again (pitting or another reaction); "
@@ -800,6 +818,71 @@ Result tafel(const TafelInput &in, TafelDetail *detail) {
             }
         }
     }
+    // The cell resistance is not known: the same part of the curve is fitted with each resistance that the scan allows. It is
+    // smaller than the smallest slope dE/dj of the whole curve. What the values change by, weighted by how well each
+    // resistance describes the points, is part of their uncertainty. The values themselves stay those without a correction.
+    double ruMax = 0;   // Ω·cm²
+    if (fit.ok && in.ruOhm <= 0) {
+        ruMax = INFINITY;
+        for (int s : {1, -1}) {
+            for (int a = 0; a + 2 < wide.e.size(); ++a) {
+                QVector<double> u, v;
+                for (int k = a; k < wide.e.size() && (wide.e[k] - wide.e[a] <= 0.040 || u.size() < 3); ++k)
+                    if ((wide.e[k] - d.ecorr0) * s > 0) u << wide.e[k], v << wide.j[k];
+                if (u.size() < 3 || u.last() - u.first() < 0.02) continue;
+                const Line l = fitLine(u, v);
+                if (l.slope > 3 * l.slopeErr) ruMax = std::min(ruMax, 1 / (l.slope - l.slopeErr));
+            }
+        }
+        const Points fine = binned(d.e, d.j, 0.002);
+        QVector<double> x0, j0, y;
+        for (int k = 0; k < fine.e.size(); ++k)
+            if (fine.e[k] - d.ecorr0 <= upTo + 1e-9 && d.ecorr0 - fine.e[k] <= downTo + 1e-9) x0 << fine.e[k], j0 << fine.j[k], y << toY(fine.j[k]);
+        QVector<CorrFit> tried;
+        double least = INFINITY;
+        for (int q = 0; q < 10 && std::isfinite(ruMax); ++q) {
+            QVector<double> x = x0;
+            for (int k = 0; k < x.size(); ++k) x[k] -= 0.1 * q * ruMax * j0[k];
+            const CorrFit f = fitCorrosion(x, y, scale, tried.isEmpty() ? fit : tried.last(), fit.kind, d.ecorr0);
+            if (f.ok) tried << f, least = std::min(least, f.ssr);
+            else if (!q) break;
+        }
+        double sum = 0, off[5] = {};
+        for (const CorrFit &f : tried) {
+            const double w = std::exp(-0.5 * (f.ssr - least) / std::max(least, 1e-12) * std::max(1, f.n - f.kind));
+            sum += w;
+            for (int k = 0; k < fit.kind; ++k) off[k] += w * std::pow(f.p[k] - tried[0].p[k], 2);
+        }
+        double grow[5];
+        for (int k = 0; k < fit.kind; ++k) grow[k] = sum > 0 && fit.cov[k][k] > 0 ? std::sqrt(1 + off[k] / sum / fit.cov[k][k]) : 1;
+        for (int a = 0; a < fit.kind; ++a)
+            for (int b = 0; b < fit.kind; ++b) fit.cov[a][b] *= grow[a] * grow[b];
+    }
+    // βc with a diffusion limit that the curve may hide: over the inner part of the cathodic branch, where hydrogen evolution
+    // counts least, the equation is fitted with a series of limits. The slopes of those that describe the points about as
+    // well (0.5 % is allowed for what the equation leaves out) are part of the uncertainty of βc.
+    if (fit.ok && (fit.kind == CorrFit::Plain || (fit.kind == CorrFit::Mixed && (down.second || fit.p[3] < 1 / 0.18)))) {
+        const Points fine = binned(d.e, d.j, 0.002);
+        const double inner = std::max(0.045, 0.6 * downTo);
+        QVector<double> x, y;
+        for (int k = 0; k < fine.e.size(); ++k)
+            if (fine.e[k] - d.ecorr0 <= upTo + 1e-9 && d.ecorr0 - fine.e[k] <= inner + 1e-9) x << fine.e[k], y << toY(fine.j[k]);
+        QVector<CorrFit> tried;
+        double least = INFINITY;
+        for (double g = -4; g < 1.1; g += 0.5) {
+            const CorrFit f = fitCorrosion(x, y, scale, tried.isEmpty() ? fit : tried.last(), CorrFit::Plain, d.ecorr0, std::pow(10, g));
+            if (f.ok) tried << f, least = std::min(least, f.ssr);
+        }
+        double sum = 0, off = 0;
+        for (const CorrFit &f : tried) {
+            const double w = std::exp(-0.5 * (f.ssr - least) / (least / std::max(1, f.n - f.kind) + f.n * 2.5e-5));
+            sum += w, off += w * std::max(0.0, std::pow(f.p[3] - fit.p[3], 2) - 2 * f.cov[3][3]);
+        }
+        const double v = fit.cov[3][3], grow = sum > 0 && v > 0 ? std::sqrt(1 + off / sum / v) : 1;
+        for (int k = 0; k < fit.kind; ++k) fit.cov[3][k] *= grow, fit.cov[k][3] *= grow;
+    }
+    // the reaction further out has a small share in the part that is fitted, too: 5 % of βc
+    if (fit.ok && down.second && fit.kind != CorrFit::Limited) fit.cov[3][3] += std::pow(0.05 * fit.p[3], 2);
     d.bvOk = fit.ok;
     // a cathodic slope this large belongs to a diffusion limit, not to a reaction
     auto noSlope = [&](double bc) { return bc > (down.second ? 0.2 : 0.4); };
@@ -911,7 +994,8 @@ Result tafel(const TafelInput &in, TafelDetail *detail) {
                            QStringLiteral("The curve is not simple Butler–Volmer kinetics (diffusion, passivation or iR). Treat "
                                           "icorr as an estimate within a factor of a few."));
     // a slope is given only when the curve fixes it
-    const bool baFlat = useBv && fit.p[2] + 2 * fit.err(2) < 1 / 0.4, baKnown = baErr < 0.3 * ba && !baFlat, bcFlat = useBv && noSlope(bc), bcKnown = bcErr < 0.3 * bc && !bcFlat;
+    const bool baFlat = useBv && fit.p[2] + 2 * fit.err(2) < 1 / 0.4, baKnown = baErr < 0.3 * ba && !baFlat, bcFlat = useBv && noSlope(bc), 
+               bcKnown = bcErr < (down.second || bc > 0.18 ? 0.12 : 0.3) * bc && !bcFlat && !(down.second && useBv && fit.kind != CorrFit::Mixed);
     if (baFlat)
         r.findings << make(Finding::Warning, QStringLiteral("The anodic current hardly rises with the potential: the metal is passive at Ecorr. icorr is the "
                                                             "passive current; there is no anodic Tafel slope."),
@@ -936,7 +1020,10 @@ Result tafel(const TafelInput &in, TafelDetail *detail) {
         double imax = 0;
         for (int k = 0; k <= end; ++k) imax = std::max(imax, std::abs(c.i[k]));
         r.findings << make(Finding::Note,
-                           QStringLiteral("No ohmic correction. Each 1 Ω of cell resistance shifts the ends of the curve by up to %1.").arg(mv(imax)),
+                           QStringLiteral("No ohmic correction. Each 1 Ω of cell resistance shifts the ends of the curve by up to %1.").arg(mv(imax)) +
+                               (useBv && std::isfinite(ruMax) && ruMax > 0
+                                    ? QStringLiteral(" The ± allows for up to %1 Ω, as far as the curve does.").arg(ruMax / d.area, 0, 'g', 2)
+                                    : QString()),
                            QStringLiteral("Enter the cell resistance from an impedance spectrum's high-frequency intercept."));
     }
     d.rate = corrosionRate(icorr, in.ew, in.density);
@@ -1137,14 +1224,16 @@ Result cyclicPolarisation(const CycPolInput &in, CycPolDetail *detail) {
         return done();
     }
     d.area = areaOf(in.areaCm2, c.meta, &r.findings);
-    for (int k = 0; k < n; ++k) d.e << c.v[k], d.j << c.i[k] / d.area;
-    d.apex = firstSweepEnd(d.e, 0.005);
+    d.apex = firstSweepEnd(c.v, 0.005);
+    const bool turned = cathodicPositive(c.v, c.i, 0, d.apex, true);
+    for (int k = 0; k < n; ++k) d.e << c.v[k], d.j << (turned ? -c.i[k] : c.i[k]) / d.area;
     if (!(d.e[d.apex] > d.e[0] + 0.01) ||
         !std::all_of(d.e.cbegin(), d.e.cend(), [](double value) { return std::isfinite(value); })) {
         r.findings << make(Finding::Stop, QStringLiteral("The scan goes down first: a cyclic polarisation scans up (anodic) and back."),
                            QStringLiteral("Start near Eoc and scan in the positive direction."));
         return done();
     }
+    if (turned) r.findings << turnedRound();
     d.apexE = d.e[d.apex];
     d.apexJ = d.j[d.apex];
     const bool reverse = d.apex < n - 6;

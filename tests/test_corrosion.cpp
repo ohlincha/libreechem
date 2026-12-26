@@ -179,6 +179,82 @@ private slots:
         QVERIFY2(!std::isfinite(quantity(p, "Anodic").value) && says(p, "passive"), qPrintable(dump(p)));
         QVERIFY2(std::abs(quantity(p, "Rp").value / m.rp() - 1) < 0.05, qPrintable(dump(p)));
     }
+    // active, passive, then transpassive above the active peak: the fall in between is still a passivation
+    void transpassiveKeepsThePassivation() {
+        for (double noise : {0.0, 0.01, 0.05})
+            for (double last : {0.7, 1.4}) {   // ends in the passive range, or beyond the active peak
+                PolModel m;
+                m.ea = -0.5, m.i0 = 1e-4, m.ba = 0.060, m.bc = 0.120, m.epass = m.ea + 0.12, m.ipass = 1e-5;
+                m.from = -0.25, m.to = last, m.step = 0.002, m.noise = noise;
+                Curve c = m.curve();
+                for (int k = 0; k < c.v.size(); ++k) c.i[k] += 1e-5 * std::pow(10, (c.v[k] - (m.ea + 0.9)) / 0.1);
+                TafelDetail d;
+                const Result r = tafel({c, 1.0, 0, 27.92, 7.87}, &d);
+                bool passive = false, rises = false;
+                for (const Finding &f : r.findings) passive |= f.text.contains("passivates"), rises |= f.text.contains("rises again");
+                QVERIFY2(passive && !rises, qPrintable(QString("%1 %2").arg(noise).arg(last)));
+                QVERIFY2(d.fitAbove < 0.12, qPrintable(QString::number(d.fitAbove)));
+                QVERIFY2(std::abs(d.icorr / m.icorr() - 1) < 0.08, qPrintable(QString::number(d.icorr / m.icorr())));
+            }
+    }
+    // one low point on an active branch is no passivation
+    void oneLowPointIsNotPassive() {
+        PolModel m;
+        m.step = 0.005;
+        Curve c = m.curve();
+        c.i[80] *= 0.3;
+        for (const Finding &f : tafel({c, 1.0, 0, 27.92, 7.87}).findings) QVERIFY(!f.text.contains("passivates"));
+    }
+    // the cell resistance is not entered: the ± covers what it does to the values; without a resistance it stays small
+    void unknownResistanceIsInTheUncertainty() {
+        for (double ru : {0.0, 60.0}) {
+            PolModel m;
+            m.i0 = 1e-5, m.ru = ru, m.noise = 0.01, m.from = -0.15, m.to = 0.15;
+            TafelDetail d;
+            tafel({m.curve(), 1.0, 0, 27.92, 7.87}, &d);
+            QVERIFY(d.bvOk);
+            QVERIFY2(std::abs(d.ba - m.ba) < 2.5 * d.baErr, qPrintable(QString("%1 ± %2").arg(d.ba).arg(d.baErr)));
+            QVERIFY2(std::abs(d.icorr - m.icorr()) < 2.5 * d.icorrErr, qPrintable(QString("%1 ± %2").arg(d.icorr).arg(d.icorrErr)));
+            if (!ru) QVERIFY2(d.baErr < 0.08 * d.ba, qPrintable(QString::number(d.baErr / d.ba)));
+        }
+    }
+    // files with the cathodic current positive: the cyclic polarisation, also one that starts at Ecorr, and a long scan
+    void usSignOfLongAndCyclicScans() {
+        PolModel m;
+        m.epass = m.ea - 0.1, m.ipass = 1e-6, m.bc = 0.1, m.step = 0.002, m.to = 0.9;
+        for (double from : {-0.1, 0.0, 0.01}) {
+            m.from = from;
+            Curve up = m.curve(), c = up;
+            const double pit = m.ecorr() + 0.6;
+            for (int k = 0; k < c.v.size(); ++k) c.i[k] += c.v[k] > pit ? 1e-6 * std::pow(10, (c.v[k] - pit) / 0.05) : 0;
+            const int n = int(c.v.size());
+            for (int k = n - 2; k > 0; --k) c.v << c.v[k], c.i << c.i[k] * (c.v[k] > pit - 0.2 ? 1.5 : 0.9), c.t << c.t.last() + 1;
+            Curve us = c;
+            for (double &i : us.i) i = -i;
+            CycPolInput a, b;
+            a.curve = c, b.curve = us, a.areaCm2 = b.areaCm2 = 1;
+            CycPolDetail da, db;
+            const Result ra = cyclicPolarisation(a, &da), rb = cyclicPolarisation(b, &db);
+            bool ta = false, tb = false;
+            for (const Finding &f : ra.findings) ta |= f.text.contains("turned round");
+            for (const Finding &f : rb.findings) tb |= f.text.contains("turned round");
+            QVERIFY2(!ta && tb, qPrintable(QString::number(from)));
+            QVERIFY(std::isfinite(da.ebreak) && da.passive && db.passive);
+            QCOMPARE(db.ebreak, da.ebreak); QCOMPARE(db.ipass, da.ipass); QCOMPARE(db.erp, da.erp);
+        }
+        PolModel t;
+        t.from = -0.1, t.to = 0.9, t.epass = t.ea + 0.12, t.ipass = 1e-5, t.us = true;
+        TafelDetail d;
+        tafel({t.curve(), 1.0, 0, 27.92, 7.87}, &d);
+        QVERIFY(std::isfinite(d.ecorr0) && std::abs(d.ecorr0 - t.ecorr()) < 0.003);
+        for (double e : {-0.35, -0.02}) {   // a scan of the cathodic side alone in the usual convention stays as it is
+            PolModel k;
+            k.from = e, k.to = e + 0.3 > 0 ? -0.001 : -0.05, k.jlim = 1e-4, k.step = 0.0005;
+            CycPolInput in;
+            in.curve = k.curve();
+            for (const Finding &f : cyclicPolarisation(in).findings) QVERIFY(!f.text.contains("turned round"));
+        }
+    }
     void diffusionLimitedCathode() {
         PolModel m;   // oxygen reduction limited by diffusion, then hydrogen evolution
         m.i0 = 30e-6, m.jlim = 30e-6, m.eher = m.ea - 0.21, m.iher = 60e-6, m.noise = 0.003;
