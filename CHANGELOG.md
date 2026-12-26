@@ -2,6 +2,18 @@
 
 LibreEchem and DTA Converter share one version number.
 
+## 0.8.2
+
+Corrosion (Tafel, polarisation resistance): numbers that could be wrong before are now right, or the program says what the curve does not fix.
+
+- Tafel: only the part of the curve that the corrosion equation describes is fitted. A passivating anode, a diffusion-limited cathode (also with hydrogen evolution after it, or with coarse steps) and an unnoticed cell resistance no longer distort icorr, Ecorr and the slopes; the plot shows the fit over the part used. A current that levels off is fitted with its limit, and βc is that of the reaction before it.
+- A slope that the curve does not fix is not given; the program says so and what to do.
+- Files that count the cathodic current as positive are recognised and turned round, with a note (Tafel and polarisation resistance).
+- Polarisation resistance: the current is fitted against the potential, not the reverse. With a noisy current Rp came out too low and icorr too high.
+- Ecorr from a noisy crossing is no longer drawn to the start of the scan, a single stray point at the end no longer moves it, and it has an uncertainty.
+- The Tafel lines start where the reverse reaction is below 2 % of the current (they started 30 mV from Ecorr, which made icorr from the lines about 15 % low for slopes of 120 mV/decade).
+- All values have an uncertainty, also when only the Tafel lines are used (icorr, Ecorr and the corrosion rate showed ± 0); it includes what the values change by over a shorter part of the curve.
+
 ## 0.8.1
 
 - `libreechem-cli --remote COMMAND`: the open window from the command line, every control and menu entry by name, answers in JSON (`libreechem-cli --help`).

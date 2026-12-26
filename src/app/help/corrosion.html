@@ -15,13 +15,21 @@ the ends of a Tafel curve by the current times one ohm.</li>
 <h3>Calculation</h3>
 <ul>
 <li><b>Tafel</b>: the current changes sign at Ecorr. Near Ecorr (to ±250 mV) the Butler–Volmer (Stern–Geary) equation
-i = icorr·(10<sup>η/βa</sup> − 10<sup>−η/βc</sup>) is fitted to all points [1, 2], in a scale that is linear near Ecorr
-and logarithmic further out, so both branches count. Separately, the widest straight stretch of log|i| against E on each
-branch (from 30 mV, at least 40 mV long, r² ≥ 0.995) gives the classic Tafel lines; where they cross is a second
-icorr [5]. A cathodic branch that levels off (diffusion-limited oxygen reduction) is fitted with βc = ∞.
-Uncertainties (k = 1) from the fit.</li>
-<li><b>Polarisation resistance</b>: Rp is the slope dE/di at i = 0 (straight line over ±10 mV) times the area, less
-the cell resistance [3]. icorr = B/Rp with B = βa·βc / (2.303 (βa + βc)) [1], from Tafel slopes you enter or B itself.</li>
+i = icorr·(10<sup>η/βa</sup> − 10<sup>−η/βc</sup>) is fitted [1, 2], in a scale that is linear near Ecorr
+and logarithmic further out, so both branches count. A cathodic current that levels off is fitted with a limiting current
+i<sub>lim</sub>: the cathodic term is divided by 1 + i/i<sub>lim</sub> (mixed control), or βc = ∞ when it is limited already at Ecorr. Only the
+part of the curve that this equation describes is used: not past the point where the anodic current falls (passivation), nor
+where a second reaction adds to a branch (hydrogen evolution below an oxygen plateau, pitting), nor where the points leave
+the fit by more than 3 % and their noise. A note gives the part used; the plot shows the fit there. Separately, the widest
+straight stretch of log|i| against E on each branch (from where the reverse reaction is below 2 % of the current, at least
+40 mV long, r² ≥ 0.995) gives the classic Tafel lines; where they cross is a second icorr [5].
+Uncertainties (k = 1) from the fit, what the values change by over a part shorter by 30 %, and for icorr half its difference
+from the Tafel lines. A slope the curve does not fix (± above 30 %, or a flat branch) is not given.</li>
+<li><b>Sign</b>: anodic currents are positive (ASTM G3). A file with positive currents at the low end of the potential and
+negative ones at the high end counts them the other way; the sign is turned round, with a note.</li>
+<li><b>Polarisation resistance</b>: Rp is the slope dE/di at i = 0 over ±10 mV, times the area, less
+the cell resistance [3]. The current carries the noise, so i is fitted as a function of E (a line, with square and cubic
+terms when the data show them); Ecorr is where that curve passes zero. icorr = B/Rp with B = βa·βc / (2.303 (βa + βc)) [1], from Tafel slopes you enter or B itself.</li>
 <li><b>Corrosion rate</b> (ASTM G102 [6]): CR (mm/year) = 3.27·10<sup>−3</sup> · icorr (µA/cm²) · EW / ρ, with EW the
 equivalent weight and ρ the density. For a pure metal EW = molar mass / electrons per atom (iron to Fe²⁺: 27.92;
 copper to Cu²⁺: 31.77; aluminium: 8.99). For an alloy EW = 1 / Σ(n<sub>i</sub> f<sub>i</sub> / W<sub>i</sub>) over its
@@ -39,7 +47,8 @@ E = E∞ + A·e<sup>−t/τ</sup> fitted to the whole record; sudden drops that 
 <ul>
 <li>Scan rates above 1 mV/s; scans that do not pass Ecorr or reach too little either side of it.</li>
 <li>Tafel regions shorter than one decade; slopes outside 20–300 mV/decade; the fit and the Tafel lines disagreeing by
-more than a factor of 2; an anodic branch that passivates.</li>
+more than a factor of 2; an anodic branch that passivates or is passive at Ecorr;
+a scan of less than about ±100 mV, which fixes Rp but hardly icorr and the slopes.</li>
 <li>Rp depending on the window used; a cell resistance that is a large part of the slope; B not given.</li>
 <li>No passive region; breakdown without positive hysteresis (transpassive dissolution or oxygen evolution, not
 pitting); a loop that stays open; Erp at or below Ecorr.</li>
