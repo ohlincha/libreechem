@@ -99,6 +99,7 @@ Shape suggestCircuit(const Spectrum &s);
 // The fits, the Kramers-Kronig check and the DRT leave these points out: weighted by 1/|Z|, one of them with a small |Z|
 // would outweigh all the others together.
 QVector<int> strayPoints(const Spectrum &s);
+int distinctFrequencies(const QVector<double> &freq);   // repeats (within 1 %) counted once
 Spectrum withoutPoints(const Spectrum &s, const QVector<int> &leaveOut);
 
 // Starting values from the spectrum's shape (high-frequency intercept, arc width, the frequency of the arc's top).

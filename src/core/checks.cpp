@@ -57,10 +57,11 @@ Findings checkSpectrum(const EisData &e, const KkResult &kk) {
     }
     const auto [fminIt, fmaxIt] = std::minmax_element(s.freq.begin(), s.freq.end());
     const double fmin = *fminIt, fmax = *fmaxIt;
-    if (n < 10)
-        out << make(Finding::Warning, QStringLiteral("Only %1 points.").arg(n),
+    const int distinct = distinctFrequencies(s.freq);
+    if (distinct < 10)
+        out << make(Finding::Warning, (distinct < n ? QStringLiteral("Only %1 different frequencies.") : QStringLiteral("Only %1 points.")).arg(distinct),
                     QStringLiteral("Measure at least 5 points per decade over the frequency range."));
-    else if (fmax > fmin && n / std::log10(fmax / fmin) < 4.5)
+    else if (fmax > fmin && distinct / std::log10(fmax / fmin) < 4.5)
         out << make(Finding::Note, QStringLiteral("Fewer than 5 points per decade."),
                     QStringLiteral("Use 5–10 points per decade so arcs are well defined for fitting."));
 

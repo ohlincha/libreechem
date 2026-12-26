@@ -109,9 +109,10 @@ Result distributionOfRelaxationTimes(const DrtInput &in, DrtDetail *detail) {
         return r;
     };
     const Spectrum &s0 = in.data.s;
-    if (s0.freq.size() < 8) {
-        r.findings << make(Finding::Stop, QStringLiteral("The spectrum has %1 points: a distribution of relaxation times needs at least 8.")
-                                              .arg(s0.freq.size()),
+    const int distinct = distinctFrequencies(s0.freq);
+    if (distinct < 8) {
+        r.findings << make(Finding::Stop, QStringLiteral("The spectrum has %1 different frequencies: a distribution of relaxation times needs at least 8.")
+                                              .arg(distinct),
                            QStringLiteral("Measure from 1 MHz (or the highest frequency the cell allows) to 0.1 Hz or lower, "
                                           "10 points per decade."));
         return done();
@@ -136,7 +137,7 @@ Result distributionOfRelaxationTimes(const DrtInput &in, DrtDetail *detail) {
     d.fmin = fmin, d.fmax = fmax;
     const int n = int(fq.size());
     const double decades = std::log10(fmax / fmin);
-    d.perDecade = decades > 0 ? (n - 1) / decades : 0;
+    d.perDecade = decades > 0 ? (distinctFrequencies(fq) - 1) / decades : 0;   // repeats add no resolution
     if (d.leftOut > 0)
         r.findings << make(Finding::Note, QStringLiteral("%1 points at the ends of the spectrum fail the Kramers–Kronig check or "
                                                          "show the cables; the DRT uses %2 to %3.").arg(d.leftOut).arg(hz(fmin), hz(fmax)));

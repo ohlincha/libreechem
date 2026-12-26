@@ -370,6 +370,16 @@ Shape suggestCircuit(const Spectrum &all) {
 
 // ------------------------------------------------------------------ stray points
 
+int distinctFrequencies(const QVector<double> &freq) {
+    QVector<double> f = freq;
+    std::sort(f.begin(), f.end());
+    int k = 0;
+    double first = 0;
+    for (double x : f)
+        if (k == 0 || x > first * 1.01) ++k, first = x;
+    return k;
+}
+
 Spectrum withoutPoints(const Spectrum &s, const QVector<int> &leaveOut) {
     if (leaveOut.isEmpty()) return s;
     Spectrum o;
@@ -1206,7 +1216,8 @@ namespace {
 KkResult linKKused(const Spectrum &s, const Spectrum &all, const QVector<int> &strays) {
     KkResult out;
     const int n = int(s.freq.size());
-    if (n < 6) return out;
+    const int nf = distinctFrequencies(s.freq);   // a repeated frequency says nothing new about the shape
+    if (nf < 6) return out;
     double fmin = s.freq[0], fmax = s.freq[0];
     for (double f : s.freq) {
         fmin = std::min(fmin, f);
@@ -1216,7 +1227,7 @@ KkResult linKKused(const Spectrum &s, const Spectrum &all, const QVector<int> &s
     for (int i = 0; i < n; ++i)
         if (!(s.freq[i] > 0) || !std::isfinite(s.z[i].real()) || !std::isfinite(s.z[i].imag())) return out;
     const double tmin = 1 / (2 * kPi * fmax), tmax = 1 / (2 * kPi * fmin);
-    const int mMax = std::min(80, n / 2);   // at most one element per two points: more would follow any noise
+    const int mMax = std::min(80, nf / 2);   // at most one element per two frequencies: more would follow any noise
     const int mStart = std::min(mMax, std::max(3, int(std::ceil(2 * std::log10(fmax / fmin)))));
     // fit with m RC elements; mu = 1 - (sum of negative weights / sum of positive ones)
     auto fitM = [&](int m, double shift, QVector<double> *x, double *mu) {
@@ -1295,7 +1306,7 @@ KkResult linKKused(const Spectrum &s, const Spectrum &all, const QVector<int> &s
     // at M = 11 and none at M = 12). So the search goes on to at least 2.5 elements per decade (at most one per three
     // points): still far too few to follow noise
     const double decades = std::log10(fmax / fmin);
-    mStop = std::max(mStop, std::min(std::max(3, n / 3), int(std::ceil(2.5 * decades))));
+    mStop = std::max(mStop, std::min(std::max(3, nf / 3), int(std::ceil(2.5 * decades))));
     // Points that still fail: the same numbers of elements with the grid moved by a fraction of its spacing. An inductive
     // loop (a second sharp time constant, with a negative weight) measured with 5-6 points per decade otherwise fails by
     // up to 4 % without any error in it; moving the grid adds no element that could follow drift.

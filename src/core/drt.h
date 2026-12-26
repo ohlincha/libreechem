@@ -43,7 +43,7 @@ struct DrtDetail {
     double rPol = kNaN, rPolErr = 0;   // Ω, the area under γ
     QVector<DrtPeak> peaks;            // by τ, short first
     double fmin = kNaN, fmax = kNaN;   // the range used
-    double perDecade = kNaN;           // measured points per decade
+    double perDecade = kNaN;           // measured frequencies per decade (repeats counted once)
     int leftOut = 0;                   // end points left out (Kramers–Kronig)
     KkResult kk;
 };
