@@ -64,6 +64,7 @@
 #include <QTextBrowser>
 #include <QTimer>
 #include <QStyle>
+#include <QStyledItemDelegate>
 #include <QVBoxLayout>
 
 using namespace echem;
@@ -127,6 +128,18 @@ QColor levelColor(Finding::Level l) {
 }
 const QString k1010 = QStringLiteral("gamry-1010e");   // its entry in the instrument menu
 }  // namespace
+
+// The style sheet's margin beside a cell's text is not in the height Qt works out for a wrapped text: a name that just
+// fitted without it got one line and an ellipsis
+class WrapDelegate : public QStyledItemDelegate {
+public:
+    using QStyledItemDelegate::QStyledItemDelegate;
+    QSize sizeHint(const QStyleOptionViewItem &o, const QModelIndex &i) const override {
+        QStyleOptionViewItem narrow = o;
+        if (o.rect.width() > 60) narrow.rect.setWidth(o.rect.width() - 20);
+        return QStyledItemDelegate::sizeHint(narrow, i);
+    }
+};
 
 // Quantity and value: the value takes what it needs, at most 60 % of the table, whatever the window's size
 class ResultTable : public QTableWidget {
@@ -232,6 +245,7 @@ MainWindow::MainWindow() {
     results_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
     results_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Fixed);
     results_->setWordWrap(true);
+    results_->setItemDelegate(new WrapDelegate(results_));
     results_->setTextElideMode(Qt::ElideNone);
     results_->verticalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
     results_->setEditTriggers(QAbstractItemView::NoEditTriggers);

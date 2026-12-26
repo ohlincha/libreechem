@@ -983,6 +983,7 @@ Result cyclicVoltammetry(const CvInput &in, CvDetail *detail) {
         r.findings << make(Finding::Stop, QStringLiteral("Every scan rate is overloaded at a peak: nothing to report."),
                            QStringLiteral("Measure again with a higher current range (or a smaller electrode)."));
         if (detail) *detail = d;
+        r.findings = joinRepeated(r.findings);
         return r;
     }
     const int nu = int(order.size());   // curves used
@@ -1403,6 +1404,7 @@ Result cyclicVoltammetry(const CvInput &in, CvDetail *detail) {
         r.findings << make(Finding::Stop, QStringLiteral("No peak found in any voltammogram."),
                            QStringLiteral("A peak needs the current to fall again before the vertex: extend the potential range."));
     if (detail) *detail = d;
+    r.findings = joinRepeated(r.findings);
     return r;
 }
 

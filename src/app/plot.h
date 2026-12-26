@@ -78,6 +78,15 @@ private:
     bool usable(const QPointF &p, bool right = false) const;
     double tyAxis(double v, bool right) const { return right && m_rightLinear ? v : ty(v); }
     void bounds();
+    struct Legend {   // where each entry goes, and how much of the data lies under it
+        struct Entry { const Series *s; QPoint at; };
+        QVector<Entry> entries;
+        QSizeF size;
+        QPointF at;
+        int hits = 0;
+        double rowHeight = 0;   // of the entries side by side
+    };
+    Legend legend() const;
     double px(double x) const;
     double py(double y, bool right = false) const;
     struct ViewBounds {

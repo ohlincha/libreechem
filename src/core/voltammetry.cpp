@@ -50,6 +50,7 @@ Result doubleLayerCapacitance(const CdlInput &in, CdlDetail *detail) {
     CdlDetail d;
     auto done = [&]() {
         if (detail) *detail = d;
+        r.findings = joinRepeated(r.findings);
         return r;
     };
     if (in.curves.isEmpty()) {
@@ -82,6 +83,7 @@ Result doubleLayerCapacitance(const CdlInput &in, CdlDetail *detail) {
     for (int k = 0; k < in.curves.size(); ++k) {
         const bool neg = oxidationNegative(in.curves[k]);
         turned += neg;
+        d.turned << neg;
         const Curve c = neg ? turnedRound(in.curves[k]) : in.curves[k];
         const double rate = rateOf(in.curves, in.rates, k);
         // the last cycle with both directions (the first one carries the start-up transient)
@@ -278,6 +280,7 @@ Result electronTransfer(const EtInput &in, EtDetail *detail) {
     ci.tempC = in.tempC;
     CvDetail cd;
     const Result cr = cyclicVoltammetry(ci, &cd);
+    for (const CvCurveDetail &x : cd.curves) d.turned << x.turned;
     for (const Finding &x : cr.findings)
         if (x.level == Finding::Stop || x.text.contains(QStringLiteral("turned round")) || x.text.contains(QStringLiteral("largest peak is not the same")))
             r.findings << x;
@@ -744,6 +747,7 @@ Result pulseVoltammetry(const PulseInput &in, PulseDetail *detail) {
     PulseDetail d;
     auto done = [&]() {
         if (detail) *detail = d;
+        r.findings = joinRepeated(r.findings);
         return r;
     };
     const int nf = int(in.files.size());

@@ -64,6 +64,7 @@ Result conductivityTemperature(const ArrheniusInput &in, ArrheniusDetail *detail
     ArrheniusDetail d;
     auto done = [&]() {
         if (detail) *detail = d;
+        r.findings = joinRepeated(r.findings);
         return r;
     };
     const int n = int(in.spectra.size());

@@ -231,6 +231,7 @@ protected:
         for (const QString &e : errors_) result_.findings << stop(e);
         return !data_.isEmpty() && errors_.isEmpty();
     }
+    virtual bool turned(int) const { return false; }   // the analysis turned this curve round: shown so
     View curvesView(const QString &empty, double eMark = kNaN) const {
         View v = view(QStringLiteral("Voltammograms"), QStringLiteral("Potential (V vs. the reference used)"), QStringLiteral("Current"), empty);
         double imax = 0;
@@ -243,7 +244,7 @@ protected:
             const Curve &c = data_[k];
             Plot::Series ser = series(kPalette[k % kPalette.size()], true, false,
                                       QStringLiteral("%1 mV/s").arg((std::isfinite(rs[k]) ? rs[k] : scanRateOf(c)) * 1e3, 0, 'g', 3));
-            for (int j = 0; j < c.v.size(); ++j) ser.pts << QPointF(c.v[j], c.i[j] * s.f);
+            for (int j = 0; j < c.v.size(); ++j) ser.pts << QPointF(c.v[j], (turned(k) ? -c.i[j] : c.i[j]) * s.f);
             v.series << ser;
         }
         if (std::isfinite(eMark) && imax > 0)
@@ -404,6 +405,7 @@ public:
                                             data_.isEmpty() ? kNaN : data_.first().meta.areaCm2));
         return l;
     }
+    bool turned(int k) const override { return d_.turned.value(k); }
     QVector<View> views() const override {
         const QString empty = QStringLiteral("Add voltammograms at several scan rates");
         View cv = curvesView(empty, d_.eMid);
@@ -502,6 +504,7 @@ public:
         if (dlog_->value() > -10.4) l << QStringLiteral("D = %1 cm²/s").arg(std::pow(10.0, dlog_->value()), 0, 'g', 3);
         return l;
     }
+    bool turned(int k) const override { return d_.turned.value(k); }
     QVector<View> views() const override {
         const QString empty = QStringLiteral("Add voltammograms of one couple at several scan rates");
         View cv = curvesView(empty);

@@ -12,6 +12,29 @@ bool blocks(const Findings &f) {
     return std::any_of(f.begin(), f.end(), [](const Finding &x) { return x.level == Finding::Stop; });
 }
 
+Findings joinRepeated(const Findings &f) {
+    const QString colon = QStringLiteral(": ");
+    Findings out;
+    QVector<QStringList> names;   // of each finding in out
+    QStringList rest;
+    for (const Finding &x : f) {
+        const int c = int(x.text.indexOf(colon));
+        const QString name = c > 0 ? x.text.left(c) : QString(), text = c > 0 ? x.text.mid(c + 2) : x.text;
+        int k = 0;
+        while (k < out.size() && !(c > 0 && !names[k].isEmpty() && rest[k] == text && out[k].level == x.level && out[k].advice == x.advice)) ++k;
+        if (k == out.size()) {
+            out << x;
+            names << (c > 0 ? QStringList{name} : QStringList());
+            rest << text;
+        } else if (!names[k].contains(name)) {
+            names[k] << name;
+        }
+    }
+    for (int k = 0; k < out.size(); ++k)
+        if (names[k].size() > 1) out[k].text = names[k].join(QStringLiteral(", ")) + colon + rest[k];
+    return out;
+}
+
 QString levelName(Finding::Level l) {
     switch (l) {
     case Finding::Note: return QStringLiteral("Note");

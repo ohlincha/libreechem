@@ -20,6 +20,8 @@ struct Finding {
 using Findings = QVector<Finding>;
 bool blocks(const Findings &f);
 QString levelName(Finding::Level l);
+// "a.csv: text", "b.csv: text" (same level, text and advice) become one finding "a.csv, b.csv: text"
+Findings joinRepeated(const Findings &f);
 
 // The spectrum itself: Kramers-Kronig residuals, AC current size, cable limits at both ends, overloads, settings.
 Findings checkSpectrum(const EisData &e, const KkResult &kk);

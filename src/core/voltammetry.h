@@ -20,6 +20,7 @@ struct CdlInput {
 struct CdlDetail {
     QVector<double> rate, ia, ic;   // V/s; A at eMid on the anodic and cathodic sweep
     QVector<int> cycle;             // the cycle used per curve
+    QVector<bool> turned;           // per input curve: oxidation is negative in the file, turned round here
     double eMid = kNaN, eLo = kNaN, eHi = kNaN;
     double slopeA = kNaN, slopeC = kNaN;          // F: dia/dv and −dic/dv
     double cdl = kNaN, cdlErr = 0, r2 = kNaN, intercept = kNaN;   // from (ia − ic)/2 against v
@@ -45,6 +46,7 @@ struct EtInput {
 };
 struct EtDetail {
     QVector<double> rate, epa, epc, ipa, ipc, dEp;   // per curve; dEp corrected for i·Ru (V)
+    QVector<bool> turned;         // per input curve: oxidation is negative in the file, turned round here
     QVector<double> psi, k0;      // Nicholson per curve (NaN outside its range)
     QVector<double> ksRate;       // Laviron per curve, s⁻¹
     EtRegime regime = EtRegime::Auto;

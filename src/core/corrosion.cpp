@@ -1511,6 +1511,7 @@ Result rotatingDisc(const RdeInput &in, RdeDetail *detail) {
     RdeDetail d;
     auto done = [&]() {
         if (detail) *detail = d;
+        r.findings = joinRepeated(r.findings);
         return r;
     };
     struct Row {

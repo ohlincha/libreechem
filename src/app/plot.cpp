@@ -181,6 +181,76 @@ void Plot::bounds() {
     m_y1 = d;
     m_right0 = rightLo;
     m_right1 = rightHi;
+    // the legend lies on a curve wherever it is put: head room for it above the data
+    if (m_equal || !m_cat.isEmpty()) return;
+    updateMargins();
+    const Legend leg = legend();
+    const double part = leg.rowHeight / area().height();
+    if (leg.hits == 0 || part > 0.3) return;
+    m_y1 += (m_y1 - m_y0) * part / (1 - part);
+    m_right1 += (m_right1 - m_right0) * part / (1 - part);
+}
+
+// One row (more when it would be wider than the plot) in the corner with no data under it, top left first; else one entry
+// below the other; else the place with the fewest data.
+Plot::Legend Plot::legend() const {
+    const QRectF r = area();
+    const QFontMetrics fm(font());
+    const int room = std::max(60, int(r.width()) - 8);
+    Legend best;
+    for (bool column : {false, true}) {
+        Legend l;
+        int x = 0, lw = 0, rows = 0;
+        for (const Series &s : m_s) {
+            if (s.label.isEmpty()) continue;
+            const int w = fm.horizontalAdvance(s.label) + 46;
+            if (x > 0 && (column || x + w - 6 > room)) x = 0, ++rows;
+            l.entries.push_back({&s, QPoint(x, rows * 22)});
+            x += w;
+            lw = std::max(lw, x);
+        }
+        if (l.entries.isEmpty()) return l;
+        ++rows;
+        lw = std::min(lw, room + 6);
+        l.size = QSizeF(lw - 6, 8 + 22 * rows);
+        l.rowHeight = column ? best.rowHeight : l.size.height();
+        if (column && (l.entries.size() < 2 || l.size.height() > 0.6 * r.height())) break;
+        const QPointF corners[4] = {r.topLeft(), QPointF(r.right() - l.size.width(), r.top()),
+                                    QPointF(r.left(), r.bottom() - l.size.height()),
+                                    QPointF(r.right() - l.size.width(), r.bottom() - l.size.height())};
+        for (const QPointF &c : corners) {
+            const QRectF box(c, l.size);
+            l.at = c;
+            l.hits = 0;
+            for (const Series &s : m_s) {
+                if (!s.label.isEmpty() && m_hidden.contains(s.label)) continue;
+                QPointF prev;
+                bool havePrev = false;
+                for (const QPointF &q : s.pts) {
+                    if (!usable(q, s.rightAxis)) {
+                        havePrev = false;
+                        continue;
+                    }
+                    const QPointF z(px(q.x()), py(q.y(), s.rightAxis));
+                    if (box.contains(z)) {
+                        ++l.hits;
+                    } else if (s.line && havePrev) {   // a line crossing the box between two points
+                        const int steps = std::min(200, int(QLineF(prev, z).length() / 4));
+                        for (int k = 1; k < steps; ++k)
+                            if (box.contains(prev + (z - prev) * (double(k) / steps))) {
+                                ++l.hits;
+                                break;
+                            }
+                    }
+                    prev = z;
+                    havePrev = true;
+                }
+            }
+            if (best.entries.isEmpty() || l.hits < best.hits) best = l;
+            if (l.hits == 0) return best;
+        }
+    }
+    return best;
 }
 
 void Plot::anchorView() {
@@ -419,7 +489,9 @@ void Plot::paintEvent(QPaintEvent *) {
             const QPointF q = s.pts[i];
             if (!usable(q, s.rightAxis) || s.text[i].isEmpty()) continue;
             p.setPen(fg);
-            p.drawText(QPointF(px(q.x()) + 10, py(q.y(), s.rightAxis) + 18), s.text[i]);
+            // right of the point, left of it at the edge of the plot
+            const double x = px(q.x()), w = p.fontMetrics().horizontalAdvance(s.text[i]);
+            p.drawText(QPointF(x + 10 + w > r.right() ? x - 10 - w : x + 10, py(q.y(), s.rightAxis) + 18), s.text[i]);
         }
         const bool asPoints = !s.markers && s.line && showPoints();   // Settings ▸ Show measured points
         if (!s.markers && !asPoints) continue;
@@ -484,68 +556,18 @@ void Plot::paintEvent(QPaintEvent *) {
         p.drawEllipse(z, 7, 7);
     }
     p.setClipping(false);
-    // legend on a box, in the corner with the fewest data under it (top left when that is free); entries wrap onto
-    // more rows when one row would be wider than the plot (never cut at its edge)
-    struct Entry { const Series *s; QPoint at; };
-    QVector<Entry> entries;
-    int lw = 0, rows = 0;
-    {
-        const int room = std::max(60, int(r.width()) - 8);
-        int x = 0;
-        for (const Series &s : m_s) {
-            if (s.label.isEmpty()) continue;
-            const int w = p.fontMetrics().horizontalAdvance(s.label) + 46;
-            if (x > 0 && x + w - 6 > room) x = 0, ++rows;
-            entries.push_back({&s, QPoint(x, rows * 22)});
-            x += w;
-            lw = std::max(lw, x);
-        }
-        if (!entries.isEmpty()) ++rows;
-        lw = std::min(lw, room + 6);
-    }
-    QPointF lo(r.left(), r.top());   // the legend's top left, less the inner margin
-    if (lw > 0) {
-        const QSizeF size(lw - 6, 8 + 22 * rows);
-        const QPointF corners[4] = {r.topLeft(), QPointF(r.right() - size.width(), r.top()),
-                                    QPointF(r.left(), r.bottom() - size.height()),
-                                    QPointF(r.right() - size.width(), r.bottom() - size.height())};
-        int bestHits = -1;
-        for (const QPointF &c : corners) {
-            const QRectF box(c, size);
-            int hits = 0;
-            for (const Series &s : m_s) {
-                QPointF prev;
-                bool havePrev = false;
-                for (const QPointF &q : s.pts) {
-                    if (!usable(q, s.rightAxis)) {
-                        havePrev = false;
-                        continue;
-                    }
-                    const QPointF z(px(q.x()), py(q.y(), s.rightAxis));
-                    if (box.contains(z)) ++hits;
-                    else if (s.line && havePrev) {   // a line crossing the box between two points
-                        const int steps = std::min(200, int(QLineF(prev, z).length() / 4));
-                        for (int k = 1; k < steps; ++k)
-                            if (box.contains(prev + (z - prev) * (double(k) / steps))) {
-                                ++hits;
-                                break;
-                            }
-                    }
-                    prev = z;
-                    havePrev = true;
-                }
-            }
-            if (bestHits < 0 || hits < bestHits) bestHits = hits, lo = c;
-            if (hits == 0) break;
-        }
+    // legend on a box, where no curve is (legend())
+    const Legend leg = legend();
+    const QPointF lo = leg.at;
+    if (!leg.entries.isEmpty()) {
         QColor box = bg;
         box.setAlphaF(0.88);
         p.setPen(Qt::NoPen);
         p.setBrush(box);
-        p.drawRoundedRect(QRectF(lo.x() + 4, lo.y() + 3, lw - 10, 22 * rows), 3, 3);
+        p.drawRoundedRect(QRectF(lo.x() + 4, lo.y() + 3, leg.size.width() - 4, leg.size.height() - 8), 3, 3);
     }
     m_legendHits.clear();
-    for (const Entry &e : entries) {
+    for (const Legend::Entry &e : leg.entries) {
         const Series &s = *e.s;
         const int lx = int(lo.x()) + 10 + e.at.x(), ly = int(lo.y()) + e.at.y();
         const bool hidden = m_hidden.contains(s.label);
