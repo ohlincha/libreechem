@@ -1646,6 +1646,7 @@ public:
         peaks.ring = true;
         peaks.size = 6;
         auto fmt = [](double x, char f, int p) { return std::isfinite(x) ? QString::number(x, f, p) : QStringLiteral("—"); };
+        auto height = [&](const CvPeak &p) { return p.found ? formatValue(Quantity{{}, {}, p.ip * 1e3, p.ipErr * 1e3}) : QStringLiteral("—"); };
         for (int r = 0; r < data_.size(); ++r) {
             const Curve &c = data_[r];
             const CvCurveDetail *cd = r < d.curves.size() ? &d.curves[r] : nullptr;
@@ -1673,9 +1674,9 @@ public:
                 tab.tableRows << QStringList{QString::number(rate(r) * 1e3, 'g', 4), displayName(c.meta.path),
                                              cd->cycle > 0 ? QString::number(cd->cycle) : QStringLiteral("—"),   // as the file numbers it
                                              cd->anodic.found ? fmt(cd->anodic.ep, 'f', 3) : QStringLiteral("—"),
-                                             cd->anodic.found ? fmt(cd->anodic.ip * 1e3, 'g', 4) : QStringLiteral("—"),
+                                             height(cd->anodic),
                                              cd->cathodic.found ? fmt(cd->cathodic.ep, 'f', 3) : QStringLiteral("—"),
-                                             cd->cathodic.found ? fmt(cd->cathodic.ip * 1e3, 'g', 4) : QStringLiteral("—"),
+                                             height(cd->cathodic),
                                              cd->anodic.found && cd->cathodic.found ? fmt((cd->anodic.ep - cd->cathodic.ep) * 1e3, 'f', 0)
                                                                                      : QStringLiteral("—")};
             }

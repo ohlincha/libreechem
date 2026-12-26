@@ -40,7 +40,7 @@ int main(int argc, char **argv) {
         c.alpha = kind == 0 ? 0.5 : U(0.4, 0.6);
         c.k0 = kind == 0 ? 10 : kind == 2 ? L(5e-4, 2e-3) : L(2e-3, 2e-2);
         x.couples << c;
-        const QVector<double> rates{0.02, 0.05, 0.1, 0.2, 0.5};
+        const QVector<double> rates{std::getenv("WIDE") ? 0.005 : 0.02, 0.05, 0.1, 0.2, std::getenv("WIDE") ? 1.0 : 0.5};
         const double lo = c.e0 - U(0.35, 0.45), hi = c.e0 + U(0.3, 0.45);
         const double ip1 = 2.69e5 * x.area * std::sqrt(c.D * 0.1) * c.c;
         if (!clean) {

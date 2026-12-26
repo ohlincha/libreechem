@@ -17,7 +17,9 @@ peaks.</li>
 <h3>Calculation</h3>
 <ul>
 <li>Peaks: the largest current above a straight baseline fitted to the flattest stretch before the peak's rise, in
-the last complete cycle (a warning if it differs from the cycle before by more than 5 %).</li>
+the last complete cycle (a warning if it differs from the cycle before by more than 5 %).
+The baseline and the foot of the wave are fitted together. The ± of a peak current covers the baseline, the noise and, for the
+return peak, the current that the first peak leaves behind; above 15 % there is a warning.</li>
 <li>A peak after another one (the return sweep, or a second couple) is measured above the earlier peak's decaying current,
 K/√(t − t<sub>0</sub>), fitted together with the sloping background on both sides of the vertex; the plot shows it as a curve.
 Turn the sweep 0.3 V or more past the peak.</li>

@@ -9,7 +9,7 @@ namespace echem {
 struct CvPeak {
     bool found = false;
     bool anodic = true;
-    double ep = kNaN;          // V
+    double ep = kNaN, epErr = 0;   // V
     double ip = kNaN;          // A above the baseline (positive for both directions)
     double ipErr = kNaN;       // A, 1 sigma: the baseline under the peak
     double iRaw = kNaN;        // A, the measured current at the peak

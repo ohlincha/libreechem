@@ -3,6 +3,8 @@
 #include <cstdio>
 
 #include "core/corrosion.h"
+#include "core/cv.h"
+#include "cvsim.h"
 #include "cycpolsim.h"
 
 using namespace echem;
@@ -65,9 +67,93 @@ static void cyclic() {
     }
 }
 
+// peak currents of calculated voltammograms, one scan rate each (5 to 1000 mV/s): error, and the truth within 2 sigma
+static void peaks(int N) {
+    const char *names[] = {"reversible", "quasi-reversible", "slow kinetics", "large capacitance", "sloping background", "drift",
+                           "noise 1 %", "noise 3 %", "second couple 0.35 V on", "second couple, noise 1 %", "5 mV steps, noise 1 %", "cell resistance", "all together"};
+    printf("%-26s %-4s %5s %8s %8s %7s %7s %6s\n", "case", "peak", "n", "median %", "90 % <", "1 sig", "2 sig", "none");
+    int total[2] = {0, 0}, in2[2] = {0, 0}, inE = 0;
+    for (int q = 0; q < 13; ++q) {
+        QVector<double> er[2];
+        int s1[2] = {0, 0}, s2[2] = {0, 0}, none[2] = {0, 0};
+        for (int z = 0; z < N; ++z) {
+            std::mt19937 g(1000 * q + z + 7);
+            auto U = [&](double a, double b) { return std::uniform_real_distribution<double>(a, b)(g); };
+            auto L = [&](double a, double b) { return std::exp(U(std::log(a), std::log(b))); };
+            cvsim::Cell x;
+            cvsim::Couple c;
+            const bool all = q == 12, two = q == 8 || q == 9;
+            c.D = L(4e-6, 1.5e-5), c.e0 = U(0.15, 0.25), c.k0 = q == 1 || all ? L(2e-3, 2e-2) : q == 2 ? L(2e-4, 2e-3) : 1, c.alpha = q == 1 || q == 2 ? U(0.4, 0.6) : 0.5;
+            x.couples << c;
+            const double v = L(0.005, 1), ip = 2.69e5 * x.area * std::sqrt(c.D * v) * c.c;
+            const double lo = c.e0 - U(0.3, 0.45), hi = c.e0 + (two ? 0.65 : U(0.3, 0.45));
+            if (two) {
+                cvsim::Couple c2 = c;
+                c2.e0 += 0.35, c2.c *= U(0.5, 1.5);
+                x.couples << c2;
+            }
+            x.cdl = (q == 3 ? U(0.5, 1.5) : U(0, 0.15)) * ip / v;
+            if (q == 4 || all) x.g = U(0.2, 1) * ip;
+            x.noise = (q == 6 || q == 9 || q == 10 || all ? 0.01 : q == 7 ? 0.03 : 0.002) * ip;
+            if (q == 11 || all) x.ru = U(5, 30) * 1e-3 / ip;
+            x.seed = unsigned(z + 1);
+            const double dE = q == 10 ? 0.005 : q % 2 ? 0.002 : 0.001;
+            cvsim::Trace a = cvsim::run(x, {lo, hi, lo}, v, dE);
+            if (q == 5 || all)
+                for (int k = 0; k < a.i.size(); ++k) a.i[k] += ip * 0.15 * k / a.i.size();
+            cvsim::Cell p = x;
+            p.couples = {c}, p.cdl = p.g = p.noise = 0;
+            const cvsim::Trace b = cvsim::run(p, {lo, hi, lo}, v, dE);
+            const int m = int(b.i.size()) / 2;
+            const cvsim::Trace t = cvsim::run(p, {lo, hi, lo}, v, dE, m);
+            int ka = 0, kc = m;
+            for (int k = 0; k <= m; ++k) if (b.i[k] > b.i[ka]) ka = k;
+            for (int k = m; k < b.i.size(); ++k) if (b.i[k] < b.i[kc]) kc = k;
+            const double truth[2] = {b.i[ka], t.i[kc] - b.i[kc]}, ep[2] = {b.e[ka], b.e[kc]};
+            CvDetail d;
+            cyclicVoltammetry({{cvsim::curve(a, v, x.area)}, {}, x.area, kNaN, 0, kNaN, 25}, &d);
+            for (int w = 0; w < 2; ++w) {
+                const QVector<CvPeak> &ps = w ? d.curves[0].peaksC : d.curves[0].peaksA;
+                const CvPeak *best = nullptr;
+                for (const CvPeak &r : ps)
+                    if (std::abs(r.ep - ep[w]) < 0.05 && (!best || std::abs(r.ep - ep[w]) < std::abs(best->ep - ep[w]))) best = &r;
+                if (!best) { ++none[w]; continue; }
+                const double e = std::abs(best->ip - truth[w]);
+                er[w] << 100 * e / truth[w];
+                if (!(x.ru > 0)) inE += std::abs(best->ep - ep[w]) < 2 * best->epErr; else ++inE;
+                s1[w] += e < best->ipErr, s2[w] += e < 2 * best->ipErr;
+                if (e > 2 * best->ipErr && std::getenv("SHOW"))
+                    printf("  %d.%d %s v %.3f err %+.1f %% +- %.1f %% level %d sep %.0f vertex %.0f mV\n", q, z, w ? "ipc" : "ipa", v, 100 * (best->ip / truth[w] - 1), 100 * best->ipErr / truth[w], best->flatBaseline, 1e3 * (ep[0] - ep[1]), 1e3 * (hi - ep[0]));
+            }
+        }
+        for (int w = 0; w < 2; ++w) {
+            std::sort(er[w].begin(), er[w].end());
+            const int n = int(er[w].size());
+            total[w] += n, in2[w] += s2[w];
+            if (n) printf("%-26s %-4s %5d %8.2f %8.2f %6.0f%% %6.0f%% %6d\n", names[q], w ? "ipc" : "ipa", n, er[w][n / 2], er[w][9 * (n - 1) / 10], 100.0 * s1[w] / n, 100.0 * s2[w] / n, none[w]);
+        }
+    }
+    printf("within 2 sigma: ipa %.1f %%, ipc %.1f %%, peak potentials (no cell resistance) %.1f %%\n", 100.0 * in2[0] / total[0], 100.0 * in2[1] / total[1], 100.0 * inE / (total[0] + total[1]));
+}
+
+static void files(const QStringList &names) {   // the peaks of given files, one scan rate each
+    CvInput in;
+    for (const QString &f : names) in.curves << loadPolarisation(f);
+    CvDetail d;
+    const Result r = cyclicVoltammetry(in, &d);
+    for (const CvCurveDetail &c : d.curves)
+        for (const CvPeak *p : {&c.anodic, &c.cathodic})
+            printf("%7.1f mV/s  Ep %.4f  ip %.4g +- %.2g A  raw %.4g  base %.3g %+.3g E over %.3f to %.3f%s\n", c.rate * 1e3, p->ep, p->ip, p->ipErr, p->iRaw,
+                   p->baseA, p->baseB, p->eBase0, p->eBase1, p->flatBaseline ? "  level" : "");
+    for (const Finding &f : r.findings) printf("%d %s\n", int(f.level), qPrintable(f.text));
+    for (const Quantity &q : r.values) printf("%s %g +- %g %s\n", qPrintable(q.name), q.value, q.error, qPrintable(q.unit));
+}
+
 int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
     const QString what = argc > 1 ? argv[1] : "";
     if (what == "cyclic") cyclic();
+    if (what == "cv") peaks(argc > 2 ? atoi(argv[2]) : 40);
+    if (what == "files") files(app.arguments().mid(2));
     return 0;
 }

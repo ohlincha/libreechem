@@ -40,6 +40,9 @@ Voltammetry:
 - Capacitive share: from the area between the two sweeps instead of potential by potential. A steady background and a peak that moves with the scan rate no longer distort it; the median error on calculated series fell from 7 to 0.5 percentage points. It has an uncertainty, and none is given where it does not apply.
 - Peak currents on a sloping or noisy background: the baseline is fitted together with the foot of the wave (it lay too low, the peak came out a few per cent too large). b follows, with a realistic uncertainty.
 - Cell resistance: it separates the peaks by more than current times resistance (about 1.4 times, calculated). k0 from slow or resistive cells came out about 10 % too low.
+- Slow scans with noise: the baseline could be missed (ipa up to 35 % too large, without a warning). Every peak current, peak potential, the separation and ipa/ipc now have an uncertainty; on calculated voltammograms it covers the true value.
+- Return peak of a slow couple: up to 18 % too small, now within 6 %.
+- D and k0 with a large cell resistance: each scan rate counts by the uncertainty of its peak, and a peak that falls from cycle to cycle is left out, with a note. D came out 30–85 % too low, k0 accordingly.
 - Pulse voltammetry: the baseline goes past noise to the foot of the peak.
 
 GITT, PITT, chronocoulometry, charge-discharge:

@@ -217,6 +217,50 @@ private slots:
         NEAR(sum, 1.0, 0.05);
         QVERIFY2(worst < 0.15, qPrintable(QString::number(worst)));
     }
+    // slow scans in noise: the flattest edge of the noise is not the baseline; the ± covers the true height
+    void noisySlowScan() {
+        Cell x;
+        Couple c;
+        c.k0 = 6e-3;
+        x.couples << c;
+        x.cdl = 3e-5, x.g = 3e-6;
+        const double lo = -0.15, hi = 0.6;
+        for (double v : {0.01, 0.02}) {
+            Cell p = x;
+            p.cdl = p.g = 0;
+            const Trace b = run(p, {lo, hi, lo}, v, 2e-3);
+            const double want = *std::max_element(b.i.begin(), b.i.end());
+            x.noise = 4e-8;
+            for (unsigned seed = 1; seed <= 25; ++seed) {
+                x.seed = seed;
+                CvDetail d;
+                CvInput in;
+                in.curves << curve(run(x, {lo, hi, lo}, v, 2e-3), v, x.area);
+                const Result r = cyclicVoltammetry(in, &d);
+                const CvPeak &a = d.curves[0].anodic;
+                QVERIFY2(std::abs(a.ip / want - 1) < 0.06 && std::abs(a.ip - want) < 2.5 * a.ipErr,
+                         qPrintable(QStringLiteral("seed %1: %2 +- %3, true %4").arg(seed).arg(a.ip).arg(a.ipErr).arg(want)));
+                for (const Quantity &q : r.values)
+                    if (q.name.contains("current")) QVERIFY(q.error > 0);
+            }
+        }
+    }
+    // a slow couple with a large resistance, cycled fast: the solution does not recover, D is left out and not too low
+    void slowCoupleCycled() {
+        Cell x;
+        Couple c;
+        c.k0 = 2e-3;
+        x.couples << c;
+        x.ru = 1500, x.cdl = 3e-6;
+        CvInput in = series(x, {-0.15, 0.6, -0.15, 0.6, -0.15, 0.6, -0.15}, {0.005, 0.05, 0.1, 0.2, 1});
+        in.electrons = 1, in.concMolL = 1e-3, in.ruOhm = x.ru;
+        CvDetail d;
+        const Result r = cyclicVoltammetry(in, &d);
+        QString all;
+        for (const Finding &f : r.findings) all += f.text;
+        QVERIFY2(all.contains("falls from cycle to cycle"), qPrintable(all));
+        if (std::isfinite(d.dA)) QVERIFY2(std::abs(d.dA - c.D) < 2.5 * d.dAErr && d.dA > 0.6 * c.D, qPrintable(QStringLiteral("%1 +- %2").arg(d.dA).arg(d.dAErr)));
+    }
     void startInside() {   // 8: from the open-circuit potential
         Cell x;
         x.couples << Couple{};
