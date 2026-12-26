@@ -28,6 +28,7 @@ Impedance:
 - Repeated frequencies count once in the Kramers–Kronig check and in the points per decade of the relaxation times.
 - A fit says "converged" only at a minimum; the choice of circuit takes its starting values from the chosen range.
 - Kramers–Kronig check: the limit follows the noise of the spectrum (2 % for a quiet one, more for a noisy one), so noise alone seldom fails a valid spectrum. Points that are off together fail also below the limit. The result and the plot show the limit used.
+- Relaxation times: the ± of the polarisation resistance and of the peaks was about a tenth of the real error (it came only from λ); now from parts of the spectrum and other λ, it covers the true value. A peak counts only when it is stable; others are called possible, with a warning (false peaks on calculated spectra: from 0.43 to 0.03 per spectrum).
 
 Voltammetry:
 

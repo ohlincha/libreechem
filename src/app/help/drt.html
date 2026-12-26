@@ -13,8 +13,12 @@ peak. It separates processes whose arcs overlap in the Nyquist plot, without cho
 grid of ln τ that reaches half a decade beyond the measured range [1]. Real and imaginary parts are fitted together,
 each residual divided by |Z|, with Tikhonov regularisation on the first derivative of γ [1, 2]. The regularisation
 parameter λ is taken at the corner of the L-curve [3]; generalised cross-validation [4] is the fallback. Cross-validation
-often chooses too weak a regularisation and splits arcs into many small peaks, so the L-curve is the default. λ can be set by hand. The grey curves are γ at λ/3 and 3λ: a peak that changes much between them is not
-well defined, and its resistance's uncertainty comes from that spread.</p>
+often chooses too weak a regularisation and splits arcs into many small peaks, so the L-curve is the default. λ can be set by hand. The grey curves are γ at λ/3 and 3λ.</p>
+<p>The spectrum is evaluated again from eight parts of its points (two thirds each) and with the largest λ that still describes
+it as well. The ± of the polarisation resistance, of R∞ and of each peak is the spread over these. A peak counts as stable only
+when it is there every time; otherwise it is called <i>possible</i>. So is a side peak below 8 % of its neighbour within 1.6
+decades: the flank of a depressed arc (a constant-phase element) gives such peaks. A small process hidden there is possible, too:
+repeat the spectrum.</p>
 <p>The change of γ from one time constant to the next is counted relative to |Z| there, so that small and large arcs are
 smoothed alike. A peak is listed when it is higher than 3 % of the largest, or, beside a large tail, when it is higher than
 10 % of |Z| at its own frequency and the phase there is below 50°. Two tops within a factor of 2 in τ are one peak.
@@ -24,6 +28,7 @@ Semi-infinite diffusion and blocking electrodes are not sums of relaxations: pea
 <ul>
 <li>Kramers–Kronig: end points that fail are left out; more than 10 % failing stops the result.</li>
 <li>Points per decade (fewer than 5 stops, fewer than 7 warns) and a span of at least 2 decades.</li>
+<li>Peaks that do not return with other points or another λ.</li>
 <li>Peaks within half a decade of the measured range's ends: often artefacts of the inversion.</li>
 <li>A low-frequency phase above 60° (diffusion or a blocking electrode): γ then rises at the long-τ end without a
 peak, and that rise is not a process.</li>

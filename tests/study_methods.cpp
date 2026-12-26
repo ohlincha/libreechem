@@ -4,6 +4,7 @@
 
 #include "core/corrosion.h"
 #include "core/cv.h"
+#include "core/drt.h"
 #include "cvsim.h"
 #include "cycpolsim.h"
 
@@ -136,6 +137,68 @@ static void peaks(int N) {
     printf("within 2 sigma: ipa %.1f %%, ipc %.1f %%, peak potentials (no cell resistance) %.1f %%\n", 100.0 * in2[0] / total[0], 100.0 * in2[1] / total[1], 100.0 * inE / (total[0] + total[1]));
 }
 
+// relaxation times of calculated spectra: one to three arcs, noise and a bad point
+static void drt(int N) {
+#ifdef OLD
+    #define possible nearEdge
+#endif
+    printf("%-34s %8s %8s %8s %8s | %8s %8s %6s %6s\n", "case (per spectrum)", "false", "possible", "missed", "unsure", "Rp err %", "+- %", "1 sig", "2 sig");
+    int f0 = 0, sp = 0, in2 = 0;
+    for (int arcs = 1; arcs <= 3; ++arcs)
+        for (int cpe = 0; cpe < 2; ++cpe)
+            for (double noise : {0.001, 0.003, 0.01, 0.02}) {
+                int wrong = 0, maybe = 0, missed = 0, unsure = 0, s1 = 0, s2 = 0;
+                QVector<double> er, sd;
+                for (int z = 0; z < N; ++z) {
+                    std::mt19937 g(unsigned(arcs * 1000 + cpe * 500 + noise * 1e4 + z * 7919));
+                    auto U = [&](double a, double b) { return std::uniform_real_distribution<double>(a, b)(g); };
+                    std::normal_distribution<double> nd(0, 1);
+                    const double r0 = U(3, 30);
+                    QVector<double> R, T, P;
+                    double lt = U(-4.2, -3.6), rp = 0;
+                    for (int k = 0; k < arcs; ++k) R << std::pow(10, U(1.2, 2.2)), T << std::pow(10, lt), P << (cpe ? U(0.78, 0.92) : 1.0), lt += U(1.3, 1.7), rp += R[k];
+                    EisData e;
+                    const int bad = z % 2 ? int(U(5, 50)) : -1;
+                    for (int k = 0; k < 57; ++k) {
+                        const double fr = std::pow(10, 5 - k / 8.0);
+                        std::complex<double> v(r0, 0);
+                        for (int q = 0; q < arcs; ++q) v += R[q] / (1.0 + std::pow(std::complex<double>(0, 2 * M_PI * fr * T[q]), P[q]));
+                        v += std::abs(v) * noise * std::complex<double>(nd(g), nd(g));
+                        if (k == bad) v *= 2.4;
+                        e.s.freq << fr, e.s.z << v;
+                    }
+                    DrtInput in;
+                    in.data = e;
+                    DrtDetail d;
+                    distributionOfRelaxationTimes(in, &d);
+                    const int before = wrong;
+                    QVector<int> got(arcs, 0);   // 2: found, 1: only as possible
+                    for (const DrtPeak &pk : d.peaks) {
+                        int m = -1;
+                        for (int q = 0; q < arcs; ++q) if (std::abs(std::log(pk.tau / T[q])) < std::log(2.0) && got[q] < 2) m = q;
+                        const bool sure = !pk.nearEdge && !pk.possible;
+                        if (m >= 0) got[m] = std::max(got[m], sure ? 2 : 1);
+                        else if (sure) ++wrong;
+                        else ++maybe;
+                    }
+                    for (int q : got) missed += q == 0, unsure += q == 1;
+                    const double e1 = std::abs(d.rPol - rp);
+                    er << 100 * e1 / rp, sd << 100 * d.rPolErr / rp, s1 += e1 < d.rPolErr, s2 += e1 < 2 * d.rPolErr;
+                    if (std::getenv("SHOW") && (e1 > 2 * d.rPolErr || wrong > before)) {
+                        printf("  Rp %.4g true %.4g +- %.2g lambda %.2g bad %d:", d.rPol, rp, d.rPolErr, d.lambda, bad);
+                        for (int q = 0; q < arcs; ++q) printf(" [%.1e %.0f %.2f]", T[q], R[q], P[q]);
+                        for (const DrtPeak &pk : d.peaks) printf(" %.1e %.3g%s", pk.tau, pk.r, pk.nearEdge ? "e" : pk.possible ? "?" : "");
+                        printf("\n");
+                    }
+                }
+                std::sort(er.begin(), er.end()), std::sort(sd.begin(), sd.end());
+                f0 += wrong, sp += N, in2 += s2;
+                printf("%d arc%s, %-9s noise %.1f %%   %8.2f %8.2f %8.2f %8.2f | %8.2f %8.2f %5.0f%% %5.0f%%\n", arcs, arcs > 1 ? "s" : " ", cpe ? "depressed" : "ideal", noise * 100,
+                       double(wrong) / N, double(maybe) / N, double(missed) / N, double(unsure) / N, er[N / 2], sd[N / 2], 100.0 * s1 / N, 100.0 * s2 / N);
+            }
+    printf("false peaks per spectrum %.2f, Rp within 2 sigma %.0f %%\n", double(f0) / sp, 100.0 * in2 / sp);
+}
+
 static void files(const QStringList &names) {   // the peaks of given files, one scan rate each
     CvInput in;
     for (const QString &f : names) in.curves << loadPolarisation(f);
@@ -154,6 +217,7 @@ int main(int argc, char **argv) {
     const QString what = argc > 1 ? argv[1] : "";
     if (what == "cyclic") cyclic();
     if (what == "cv") peaks(argc > 2 ? atoi(argv[2]) : 40);
+    if (what == "drt") drt(argc > 2 ? atoi(argv[2]) : 20);
     if (what == "files") files(app.arguments().mid(2));
     return 0;
 }

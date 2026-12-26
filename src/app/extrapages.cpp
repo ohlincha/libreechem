@@ -344,7 +344,7 @@ public:
             for (int k = 0; k < d_.peaks.size(); ++k) {
                 pk.pts << QPointF(d_.peaks[k].tau, d_.peaks[k].gammaMax);
                 pk.text << QString::number(k + 1);
-                pk.flagged << d_.peaks[k].nearEdge;
+                pk.flagged << (d_.peaks[k].nearEdge || d_.peaks[k].possible);
             }
             g.series << pk;
             // the measured range
@@ -355,7 +355,7 @@ public:
             for (int k = 0; k < d_.peaks.size(); ++k) {
                 const DrtPeak &p = d_.peaks[k];
                 tab.tableRows << QStringList{QString::number(k + 1), fmt(p.tau), fmt(p.f), fmt(p.r), fmt(p.rErr, 2),
-                                             p.nearEdge ? QStringLiteral("near the range's end") : QString()};
+                                             p.nearEdge ? QStringLiteral("near the range's end") : p.possible ? QStringLiteral("only possible") : QString()};
             }
         }
         return {g, ny, tab};

@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <random>
 
 namespace echem {
 
@@ -319,46 +320,49 @@ Result distributionOfRelaxationTimes(const DrtInput &in, DrtDetail *detail) {
         return s * h;
     };
     d.rPol = area(d.gamma, 0, M - 1);
-    d.rPolErr = 0.5 * std::abs(area(d.gammaHi, 0, M - 1) - area(d.gammaLo, 0, M - 1));
 
     // ---- peaks: local maxima above 3 % of the largest or 10 % of |Z| at their own frequency, split at the minima between them
-    double gmax = 0;
-    for (double g : d.gamma) gmax = std::max(gmax, g);
-    QVector<int> tops, weak;   // weak: below 3 % of the largest
-    for (int m = 0; m < M; ++m) {
-        const double l = m > 0 ? d.gamma[m - 1] : -1, rr = m + 1 < M ? d.gamma[m + 1] : -1;
-        if (!(d.gamma[m] >= l && d.gamma[m] > rr)) continue;
-        // a small peak beside a tail or a much larger arc counts when it is a visible part of the impedance there
-        if (!(d.gamma[m] > 0.03 * gmax)) {
-            if (!(d.gamma[m] > 0.1 * modulusAt(u[m]))) continue;
-            // but not a ripple on the tail itself: there the cell is mostly capacitive, or γ does not fall to half
-            int at = 0;
-            for (int i = 1; i < n; ++i)
-                if (std::abs(std::log(fq[i] * 2 * rg::kPi) + u[m]) < std::abs(std::log(fq[at] * 2 * rg::kPi) + u[m])) at = i;
-            const double angle = -std::arg(zq[at]) * 180 / rg::kPi;   // an arc just before a large one reaches 50-70°, and stands out more
-            if (angle > 70 || (angle > 50 && !(d.gamma[m] > 0.3 * modulusAt(u[m])))) continue;
-            auto falls = [&](int dir) {
-                for (int k = m + dir; k >= 0 && k < M && d.gamma[k] <= d.gamma[m]; k += dir)
-                    if (d.gamma[k] < 0.5 * d.gamma[m]) return true;
-                return false;
-            };
-            if (!falls(-1) || !falls(1)) continue;
-            weak << m;
+    auto topsOf = [&](const QVector<double> &g) {
+        double gmax = 0;
+        for (double x : g) gmax = std::max(gmax, x);
+        QVector<int> tops, weak;   // weak: below 3 % of the largest
+        for (int m = 0; m < M; ++m) {
+            const double l = m > 0 ? g[m - 1] : -1, rr = m + 1 < M ? g[m + 1] : -1;
+            if (!(g[m] >= l && g[m] > rr)) continue;
+            // a small peak beside a tail or a much larger arc counts when it is a visible part of the impedance there
+            if (!(g[m] > 0.03 * gmax)) {
+                if (!(g[m] > 0.1 * modulusAt(u[m]))) continue;
+                // but not a ripple on the tail itself: there the cell is mostly capacitive, or γ does not fall to half
+                int at = 0;
+                for (int i = 1; i < n; ++i)
+                    if (std::abs(std::log(fq[i] * 2 * rg::kPi) + u[m]) < std::abs(std::log(fq[at] * 2 * rg::kPi) + u[m])) at = i;
+                const double angle = -std::arg(zq[at]) * 180 / rg::kPi;   // an arc just before a large one reaches 50-70°, and stands out more
+                if (angle > 70 || (angle > 50 && !(g[m] > 0.3 * modulusAt(u[m])))) continue;
+                auto falls = [&](int dir) {
+                    for (int k = m + dir; k >= 0 && k < M && g[k] <= g[m]; k += dir)
+                        if (g[k] < 0.5 * g[m]) return true;
+                    return false;
+                };
+                if (!falls(-1) || !falls(1)) continue;
+                weak << m;
+            }
+            // two tops within a factor of 2 in τ are one process: no DRT resolves them (a sharp arc between grid points)
+            if (!tops.isEmpty() && u[m] - u[tops.last()] < std::log(2.0)) {
+                if (g[m] > g[tops.last()]) tops.last() = m;
+                continue;
+            }
+            tops << m;
         }
-        // two tops within a factor of 2 in τ are one process: no DRT resolves them (a sharp arc between grid points)
-        if (!tops.isEmpty() && u[m] - u[tops.last()] < std::log(2.0)) {
-            if (d.gamma[m] > d.gamma[tops.last()]) tops.last() = m;
-            continue;
-        }
-        tops << m;
-    }
-    // of the weak ones, those at least half as large (relative to |Z|) as any other weak one within 1.5 decades, a
-    // quarter further away: the arc, not its ripples
-    tops.erase(std::remove_if(tops.begin(), tops.end(), [&](int m) {
-        double strongest = 0;
-        for (int k : weak)
-            strongest = std::max(strongest, d.gamma[k] / modulusAt(u[k]) * (std::abs(u[k] - u[m]) < std::log(30.0) ? 1 : 0.5));
-        return weak.contains(m) && d.gamma[m] / modulusAt(u[m]) < 0.5 * strongest; }), tops.end());
+        // of the weak ones, those at least half as large (relative to |Z|) as any other weak one within 1.5 decades, a
+        // quarter further away: the arc, not its ripples
+        tops.erase(std::remove_if(tops.begin(), tops.end(), [&](int m) {
+            double strongest = 0;
+            for (int k : weak)
+                strongest = std::max(strongest, g[k] / modulusAt(u[k]) * (std::abs(u[k] - u[m]) < std::log(30.0) ? 1 : 0.5));
+            return weak.contains(m) && g[m] / modulusAt(u[m]) < 0.5 * strongest; }), tops.end());
+        return tops;
+    };
+    const QVector<int> tops = topsOf(d.gamma);
     QVector<int> boundaries{0};
     for (int k = 1; k < tops.size(); ++k) {
         const auto first = d.gamma.cbegin() + tops[k - 1];
@@ -369,6 +373,61 @@ Result distributionOfRelaxationTimes(const DrtInput &in, DrtDetail *detail) {
         boundaries << int(low - d.gamma.cbegin() + (end - low) / 2);
     }
     boundaries << M - 1;
+    // ---- what the spectrum fixes: γ again with the largest λ that still describes it as well (a peak that is gone there is
+    // not needed), and from eight parts of the points, two thirds each, with either λ
+    struct Again { QVector<double> gamma; QVector<int> tops; double rInf = 0; };
+    QVector<Again> parts;
+    Again smooth{d.gamma, tops, d.rInf};
+    {
+        auto misfit = [&](const QVector<double> &g, double rinf, double ind) {
+            double ss = 0;
+            for (int i = 0; i < p.rows; ++i) {
+                double m = p.A[i * p.cols] * rinf / zref + p.A[i * p.cols + 1] * ind * wmax / zref;
+                for (int k = 0; k < M; ++k) m += p.A[i * p.cols + 2 + k] * g[k] / zref;
+                ss += std::pow(p.b[i] - m, 2);
+            }
+            return ss;
+        };
+        const double limit = 1.15 * misfit(d.gamma, d.rInf, d.inductance) + p.rows * 9e-8;   // 0.03 % of |Z|: the model itself
+        d.lambdaMax = lambda;
+        for (double lam = 3 * lambda; lam < 300 && lam < 3000 * lambda; lam *= 3) {
+            double rinf = 0, ind = 0;
+            const QVector<double> g = gammaOf(lam, &rinf, &ind);
+            if (misfit(g, rinf, ind) > limit) break;
+            d.lambdaMax = lam, smooth = Again{g, topsOf(g), rinf};
+        }
+        std::mt19937 rng(1);
+        const Problem whole = p;
+        for (int part = 0; part < 8; ++part) {
+            QVector<int> pick(n);
+            for (int i = 0; i < n; ++i) pick[i] = i;
+            for (int i = n - 1; i > 0; --i) std::swap(pick[i], pick[int(rng() % unsigned(i + 1))]);
+            for (int i = 2 * n / 3; i < n; ++i)   // a third of the points without weight
+                for (int row = 2 * pick[i]; row < 2 * pick[i] + 2; ++row) {
+                    for (int c = 0; c < p.cols; ++c) p.A[row * p.cols + c] = 0;
+                    p.b[row] = 0;
+                }
+            Again x;
+            x.gamma = gammaOf(part % 2 ? d.lambdaMax : lambda, &x.rInf, nullptr);
+            x.tops = topsOf(x.gamma);
+            parts << x;
+            p = whole;
+        }
+    }
+    // the scatter over the parts, less points each (delete-a-third jackknife: twice the variance), and the choice of λ
+    auto spread = [&](auto value) {
+        const double v0 = value(Again{d.gamma, tops, d.rInf}), dv = value(smooth) - v0;
+        double sum[2] = {0, 0}, ss = 0;
+        for (int q = 0; q < parts.size(); ++q) sum[q % 2] += value(parts[q]) / (parts.size() / 2);
+        for (int q = 0; q < parts.size(); ++q) ss += std::pow(value(parts[q]) - sum[q % 2], 2);
+        return std::sqrt(2 * ss / std::max<double>(1, parts.size() - 2) + dv * dv);
+    };
+    double beyond = 0;   // the area at time constants outside the range measured: extrapolated
+    for (int m = 0; m < M; ++m)
+        if (u[m] < std::log(tauLo) || u[m] > std::log(tauHi)) beyond += d.gamma[m] * h;
+    d.rPolErr = std::sqrt(std::pow(spread([&](const Again &x) { return area(x.gamma, 0, M - 1); }), 2) + std::pow(0.5 * beyond, 2) +
+                          std::pow(0.002 * d.rPol, 2));   // 0.2 %: the grid
+    d.rInfErr = spread([&](const Again &x) { return x.rInf; });
     for (int k = 0; k < tops.size(); ++k) {
         DrtPeak pk;
         const int t = tops[k];
@@ -384,10 +443,27 @@ Result distributionOfRelaxationTimes(const DrtInput &in, DrtDetail *detail) {
         pk.f = 1 / (2 * rg::kPi * pk.tau);
         pk.gammaMax = d.gamma[t];
         pk.r = area(d.gamma, a, b);
-        pk.rErr = 0.5 * std::abs(area(d.gammaHi, a, b) - area(d.gammaLo, a, b));
+        pk.rErr = spread([&](const Again &x) { return area(x.gamma, a, b); });
+        auto samePeak = [&](const Again &x) {   // the same peak there: the nearest top within a factor of 2.5 in τ
+            double best = std::log(2.5), at = kNaN;
+            for (int m : x.tops)
+                if (std::abs(u[m] - u[t]) < best) best = std::abs(u[m] - u[t]), at = u[m];
+            return at;
+        };
+        int seen = 0;
+        double s2 = 0;
+        for (const Again &x : parts)
+            if (const double at = samePeak(x); std::isfinite(at)) ++seen, s2 += std::pow(at - u[t], 2);
+        pk.possible = seen < 7 || !std::isfinite(samePeak(smooth));
+        pk.tauErr = pk.tau * std::sqrt(2 * s2 / std::max(1, seen) + h * h / 12);
         pk.nearEdge = pk.tau < tauLo * std::sqrt(10.0) || pk.tau > tauHi / std::sqrt(10.0);
         d.peaks << pk;
     }
+
+    // the flank of a depressed arc (a constant-phase element) shows small side peaks at either side of it
+    for (int k = 0; k < d.peaks.size(); ++k)
+        for (int q = std::max(0, k - 1); q <= std::min(int(d.peaks.size()) - 1, k + 1); ++q)
+            if (q != k && d.peaks[k].r < 0.08 * d.peaks[q].r && std::abs(std::log10(d.peaks[k].tau / d.peaks[q].tau)) < 1.6) d.peaks[k].possible = true;
 
     // ---- findings on the result
     if (d.meanError > 0.03)
@@ -415,25 +491,38 @@ Result distributionOfRelaxationTimes(const DrtInput &in, DrtDetail *detail) {
                            QStringLiteral("%1 peak(s) lie within half a decade of the measured range's ends: such peaks are often "
                                           "artefacts of the inversion (a process only partly inside the range).").arg(edge),
                            QStringLiteral("Extend the frequency range by a decade on that side before reporting them."));
+    QStringList maybe;
+    for (int k = 0; k < d.peaks.size(); ++k)
+        if (d.peaks[k].possible && !d.peaks[k].nearEdge) maybe << QString::number(k + 1);
+    if (!maybe.isEmpty())
+        r.findings << make(Finding::Warning,
+                           (maybe.size() == 1 ? QStringLiteral("Peak %1 is only possible: it") : QStringLiteral("Peaks %1 are only possible: each"))
+                                   .arg(maybe.join(QStringLiteral(", "))) +
+                               QStringLiteral(" disappears when some points or the regularisation change, or is a small side peak such as a depressed "
+                                              "arc has. It need not be a process."),
+                           QStringLiteral("Repeat the spectrum: a process returns at the same τ."));
     if (d.peaks.isEmpty())
         r.findings << make(Finding::Warning, QStringLiteral("No peak was found: the spectrum shows no relaxation in its range."));
     if (d.inductance > 0 && fmax * d.inductance * 2 * rg::kPi > 0.05 * d.rInf)
         r.findings << make(Finding::Note, QStringLiteral("An inductance of %1 H (cables) is part of the model.").arg(d.inductance, 0, 'g', 2));
     r.findings << make(Finding::Note,
-                       QStringLiteral("λ = %1 (%2); peaks and areas are given with their spread from λ/3 to 3λ.")
+                       QStringLiteral("λ = %1 (%2); the ± is the spread over parts of the spectrum and over λ up to %3.")
                            .arg(lambda, 0, 'g', 2)
                            .arg(in.lambda > 0 ? QStringLiteral("set by hand")
                                             : in.choice == DrtInput::LCurve ? QStringLiteral("the L-curve's corner")
-                                                                             : QStringLiteral("generalised cross-validation")));
+                                                                             : QStringLiteral("generalised cross-validation"))
+                           .arg(d.lambdaMax, 0, 'g', 2));
 
     r.values << Quantity{QStringLiteral("Polarisation resistance (area under γ)"), QStringLiteral("Ω"), d.rPol, d.rPolErr};
-    r.values << Quantity{QStringLiteral("High-frequency resistance R∞"), QStringLiteral("Ω"), d.rInf, 0};
-    r.values << Quantity{QStringLiteral("Peaks"), QString(), double(d.peaks.size()), 0};
+    r.values << Quantity{QStringLiteral("High-frequency resistance R∞"), QStringLiteral("Ω"), d.rInf, d.rInfErr};
+    int stable = 0;
+    for (const DrtPeak &pk : d.peaks) stable += !pk.possible && !pk.nearEdge;
+    r.values << Quantity{QStringLiteral("Stable peaks"), QString(), double(stable), 0};
     for (int k = 0; k < d.peaks.size(); ++k) {
         const DrtPeak &pk = d.peaks[k];
-        const QString pre = QStringLiteral("Peak %1%2: ").arg(k + 1).arg(pk.nearEdge ? QStringLiteral(" (edge)") : QString());
-        r.values << Quantity{pre + QStringLiteral("τ"), QStringLiteral("s"), pk.tau, 0};
-        r.values << Quantity{pre + QStringLiteral("frequency"), QStringLiteral("Hz"), pk.f, 0};
+        const QString pre = QStringLiteral("Peak %1%2: ").arg(k + 1).arg(pk.nearEdge ? QStringLiteral(" (edge)") : pk.possible ? QStringLiteral(" (possible)") : QString());
+        r.values << Quantity{pre + QStringLiteral("τ"), QStringLiteral("s"), pk.tau, pk.tauErr};
+        r.values << Quantity{pre + QStringLiteral("frequency"), QStringLiteral("Hz"), pk.f, pk.f * pk.tauErr / pk.tau};
         r.values << Quantity{pre + QStringLiteral("R"), QStringLiteral("Ω"), pk.r, pk.rErr};
     }
     return done();

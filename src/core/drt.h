@@ -24,17 +24,19 @@ struct DrtInput {
 
 struct DrtPeak {
     double tau = kNaN, f = kNaN;       // s, Hz (f = 1/(2πτ))
-    double r = kNaN, rErr = 0;         // Ω: the area under the peak; uncertainty from λ/3 … 3λ
+    double tauErr = 0;                 // s
+    double r = kNaN, rErr = 0;         // Ω: the area under the peak; uncertainty from parts of the spectrum and other λ
     double gammaMax = kNaN;            // Ω, the height
     int first = 0, last = 0;           // grid indices of the peak's span
     bool nearEdge = false;             // within half a decade of the measured range's limits: maybe an artefact
+    bool possible = false;             // gone with part of the points left out, or with a λ that describes the spectrum as well
 };
 
 struct DrtDetail {
     QVector<double> tau, gamma;        // the grid (s) and γ (Ω per unit ln τ)
     QVector<double> gammaLo, gammaHi;  // γ with λ/3 and 3λ
-    double rInf = kNaN, inductance = kNaN;
-    double lambda = kNaN;
+    double rInf = kNaN, rInfErr = 0, inductance = kNaN;
+    double lambda = kNaN, lambdaMax = kNaN;   // the λ used; the largest that still describes the spectrum as well
     QString lambdaSelector;
     QVector<double> lambdas, gcv;      // the λ scanned and its score
     QVector<double> fitFreq;           // the frequencies used

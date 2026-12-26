@@ -99,6 +99,29 @@ private slots:
         QVERIFY2(first == 1 && second == 1 && other == 0, qPrintable(all + QString::number(d.lambda)));
         QVERIFY2(near(r1, 20, 0.25), qPrintable(all));
     }
+    void drtUncertainty() {   // ± covers the true resistance; what is not a process is at most "possible"
+        int in2 = 0, extra = 0;
+        double sum = 0;
+        for (int seed = 1; seed <= 12; ++seed) {
+            Spectrum s = calculated("R0-p(R1,Q1)-p(R2,Q2)", {10, 40, 5e-6, 0.92, 100, 8e-4, 0.88}, 1e5, 0.02, 8, 0);
+            std::mt19937 g{unsigned(seed)};
+            std::normal_distribution<double> nd(0, 0.003);
+            for (cplx &z : s.z) z += std::abs(z) * cplx(nd(g), nd(g));
+            if (seed % 2) s.z[26] *= 2.4;
+            DrtInput in;
+            in.data.s = s;
+            DrtDetail d;
+            distributionOfRelaxationTimes(in, &d);
+            in2 += std::abs(d.rPol - 140) < 2 * d.rPolErr;
+            sum += d.rPolErr / 12;
+            int sure = 0;
+            for (const DrtPeak &p : d.peaks) sure += !p.nearEdge && !p.possible;
+            QVERIFY(sure >= 2);
+            extra += sure - 2;
+        }
+        QVERIFY2(in2 >= 11 && sum < 3, qPrintable(QStringLiteral("%1 %2").arg(in2).arg(sum)));
+        QVERIFY2(extra <= 1, qPrintable(QString::number(extra)));
+    }
     void drtPeakBesideTail_data() {
         QTest::addColumn<QString>("circuit");
         QTest::addColumn<QVector<double>>("v");
