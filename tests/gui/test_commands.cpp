@@ -272,6 +272,9 @@ private slots:
     }
     void stopSwitchesTheCellOff() {
         QFETCH(QString, how);
+#ifdef Q_OS_MACOS
+        if (how == "dialog") QSKIP("the About box of macOS does not wait for an answer");
+#endif
         EisFake *fake = standIn();
         chooseHold();
         outside([&] {
