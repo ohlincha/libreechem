@@ -86,6 +86,8 @@ struct EisFake : Fake {
     std::atomic_int answerMs{0}, written{0}, cellOns{0};
     int lost = -1;
     std::function<void(int)> onWrite;
+    std::atomic_bool offUnanswered{false};   // the question after a cell-off (0x049c) is never answered
+    int flood = 0;   // data of a run left behind: so many packets with every message, until the cell is ordered off
     QElapsedTimer lastWrite;
     bool ignoreStop = false;        // the instrument never ends an acquisition (a stop must not wait for it)
     static QByteArray frame(uint8_t tag, uint16_t code, int size) {
@@ -104,7 +106,8 @@ struct EisFake : Fake {
         const int number = written++;
         const QByteArray before = pending;
         Fake::write(b, ms, e);
-        if (number == lost) pending = before;
+        if (number == lost || (offUnanswered && getShort(b, 4) == 0x049c)) pending = before;
+        for (int i = 0; i < flood && cell != CellOff; ++i) queue(frame(9, 0x0d01, 26));
         lastWrite.start();
         if (onWrite) onWrite(number);
         if (qEnvironmentVariableIsSet("FAKE_TRACE")) fprintf(stderr, "> %s\n", b.toHex().constData());

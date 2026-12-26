@@ -314,7 +314,10 @@ bool G1010Instrument::connectOver(std::unique_ptr<G1010Link::Transport> t, QStri
     error->clear();
     link_ = std::make_unique<G1010Link>(std::move(t));
     id_ = {};
-    if (!handshake(error)) return false;
+    link_->setDiscardUnsolicited(true);   // a run left behind may still be sending data: not wanted, and never in the way of the cell-off below
+    const bool known = handshake(error);
+    link_->setDiscardUnsolicited(false);
+    if (!known) return false;
     loadIeTable();
     // after a run whose cell-off was not confirmed (also in an earlier session, or before the program was closed):
     // switch it off again; runs stay blocked until that is confirmed
@@ -1022,6 +1025,7 @@ bool G1010Instrument::calibrateCurrentRanges(double ohms, double farads, const s
             if (progress) progress(r, p.f);
         }, stop, error);
         calibratingRange_ = -1;
+        if (!ok && cellOffUnconfirmed_) return false;   // stopped, but the cell may still be on: never told as a clean stop
         if (stop) break;   // the ranges finished before the stop are kept
         if (!ok) return false;
         if (!g1010::fitIeRange(fs, zs, ohms, &ie_, r, farads)) {

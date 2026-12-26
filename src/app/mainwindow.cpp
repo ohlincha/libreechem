@@ -430,12 +430,14 @@ MainWindow::MainWindow() {
     connect(setup_, &SetupView::startRequested, this, &MainWindow::startRun);
     connect(measure_, &MeasureView::startRequested, this, &MainWindow::startRun);
     connect(setup_, &SetupView::stopRequested, this, [this] {
+        remote_->commands()->noteStop();
         if (runner_) runner_->stop();
     });
     connect(setup_, &SetupView::finishStepRequested, this, [this] {
         if (runner_) runner_->finishStep();
     });
     connect(measure_, &MeasureView::stopRequested, this, [this] {
+        remote_->commands()->noteStop();
         if (runner_) runner_->stop();
     });
     connect(measure_, &MeasureView::finishStepRequested, this, [this] {

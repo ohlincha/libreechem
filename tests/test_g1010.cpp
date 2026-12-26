@@ -802,6 +802,42 @@ private slots:
         QVERIFY(n > 10);
         if (kind != int(Technique::Ocp) && !lost) QVERIFY(on > 0);
     }
+    // a calibration stopped while the cell cannot be confirmed off is not a clean stop
+    void stoppedCalibrationCellNotConfirmed() {
+        const bool was = qEnvironmentVariableIsSet("LIBREECHEM_1010E_TRIAL");
+        qputenv("LIBREECHEM_1010E_TRIAL", "1");
+        QStandardPaths::setTestModeEnabled(true);
+        QSettings().remove("g1010");
+        auto *fake = new EisFake;
+        fake->filters = false;
+        echem::G1010Instrument inst;
+        inst.setFrequencyPause(0);
+        QString e;
+        QVERIFY(inst.connectOver(std::unique_ptr<echem::G1010Link::Transport>(fake), &e));
+        std::atomic_bool stop{false};
+        QVector<int> done;
+        const bool ok = inst.calibrateCurrentRanges(2000, 0, [&](int, double) { stop = true, fake->offUnanswered = true; }, stop, &done, &e);
+        QVERIFY(stop);
+        QVERIFY(!inst.cellConfirmedOff());
+        QVERIFY2(!ok && !e.isEmpty(), "told as a clean stop");
+        QSettings().remove("g1010");
+        if (!was) qunsetenv("LIBREECHEM_1010E_TRIAL");
+    }
+    // a run left behind still sends its data: connecting gets through and orders the cell off
+    void connectWhileDataStream() {
+        const bool was = qEnvironmentVariableIsSet("LIBREECHEM_1010E_TRIAL");
+        qputenv("LIBREECHEM_1010E_TRIAL", "1");
+        QStandardPaths::setTestModeEnabled(true);
+        QSettings().setValue("g1010/12345/cellOffUnconfirmed", true);
+        auto *fake = new EisFake;
+        fake->flood = 300;
+        echem::G1010Instrument inst;
+        QString e;
+        QVERIFY2(inst.connectOver(std::unique_ptr<echem::G1010Link::Transport>(fake), &e), qPrintable(e));
+        QVERIFY(fake->cell == CellOff && inst.cellConfirmedOff());
+        QSettings().remove("g1010");
+        if (!was) qunsetenv("LIBREECHEM_1010E_TRIAL");
+    }
     void eisOverloadAndStop() {
         const bool was = qEnvironmentVariableIsSet("LIBREECHEM_1010E_TRIAL");
         qputenv("LIBREECHEM_1010E_TRIAL", "1");

@@ -211,13 +211,14 @@ bool Runner::runStep(int k, Step s, const QString &file, const QString &title, Q
     if (!pts->isEmpty() && saved_ok && !files_.contains(file)) files_ << file;
     flush();
     emit stepDone(k, path);
-    if (!saved_ok) {   // the data cannot be kept: no point measuring on
+    if (!ok && !err.isEmpty()) {   // before the file's error: it may say that the cell is not confirmed off
+        log(QStringLiteral("%1: %2").arg(title, err));
+        const QString line = QStringLiteral("%1: %2").arg(title, err);
+        error_ = error_.isEmpty() ? line : line + QLatin1Char('\n') + error_;
         stopAll_ = true;
         return false;
     }
-    if (!ok && !err.isEmpty()) {
-        log(QStringLiteral("%1: %2").arg(title, err));
-        if (error_.isEmpty()) error_ = QStringLiteral("%1: %2").arg(title, err);
+    if (!saved_ok) {   // the data cannot be kept: no point measuring on
         stopAll_ = true;
         return false;
     }
@@ -280,7 +281,8 @@ bool Runner::runRates(int k, Step s, const QString &file, QVector<Point> *pts) {
     // a failed instrument run: the step and the run are marked failed before the files are finalised
     if (!ok && !err.isEmpty()) {
         log(QStringLiteral("%1: %2").arg(s.name, err));
-        if (error_.isEmpty()) error_ = QStringLiteral("%1: %2").arg(s.name, err);
+        const QString line = QStringLiteral("%1: %2").arg(s.name, err);   // it may say that the cell is not confirmed off
+        error_ = error_.isEmpty() ? line : line + QLatin1Char('\n') + error_;
         stopAll_ = true;
     }
     *pts = rr.pts;
