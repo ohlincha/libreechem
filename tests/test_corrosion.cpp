@@ -256,6 +256,31 @@ private slots:
         }
     }
 
+    void uncertaintiesOfTheTafelLines() {
+        // passivation: 0.8.1 fell back to the lines and gave ± 0 for icorr, Ecorr and the corrosion rate
+        PolModel m;
+        m.ba = 0.112, m.bc = 0.143, m.i0 = 5e-7, m.epass = m.ea + 0.120, m.ipass = 5e-7, m.noise = 0.01, m.step = 0.0005;
+        const Result r = tafel({m.curve(), 1.0, 0, 27.92, 7.87});
+        QVERIFY2(r.reportable(), qPrintable(dump(r)));
+        for (const char *n : {"Corrosion current", "Corrosion potential", "Corrosion rate", "Rp"}) QVERIFY2(quantity(r, n).error > 0, n);
+        QVERIFY2(std::abs(quantity(r, "Corrosion potential").value - m.ecorr()) < 3 * quantity(r, "Corrosion potential").error, qPrintable(dump(r)));
+        // slopes steeper than the fit allows: the lines alone, with their own uncertainties
+        int in1 = 0, in2 = 0;
+        const int N = 60;
+        for (int k = 0; k < N; ++k) {
+            PolModel s;
+            s.ba = s.bc = 0.0097, s.from = -0.12, s.to = 0.12, s.noise = 0.05, s.step = 0.0005, s.seed = 40 + k;
+            TafelDetail d;
+            const Result l = tafel({s.curve(), 1.0, 0, 27.92, 7.87}, &d);
+            QVERIFY2(!d.bvOk && l.reportable() && says(l, "Tafel lines alone"), qPrintable(dump(l)));
+            const Quantity i = quantity(l, "Corrosion current"), rp = quantity(l, "Rp"), cr = quantity(l, "Corrosion rate");
+            QVERIFY(std::abs(cr.error / cr.value - i.error / i.value) < 1e-9 && rp.error / rp.value >= 0.99 * i.error / i.value);
+            in1 += std::abs(d.icorrT - 10e-6) < d.icorrTErr;
+            in2 += std::abs(d.icorrT - 10e-6) < 2 * d.icorrTErr;
+        }
+        QVERIFY2(in1 > 0.5 * N && in2 > 0.85 * N, qPrintable(QStringLiteral("%1 %2").arg(in1).arg(in2)));
+    }
+
     void cyclicFromSimulator() {
         QTemporaryDir dir;
         const QStringList files = runSequence(kineticsSequence(QStringLiteral("cycpol")), dir.path());

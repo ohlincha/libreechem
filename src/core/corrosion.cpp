@@ -780,6 +780,8 @@ Result tafel(const TafelInput &in, TafelDetail *detail) {
             fit.ok &= f.ssr < 0.5 * sst;
             double inflate = 1;
             leaves = misfit(fit, upTo, downTo, &inflate) > 1.5;
+            if (leaves && kLn10 * fit.err(1) * std::sqrt(inflate) > 1) fit.ok = false;   // says nothing: the Tafel lines then
+            if (!fit.ok) upTo = upMax, downTo = downMax;
             for (auto &row : fit.cov)
                 for (double &v : row) v *= inflate;   // residuals that hang together count for less
             for (int a = 0; a < 3 && fit.kind == CorrFit::Limited; ++a)
@@ -824,7 +826,7 @@ Result tafel(const TafelInput &in, TafelDetail *detail) {
     }
     if (d.cathodicLimited)
         r.findings << make(Finding::Note,
-                           d.rho > 0 ? QStringLiteral("The cathodic current levels off at %1: diffusion limits it (often oxygen reduction). %2; "
+                           d.rho > 0 ? QStringLiteral("The cathodic current levels off at %1: diffusion limits it (often oxygen reduction); %2; "
                                                       "B and Rp include the diffusion.")
                                            .arg(withUnit(d.icorr * (1 + d.rho) / d.rho, QStringLiteral("A/cm²")),
                                                 d.bcErr < 0.3 * d.bc && !noSlope(d.bc) ? QStringLiteral("βc is that of the reaction before the limit")
@@ -851,9 +853,15 @@ Result tafel(const TafelInput &in, TafelDetail *detail) {
             d.cathodic = d.cathodicLimited ? TafelLine{} : tafelRegion(d.e, d.j, 0, m - 1, d.ecorr0, -1, lo, downHi);
         }
     }
+    const bool shortScan = fit.ok && std::min(anodicExt, cathodicExt) < 0.095;
+    if (shortScan)
+        r.findings << make(Finding::Warning,
+                           QStringLiteral("The scan reaches only %1 from Ecorr: icorr and the slopes rest on the bend near Ecorr and can be wrong by a "
+                                          "factor of 2 or more; Rp holds.").arg(mv(std::min(anodicExt, cathodicExt))),
+                           QStringLiteral("Scan to ±250 mV."));
     for (const TafelLine *t : {&d.anodic, &d.cathodic}) {
         const bool an = t == &d.anodic;
-        if (an ? passivates : d.cathodicLimited) continue;
+        if (shortScan || (an ? passivates : d.cathodicLimited)) continue;
         const QString which = an ? QStringLiteral("anodic") : QStringLiteral("cathodic");
         if (!t->ok)
             r.findings << make(fit.ok ? Finding::Note : Finding::Warning,
