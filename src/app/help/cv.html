@@ -18,12 +18,24 @@ peaks.</li>
 <ul>
 <li>Peaks: the largest current above a straight baseline fitted to the flattest stretch before the peak's rise, in
 the last complete cycle (a warning if it differs from the cycle before by more than 5 %).</li>
+<li>A peak after another one (the return sweep, or a second couple) is measured above the earlier peak's decaying current,
+K/√(t − t<sub>0</sub>), fitted together with the sloping background on both sides of the vertex; the plot shows it as a curve.
+Turn the sweep 0.3 V or more past the peak.</li>
+<li>Files that draw oxidation negative are recognised when the sweeps run both ways, and turned round; a note says so. A
+single sweep is taken as it is.</li>
+<li>Over several scan rates the values follow one peak: the largest at the slowest rate.</li>
+<li>A scan that starts inside the window has one direction in two parts: the part with the larger peak is used.</li>
 <li>b-value: slope of log i<sub>p</sub> against log v (i<sub>p</sub> = a·v<sup>b</sup>). b ≈ 0.5: diffusion-limited;
 b ≈ 1: surface-controlled (capacitive or pseudocapacitive) [1, 2].</li>
 <li>Capacitive share: at each potential of the anodic sweeps the current is split into k<sub>1</sub>·v + k<sub>2</sub>·v<sup>½</sup>
-[1]; the share is the k<sub>1</sub>·v part of the total. It assumes one mechanism at all scan rates.</li>
+[1]; the share is the k<sub>1</sub>·v part of the total. It assumes one mechanism at all scan rates. Slow kinetics and iR drop move the peak and break the assumption: in
+calculated voltammograms with both, the share was off by 7 percentage points (median) and by up to 19 in nine of ten.</li>
 <li>Diffusion coefficient (Randles–Ševčík, reversible couple): i<sub>p</sub> = 0.4463·nFAC·(nFvD/RT)<sup>½</sup>,
-from the slope of i<sub>p</sub> against v<sup>½</sup> [3]. Only given when b is near 0.5.</li>
+from the slope of i<sub>p</sub> against v<sup>½</sup> [3]. Only given when b is near 0.5. The
+constant is that of a reversible couple [4]. When the peak separation grows with the scan rate, each peak current is first
+divided by the height such a couple's peak has against a reversible one (from 1 at 58/n mV to 0.86 at 142/n mV), calculated
+for LibreEchem from the diffusion problem with Butler–Volmer kinetics and α = 0.5. Enter the cell resistance: without it,
+iR drop counts as slow kinetics.</li>
 </ul>
 <h3>What is checked</h3>
 <ul>
@@ -31,7 +43,7 @@ from the slope of i<sub>p</sub> against v<sup>½</sup> [3]. Only given when b is
 <li>Cycle-to-cycle agreement of the peak currents.</li>
 <li>Known and different scan rates; a straight log i<sub>p</sub>–log v line; b within 0.5–1.</li>
 <li>iR shift of the peaks (with the cell resistance), or a peak separation that grows with scan rate.</li>
-<li>For D: b near 0.5 and a peak separation near 59/n mV; otherwise D is withheld or marked as an estimate.</li>
+<li>For D: b near 0.5 and a peak separation near 59/n mV; otherwise D is corrected and marked as an estimate, or withheld.</li>
 </ul>
 <h3>References</h3>
 <p>[1] J. Wang, J. Polleux, J. Lim, B. Dunn, Pseudocapacitive contributions to electrochemical energy storage in
@@ -40,4 +52,6 @@ TiO<sub>2</sub> (anatase) nanoparticles, <i>J. Phys. Chem. C</i> 111 (2007) 1492
 storage, <i>Energy Environ. Sci.</i> 7 (2014) 1597.</p>
 <p>[3] A. J. Bard, L. R. Faulkner, <i>Electrochemical Methods: Fundamentals and Applications</i>, 2nd ed., Wiley,
 2001.</p>
+<p>[4] R. S. Nicholson, I. Shain, Theory of stationary electrode polarography, Anal. Chem. 36 (1964),
+<a href="https://doi.org/10.1021/ac60210a007">doi:10.1021/ac60210a007</a>.</p>
 <p class="see">What each source is used for: <a href="references.html#voltammetry">References</a>.</p>

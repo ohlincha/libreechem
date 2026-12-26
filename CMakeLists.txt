@@ -79,6 +79,8 @@ foreach(src ${TEST_SOURCES})
   target_compile_definitions(${name} PRIVATE TEST_DATA="${CMAKE_CURRENT_SOURCE_DIR}/tests/data")
   add_test(NAME ${name} COMMAND ${name})
 endforeach()
+add_executable(study_cv EXCLUDE_FROM_ALL tests/study_cv.cpp)   # accuracy on calculated voltammograms
+target_link_libraries(study_cv PRIVATE echem_core)
 if(LIBREECHEM_GUI)   # the windows themselves (without a screen)
   set(ECHEM_WINDOW ${APP_SOURCES})
   list(FILTER ECHEM_WINDOW EXCLUDE REGEX "/main\\.cpp$")

@@ -12,7 +12,9 @@ struct CvPeak {
     double ep = kNaN;          // V
     double ip = kNaN;          // A above the baseline (positive for both directions)
     double iRaw = kNaN;        // A, the measured current at the peak
-    double baseA = kNaN, baseB = kNaN;   // baseline: i = baseA + baseB·E
+    double baseA = kNaN, baseB = kNaN;   // baseline: i = baseA + baseB·E (a decaying one: its tangent at the peak)
+    QVector<double> baseE, baseI;        // the baseline as drawn, where it is not straight (V, A)
+    int at = -1;                         // index of the peak in the readable rows
     double eBase0 = kNaN, eBase1 = kNaN; // the potentials the baseline was fitted over
     bool flatBaseline = false; // too little charging current before the peak: a level baseline
     double prominence = kNaN;  // A, how far the current falls on either side before rising past the peak again
@@ -32,6 +34,7 @@ struct CvSweep {
 
 struct CvCurveDetail {
     double rate = kNaN;             // V/s
+    bool turned = false;            // oxidation is negative in the file; every current here is turned round
     QVector<CvSweep> sweeps;        // of the cycle used
     int cycle = 0;                  // the cycle used, numbered as in the file (Gamry's CURVEn), 0: none complete
     int cycles = 0;                 // complete cycles (a full sweep each way) in the file
@@ -62,6 +65,10 @@ struct CvDetail {
     double dA = kNaN, dAErr = kNaN, dC = kNaN, dCErr = kNaN;   // cm²/s
 };
 
+// the file draws oxidation negative: the current runs clockwise the wrong way round the loop (below on the way up) and
+// does not rise with the potential either (a pit that goes on dissolving on the way back does)
+bool oxidationNegative(const Curve &c);
+Curve turnedRound(Curve c);   // every current with the other sign
 QVector<CvSweep> splitSweeps(const Curve &c, int first, int last);   // at the turning points
 double scanRateOf(const Curve &c);                                  // V/s: the file's setting, else from the data
 // a file with several scan rates in turn (one run stepping the rate) as one curve per rate, cycles numbered from 1 in

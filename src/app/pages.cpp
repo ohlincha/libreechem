@@ -1654,13 +1654,17 @@ public:
             // the cycle used, else everything
             int first = 0, last = int(c.v.size()) - 1;
             if (cd && !cd->sweeps.isEmpty()) first = cd->sweeps.first().first, last = cd->sweeps.last().last;
-            for (int k = first; k <= last && k < c.v.size(); ++k) s.pts << QPointF(c.v[k], c.i[k] * scale);
+            for (int k = first; k <= last && k < c.v.size(); ++k) s.pts << QPointF(c.v[k], (cd && cd->turned ? -c.i[k] : c.i[k]) * scale);
             cv.series << s;
             if (cd) {
                 for (const CvPeak *p : {&cd->anodic, &cd->cathodic}) {
                     if (!p->found) continue;
                     peaks.pts << QPointF(p->ep, p->iRaw * scale);
-                    if (std::isfinite(p->eBase0) && std::isfinite(p->baseA)) {
+                    if (!p->baseE.isEmpty()) {   // under the decay of an earlier peak
+                        Plot::Series b{{}, cRef, true, false, QString(), {}, {}};
+                        for (int k = 0; k < p->baseE.size(); ++k) b.pts << QPointF(p->baseE[k], p->baseI[k] * scale);
+                        cv.series << b;
+                    } else if (std::isfinite(p->eBase0) && std::isfinite(p->baseA)) {
                         const double e0 = p->eBase0, e1 = p->ep;
                         cv.series << Plot::Series{{QPointF(e0, (p->baseA + p->baseB * e0) * scale), QPointF(e1, (p->baseA + p->baseB * e1) * scale)},
                                                   cRef, true, false, QString(), {}, {}};
