@@ -1219,9 +1219,9 @@ KkResult linKKused(const Spectrum &s, const Spectrum &all, const QVector<int> &s
     const int mMax = std::min(80, n / 2);   // at most one element per two points: more would follow any noise
     const int mStart = std::min(mMax, std::max(3, int(std::ceil(2 * std::log10(fmax / fmin)))));
     // fit with m RC elements; mu = 1 - (sum of negative weights / sum of positive ones)
-    auto fitM = [&](int m, QVector<double> *x, double *mu) {
+    auto fitM = [&](int m, double shift, QVector<double> *x, double *mu) {
         QVector<double> tau(m);
-        for (int k = 0; k < m; ++k) tau[k] = tmin * std::pow(tmax / tmin, double(k) / (m - 1));
+        for (int k = 0; k < m; ++k) tau[k] = tmin * std::pow(tmax / tmin, (k + shift) / (m - 1));
         const int cols = m + 3, rows = 2 * n;   // R0, L, 1/C, R1..Rm
         QVector<double> A(rows * cols, 0), b(rows);
         for (int i = 0; i < n; ++i) {
@@ -1245,12 +1245,12 @@ KkResult linKKused(const Spectrum &s, const Spectrum &all, const QVector<int> &s
         return true;
     };
     // the residuals of a fit with m elements
-    auto residuals = [&](int m, const QVector<double> &x) {
+    auto residuals = [&](int m, double shift, const QVector<double> &x) {
         KkResult r;
         r.ok = true;
         r.m = m;
         QVector<double> tau(m);
-        for (int k = 0; k < m; ++k) tau[k] = tmin * std::pow(tmax / tmin, double(k) / (m - 1));
+        for (int k = 0; k < m; ++k) tau[k] = tmin * std::pow(tmax / tmin, (k + shift) / (m - 1));
         double sum = 0;
         for (int i = 0; i < all.freq.size(); ++i) {
             const double w = 2 * kPi * all.freq[i];
@@ -1280,7 +1280,7 @@ KkResult linKKused(const Spectrum &s, const Spectrum &all, const QVector<int> &s
     for (int m = 3; m <= mMax; ++m) {
         QVector<double> x;
         double mu = 1;
-        if (!fitM(m, &x, &mu)) break;
+        if (!fitM(m, 0, &x, &mu)) break;
         mStop = m;
         if (mu <= 0.85 && m >= mStart) break;
     }
@@ -1296,16 +1296,22 @@ KkResult linKKused(const Spectrum &s, const Spectrum &all, const QVector<int> &s
     // points): still far too few to follow noise
     const double decades = std::log10(fmax / fmin);
     mStop = std::max(mStop, std::min(std::max(3, n / 3), int(std::ceil(2.5 * decades))));
-    for (int m = std::min(mStart, mStop); m <= mStop; ++m) {
-        QVector<double> x;
-        double mu = 1;
-        if (!fitM(m, &x, &mu)) break;
-        KkResult r = residuals(m, x);
-        r.mu = mu;
-        if (r.ok && (!have || r.bad < out.bad || (r.bad == out.bad && r.meanAbs < out.meanAbs))) {
-            out = r;
-            have = true;
+    // Points that still fail: the same numbers of elements with the grid moved by a fraction of its spacing. An inductive
+    // loop (a second sharp time constant, with a negative weight) measured with 5-6 points per decade otherwise fails by
+    // up to 4 % without any error in it; moving the grid adds no element that could follow drift.
+    for (double shift : {0.0, 1.0 / 3, -1.0 / 3, 0.5}) {
+        for (int m = std::min(mStart, mStop); m <= mStop; ++m) {
+            QVector<double> x;
+            double mu = 1;
+            if (!fitM(m, shift, &x, &mu)) break;
+            KkResult r = residuals(m, shift, x);
+            r.mu = mu;
+            if (r.ok && (!have || r.bad < out.bad || (r.bad == out.bad && r.meanAbs < out.meanAbs))) {
+                out = r;
+                have = true;
+            }
         }
+        if (have && out.bad == int(strays.size())) break;
     }
     if (!std::isfinite(out.meanAbs)) out.ok = false;
     return out;
