@@ -4,7 +4,7 @@
 // of ln τ (Wan et al., Electrochim. Acta 184, 483, 2015). Real and imaginary parts are fitted together, each residual
 // divided by |Z|; Tikhonov (ridge) regularisation on the first derivative of γ keeps the inversion stable. The
 // regularisation parameter λ is taken at the corner of the L-curve, the point of largest curvature of log |residual|
-// against log |Dγ| (Hansen, SIAM Rev. 34, 561, 1992); generalised cross-validation (Golub, Heath and Wahba,
+// against log |Dγ|, each step of γ taken relative to |Z| at its time constant (Hansen, SIAM Rev. 34, 561, 1992); generalised cross-validation (Golub, Heath and Wahba,
 // Technometrics 21, 215, 1979; for DRT: Saccoccio et al., Electrochim. Acta 147, 470, 2014) is the alternative and the
 // fallback when the curve has no corner. Both are worked out for the unconstrained ridge problem; the final γ is then
 // fitted with γ ≥ 0 (non-negative least squares). Cross-validation mostly chose the weakest

@@ -41,7 +41,8 @@ cplx hatKernel(double w, const QVector<double> &u, int m) {
 struct Problem {
     int rows = 0, cols = 0;   // rows: 2 per frequency; cols: R∞, L, then the grid
     QVector<double> A, b;
-    QVector<double> R;        // regularisation (cols×cols): first differences of γ
+    QVector<double> D;        // the weight of each first difference of γ
+    QVector<double> R;        // regularisation (cols×cols): the weighted first differences of γ
 };
 
 QVector<double> ridge(const Problem &p, double lambda, double *trace, double *res) {
@@ -94,8 +95,8 @@ QVector<double> solveNonNegative(const Problem &p, double lambda) {
     }
     const double s = std::sqrt(lambda);
     for (int k = 0; k + 1 < G; ++k) {
-        A[(p.rows + k) * P + 2 + k] = -s;
-        A[(p.rows + k) * P + 2 + k + 1] = s;
+        A[(p.rows + k) * P + 2 + k] = -s * p.D[k];
+        A[(p.rows + k) * P + 2 + k + 1] = s * p.D[k];
     }
     return rg::nnls(A, rows, P, b);
 }
@@ -205,11 +206,31 @@ Result distributionOfRelaxationTimes(const DrtInput &in, DrtDetail *detail) {
         p.b[2 * i] = zq[i].real() * wt;
         p.b[2 * i + 1] = zq[i].imag() * wt;
     }
+    // the residuals are shares of |Z|, so the roughness is, too: a step of γ counts relative to |Z| at that time constant.
+    // Without this an arc of 20 Ω before one of 20 kΩ is hardly regularised at all, or the large one far too much
+    QVector<int> byF(n);
+    for (int i = 0; i < n; ++i) byF[i] = i;
+    std::sort(byF.begin(), byF.end(), [&fq](int a, int b) { return fq[a] > fq[b]; });   // short τ first
+    auto modulusAt = [&](double lnTau) {
+        const double lf = -lnTau - std::log(2 * rg::kPi);
+        if (lf >= std::log(fq[byF[0]])) return std::abs(zq[byF[0]]);
+        for (int k = 1; k < n; ++k) {
+            const double a = std::log(fq[byF[k - 1]]), b = std::log(fq[byF[k]]);
+            if (lf >= b) {
+                const double t = a > b ? (a - lf) / (a - b) : 0;
+                return std::exp((1 - t) * std::log(std::abs(zq[byF[k - 1]])) + t * std::log(std::abs(zq[byF[k]])));
+            }
+        }
+        return std::abs(zq[byF[n - 1]]);
+    };
+    p.D.resize(M - 1);
     p.R.fill(0.0, p.cols * p.cols);
-    for (int k = 0; k + 1 < M; ++k) {   // (γ_{k+1} − γ_k)²
+    for (int k = 0; k + 1 < M; ++k) {   // ((γ_{k+1} − γ_k) / |Z|)²
         const int a = 2 + k, b = 3 + k;
-        p.R[a * p.cols + a] += 1, p.R[b * p.cols + b] += 1;
-        p.R[a * p.cols + b] -= 1, p.R[b * p.cols + a] -= 1;
+        p.D[k] = zref / modulusAt(0.5 * (u[k] + u[k + 1]));
+        const double q = p.D[k] * p.D[k];
+        p.R[a * p.cols + a] += q, p.R[b * p.cols + b] += q;
+        p.R[a * p.cols + b] -= q, p.R[b * p.cols + a] -= q;
     }
 
     // ---- λ: the L-curve's corner (Hansen 1992), or generalised cross-validation; both on the unconstrained ridge
@@ -224,7 +245,7 @@ Result distributionOfRelaxationTimes(const DrtInput &in, DrtDetail *detail) {
             if (x.isEmpty() || !std::isfinite(tr)) continue;
             const double g = p.rows * res / std::pow(std::max(1e-9, p.rows - tr), 2);
             double eta = 0;
-            for (int m = 0; m + 1 < M; ++m) eta += std::pow(x[3 + m] - x[2 + m], 2);
+            for (int m = 0; m + 1 < M; ++m) eta += std::pow((x[3 + m] - x[2 + m]) * p.D[m], 2);
             d.lambdas << lam;
             d.gcv << g;
             lr << 0.5 * std::log(std::max(res, 1e-300));
@@ -300,14 +321,41 @@ Result distributionOfRelaxationTimes(const DrtInput &in, DrtDetail *detail) {
     d.rPol = area(d.gamma, 0, M - 1);
     d.rPolErr = 0.5 * std::abs(area(d.gammaHi, 0, M - 1) - area(d.gammaLo, 0, M - 1));
 
-    // ---- peaks: local maxima above 3 % of the largest, split at the minima between them
+    // ---- peaks: local maxima above 3 % of the largest or 10 % of |Z| at their own frequency, split at the minima between them
     double gmax = 0;
     for (double g : d.gamma) gmax = std::max(gmax, g);
-    QVector<int> tops;
+    QVector<int> tops, weak;   // weak: below 3 % of the largest
     for (int m = 0; m < M; ++m) {
         const double l = m > 0 ? d.gamma[m - 1] : -1, rr = m + 1 < M ? d.gamma[m + 1] : -1;
-        if (d.gamma[m] > 0.03 * gmax && d.gamma[m] >= l && d.gamma[m] > rr) tops << m;
+        if (!(d.gamma[m] >= l && d.gamma[m] > rr)) continue;
+        // a small peak beside a tail or a much larger arc counts when it is a visible part of the impedance there
+        if (!(d.gamma[m] > 0.03 * gmax)) {
+            if (!(d.gamma[m] > 0.1 * modulusAt(u[m]))) continue;
+            // but not a ripple on the tail itself: there the cell is mostly capacitive, or γ does not fall to half
+            int at = 0;
+            for (int i = 1; i < n; ++i)
+                if (std::abs(std::log(fq[i] * 2 * rg::kPi) + u[m]) < std::abs(std::log(fq[at] * 2 * rg::kPi) + u[m])) at = i;
+            if (-std::arg(zq[at]) * 180 / rg::kPi > 50) continue;
+            auto falls = [&](int dir) {
+                for (int k = m + dir; k >= 0 && k < M && d.gamma[k] <= d.gamma[m]; k += dir)
+                    if (d.gamma[k] < 0.5 * d.gamma[m]) return true;
+                return false;
+            };
+            if (!falls(-1) || !falls(1)) continue;
+            weak << m;
+        }
+        // two tops within a factor of 2 in τ are one process: no DRT resolves them (a sharp arc between grid points)
+        if (!tops.isEmpty() && u[m] - u[tops.last()] < std::log(2.0)) {
+            if (d.gamma[m] > d.gamma[tops.last()]) tops.last() = m;
+            continue;
+        }
+        tops << m;
     }
+    // of the weak ones, those at least half as large (relative to |Z|) as the largest weak one: the arc, not its ripples
+    double strongest = 0;
+    for (int m : weak) strongest = std::max(strongest, d.gamma[m] / modulusAt(u[m]));
+    tops.erase(std::remove_if(tops.begin(), tops.end(), [&](int m) {
+        return weak.contains(m) && d.gamma[m] / modulusAt(u[m]) < 0.5 * strongest; }), tops.end());
     QVector<int> boundaries{0};
     for (int k = 1; k < tops.size(); ++k) {
         const auto first = d.gamma.cbegin() + tops[k - 1];
