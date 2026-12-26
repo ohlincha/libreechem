@@ -4,6 +4,7 @@
 #include "core/sequence.h"
 #include "core/simcell.h"
 #include "core/cv.h"
+#include "core/drt.h"
 #include "core/eis.h"
 #include "core/measure.h"
 #include "core/methods.h"
@@ -113,6 +114,92 @@ const Quantity *value(const Result &r, const QString &name) {
 class TestEis : public QObject {
     Q_OBJECT
 private slots:
+    // a loop that the usual grid misses at one or two points, with ordinary noise: another grid settles it
+    void inductiveLoopWithNoise() {
+        int failing = 0;
+        for (int seed = 1; seed <= 40; ++seed) {
+            std::mt19937 g(seed);
+            std::normal_distribution<double> N(0, 1);
+            Spectrum s;
+            for (int k = 0; k <= 30; ++k) {
+                const double f = 1e4 * std::pow(10.0, -k / 6.0), w = 2 * M_PI * f;
+                const cplx z = 1.0 + 10.0 / cplx(1, w * 1e-3) - 3.0 / cplx(1, w * 0.2);
+                s.freq << f, s.z << z + std::abs(z) * 0.003 * cplx(N(g), N(g)) / std::sqrt(2.0);
+            }
+            failing += linKK(s).bad > 0;
+        }
+        QVERIFY2(failing <= 2, qPrintable(QString::number(failing)));
+    }
+    // many wrong points outside the fitted range do not hide the one inside
+    void strayInsideTheRange() {
+        const Circuit c("R0-p(R1,Q1)");
+        const QVector<double> v{10, 100, 1e-5, 0.9};
+        Spectrum s;
+        for (int k = 0; k <= 80; ++k) {
+            const double f = 1e6 * std::pow(10.0, -k / 10.0);
+            s.freq << f, s.z << c.impedance(f, v) * (k > 73 ? (k % 2 ? 3.0 : 0.3) : k == 30 ? 0.1 : 1.0);
+        }
+        s.freq << 0.008, s.z << cplx(400, 0), s.freq << 0.007, s.z << cplx(20, 0);
+        QVector<Parameter> st = c.parameters();
+        for (int k = 0; k < 4; ++k) st[k].value = v[k] * 1.3;
+        const FitResult f = fit(c, s, st, 10, 1e5);
+        QVERIFY2(std::abs(f.params[1].value - 100) < 0.5, qPrintable(QString::number(f.params[1].value)));
+        QCOMPARE(f.strays.size(), 1);
+        const Choice ch = chooseCircuit(s, 10, 1e5);
+        QCOMPARE(ch.fit.strays.size(), 1);
+    }
+    // the last point of a blocking tail with few slow points is good
+    void sparseBlockingEnd() {
+        Spectrum s;
+        for (int k = 0; k <= 50; ++k) s.freq << 1e5 * std::pow(10.0, -k / 10.0);
+        s.freq << 0.5 << 0.1 << 0.01;
+        for (double f : s.freq) s.z << 10.0 + 1.0 / cplx(0, 2 * M_PI * f * 1e-3);
+        QCOMPARE(strayPoints(s).size(), 0);
+    }
+    // small arcs beside a much larger one
+    void smallArcsBesideALargeOne() {
+        auto near = [](const DrtDetail &d, double tau) {
+            for (const DrtPeak &p : d.peaks)
+                if (std::abs(std::log10(p.tau / tau)) < 0.3) return true;
+            return false;
+        };
+        EisData a, b;
+        const Circuit three("R0-p(R1,Q1)-p(R2,C2)-p(R3,C3)");
+        for (int k = 0; k <= 90; ++k) {
+            const double f = 1e6 * std::pow(10.0, -k / 10.0), w = 2 * M_PI * f;
+            a.s.freq << f, a.s.z << 1.0 + 100.0 / cplx(1, w * 1e-3) + 20000.0 / cplx(1, w);
+            b.s.freq << f, b.s.z << three.impedance(f, {15, 10, std::pow(1e-5, 0.85) / 10, 0.85, 200, 5e-5, 20000, 5e-4});
+        }
+        DrtInput ia, ib;
+        ia.data = a, ib.data = b;
+        DrtDetail da, db;
+        distributionOfRelaxationTimes(ia, &da), distributionOfRelaxationTimes(ib, &db);
+        QVERIFY(near(da, 1) && near(db, 10) && near(db, 1e-2));
+        QVERIFY2(near(da, 1e-3), "small arc before a large one");
+        for (cplx &z : a.s.z) z = 0;
+        for (int k = 0; k < a.s.freq.size(); ++k) {   // the large one starts closer: -64° at the small arc's top
+            const double w = 2 * M_PI * a.s.freq[k];
+            a.s.z[k] = 1.0 + 100.0 / cplx(1, w * 1e-3) + 20000.0 / cplx(1, w * 0.4);
+        }
+        ia.data = a;
+        distributionOfRelaxationTimes(ia, &da);
+        QVERIFY2(near(da, 1e-3), "small arc close to a large one");
+        QVERIFY2(near(db, 1e-5), "smaller of two small arcs");
+    }
+    // the lowest point a dropout, the next ones drifting: still the low-frequency end
+    void driftBesideADropout() {
+        EisData e;
+        for (int k = 0; k <= 70; ++k) {
+            const double f = 1e5 * std::pow(10.0, -k / 10.0), w = 2 * M_PI * f;
+            const cplx z = 10.0 + 100.0 / cplx(1, w * 1e-3);
+            e.s.freq << f, e.s.z << (k == 70 ? cplx(0, 0) : f < 0.3 ? z * (1 + 0.4 * std::pow(std::log10(0.3 / f), 1.5)) : z);
+        }
+        const KkResult kk = linKK(e.s);
+        QVERIFY(kk.bad > 1);
+        bool low = false;
+        for (const Finding &f : checkSpectrum(e, kk)) low |= f.text.contains("low-frequency end");
+        QVERIFY(low);
+    }
     // the Kramers-Kronig limit follows the noise: a noisy valid spectrum passes, drift is found, a quiet one is judged at 2 %
     void kramersKronigLimitFollowsTheNoise() {
         const Circuit c("R0-p(R1,Q1)");

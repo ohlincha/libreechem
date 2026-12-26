@@ -89,6 +89,9 @@ Findings checkSpectrum(const EisData &e, const KkResult &kk) {
                                         .arg(pct(kk.meanAbs), pct(kk.limit), kk.limit > KkResult::badLimit ? QStringLiteral(" from the noise") : QString()));
     } else {
         double lo = 1e300, hi = 0;
+        double lowest = 1e300, highest = 0;   // the ends of what the check judged
+        for (int i = 0; i < n; ++i)
+            if (!kk.strays.contains(i)) lowest = std::min(lowest, s.freq[i]), highest = std::max(highest, s.freq[i]);
         int inLow = 0, inHigh = 0;   // failing points in the lower and upper half of the log-frequency range
         const double l0 = std::log10(fmin), span = std::log10(fmax) - l0;
         for (int i = 0; i < n; ++i)
@@ -102,13 +105,13 @@ Findings checkSpectrum(const EisData &e, const KkResult &kk) {
         const double share = double(kkBad) / n;
         QString where, why, advice;
         bool atEnd = true;   // failures at one end can be left out of fits; spread ones cannot
-        if (inLow >= 0.8 * kkBad && lo <= fmin * 1.001) {
+        if (inLow >= 0.8 * kkBad && lo <= lowest * 1.001) {
             where = QStringLiteral("at the low-frequency end (below %1)").arg(hz(hi * 1.01));
             why = QStringLiteral("The cell changed while the slow points were measured (drift, e.g. a film growing or the "
                                  "cell not yet at rest).");
             advice = QStringLiteral("Leave these points out of fits. Next time, rest the cell until its open-circuit "
                                     "potential is stable, or stop the sweep at a higher frequency.");
-        } else if (inHigh >= 0.8 * kkBad && hi >= fmax * 0.999) {
+        } else if (inHigh >= 0.8 * kkBad && hi >= highest * 0.999) {
             where = QStringLiteral("at the high-frequency end (above %1)").arg(hz(lo * 0.99));
             why = QStringLiteral("At high frequencies the cables and the instrument's bandwidth distort the spectrum.");
             advice = QStringLiteral("Leave these points out of fits; use short leads.");

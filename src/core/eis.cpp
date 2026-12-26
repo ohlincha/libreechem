@@ -452,13 +452,14 @@ QVector<int> strayPoints(const Spectrum &s) {
             mod << std::abs(zg[a]);
             prod *= std::abs(x[g] - x[a]);
         }
-        const double scale = median(mod);
+        const double scale = median(mod), largest = *std::max_element(mod.cbegin(), mod.cend());
         if (!(scale > 0)) return o;
         o.d = std::abs(s.z[i] - p) / scale;
         o.t = o.d / std::sqrt(ww);
         // what the curve itself can be off by between points this far apart: the polynomial's error term, Π|x − x_a| / k!
         // times the k-th derivative, which is about |Z| at most (1/ω); three times that
-        o.floor = end ? std::max(0.3, prod / 2) : std::max(0.05, prod / 8);
+        // (at an end |Z| may grow outwards as 1/ω or ω does: its largest neighbour counts there)
+        o.floor = end ? std::max(0.3, prod / 2 * largest / scale) : std::max(0.05, prod / 8);
         return o;
     };
     QVector<int> groupOf(n, -1);
@@ -534,11 +535,26 @@ QVector<int> strayPoints(const Spectrum &s) {
 
 // ------------------------------------------------------------------ starting values
 
+namespace {
+// the stray points for a fit from fmin to fmax: those of the whole spectrum and those of the range by itself, which many
+// wrong points outside it cannot hide
+QVector<int> straysWithin(const Spectrum &s, double fmin, double fmax) {
+    QVector<int> out = strayPoints(s), at;
+    Spectrum part;
+    for (int i = 0; i < s.freq.size(); ++i)
+        if (!(fmin > 0 && s.freq[i] < fmin) && !(fmax > 0 && s.freq[i] > fmax)) part.freq << s.freq[i], part.z << s.z[i], at << i;
+    if (at.size() < s.freq.size())
+        for (int k : strayPoints(part))
+            if (!out.contains(at[k])) out << at[k];
+    return out;
+}
+}  // namespace
+
 Choice chooseCircuit(const Spectrum &all, double fmin, double fmax) {
     Choice best;
     // only the range asked for: starting values from an inductive or blocking end outside it would be far off
     Spectrum s;
-    const QVector<int> strays = strayPoints(all);
+    const QVector<int> strays = straysWithin(all, fmin, fmax);
     for (int i = 0; i < all.freq.size(); ++i)
         if (!(fmin > 0 && all.freq[i] < fmin) && !(fmax > 0 && all.freq[i] > fmax) && !strays.contains(i)) s.freq << all.freq[i], s.z << all.z[i];
     double bestBic = std::numeric_limits<double>::max();
@@ -576,6 +592,8 @@ Choice chooseCircuit(const Spectrum &all, double fmin, double fmax) {
     }
     for (const Preset &p : presets())
         if (p.circuit == best.circuit) best.words = p.use;
+    for (int i : strays)   // left out before the fits: named all the same
+        if (!(fmin > 0 && all.freq[i] < fmin) && !(fmax > 0 && all.freq[i] > fmax) && !best.fit.strays.contains(all.freq[i])) best.fit.strays << all.freq[i];
     return best;
 }
 
@@ -881,7 +899,7 @@ FitResult fit(const Circuit &c, const Spectrum &s, const QVector<Parameter> &sta
     FitResult out;
     out.params = start;
     Problem P{c, {}, {}, start, {}};
-    const QVector<int> strays = strayPoints(s);
+    const QVector<int> strays = straysWithin(s, fmin, fmax);
     for (int i = 0; i < s.freq.size(); ++i) {
         if ((fmin > 0 && s.freq[i] < fmin) || (fmax > 0 && s.freq[i] > fmax)) continue;
         if (!std::isfinite(s.z[i].real()) || !std::isfinite(s.z[i].imag()) || std::abs(s.z[i]) == 0) {
@@ -1258,13 +1276,13 @@ void judge(const Spectrum &s, KkResult *r) {
         for (int i = 0; i < s.freq.size(); ++i) r->bad += r->fails(i);
     };
     count();
-    if (left > 0 && r->bad == int(r->strays.size()))   // what the limit lets through: a stretch of points that are off together, by more than 1 % on average
+    if (left > 0 && r->bad == int(r->strays.size()))   // what the limit lets through: a stretch of points that are off together, by more than 1.5 % on average
         for (const QVector<double> *v : {&r->resReal, &r->resImag})
             for (int len : {3, 5, 8})
                 for (int k = 0; k + len <= n; ++k) {
                     double sum = 0;
                     for (int q = k; q < k + len; ++q) sum += (*v)[o[q]];
-                    if (std::abs(sum / len) > std::max(0.5 * KkResult::badLimit, 3.45 * left / std::sqrt(len)))
+                    if (std::abs(sum / len) > std::max(0.75 * KkResult::badLimit, 3.45 * left / std::sqrt(len)))
                         for (int q = k; q < k + len; ++q)
                             if ((*v)[o[q]] * sum > 0) r->inRun[o[q]] = true;
                 }
@@ -1380,7 +1398,7 @@ KkResult linKKused(const Spectrum &s, const Spectrum &all, const QVector<int> &s
     // loop (a second sharp time constant, with a negative weight) measured with 5-6 points per decade otherwise fails by
     // up to 4 % without any error in it; moving the grid adds no element that could follow drift.
     // Last, 2.5 elements per decade even where that is more than one per three points (never more than one per two).
-    double plain = 0;   // the mean residual with the grid in its usual place
+    double plain = 0, plainMax = 0;   // the mean and the largest residual with the grid in its usual place
     const int mLast = std::max(mStop, std::min(mMax, int(std::ceil(2.5 * decades))));
     for (const auto &[shift, mTop] : {std::pair<double, int>{0.0, mStop}, {1.0 / 3, mStop}, {-1.0 / 3, mStop}, {0.5, mStop}, {0.0, mLast}}) {
         const bool first = !have;
@@ -1390,16 +1408,16 @@ KkResult linKKused(const Spectrum &s, const Spectrum &all, const QVector<int> &s
             if (!fitM(m, shift, &x, &mu)) break;
             KkResult r = residuals(m, shift, x);
             r.mu = mu;
-            // a moved grid counts only when it settles the matter: no point fails and the mean residual falls to less than
-            // half. Drift and noise fall by little, whatever the grid
-            if (!first && !(r.bad == int(strays.size()) && r.meanAbs < 0.5 * plain)) continue;
+            // a moved grid counts only when it settles the matter: no point fails and the mean or the largest residual falls
+            // to less than half (the mean cannot fall below the noise). Drift and noise fall by little, whatever the grid
+            if (!first && !(r.bad == int(strays.size()) && (r.meanAbs < 0.5 * plain || r.maxAbs < 0.5 * plainMax))) continue;
             if (r.ok && (!have || r.bad < out.bad || (r.bad == out.bad && r.meanAbs < out.meanAbs))) {
                 out = r;
                 have = true;
             }
         }
         if (!have || out.bad == int(strays.size())) break;
-        if (first) plain = out.meanAbs;
+        if (first) plain = out.meanAbs, plainMax = out.maxAbs;
     }
     if (!std::isfinite(out.meanAbs)) out.ok = false;
     return out;
