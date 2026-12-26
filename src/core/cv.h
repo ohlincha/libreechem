@@ -43,6 +43,7 @@ struct CvCurveDetail {
     QVector<CvPeak> peaksA, peaksC; // every clear peak of the cycle used, by potential
     QVector<CvCouple> couples;      // the peaks paired into redox couples, the main one first
     QVector<double> cycleIpa, cycleIpc;   // per complete cycle: the measured current at the main peak (A, signed; NaN: no peak)
+    double charging = 0;            // A, the mean current that grows with v (several rates; 0: not known)
     bool excluded = false;          // one of several rates, overloaded at a peak: left out of every result
 };
 
@@ -74,6 +75,9 @@ double scanRateOf(const Curve &c);                                  // V/s: the 
 // a file with several scan rates in turn (one run stepping the rate) as one curve per rate, cycles numbered from 1 in
 // each; a file with one rate comes back as it is
 QVector<Curve> splitByRate(const Curve &c);
+// V: what the resistance adds to the separation of the main peaks. More than the current times Ru, because the interface
+// also scans more slowly while the current rises (calculated: planar diffusion, Butler-Volmer kinetics, a double layer)
+double separationByResistance(const CvCurveDetail &c, double ruOhm, int electrons, double tempC);
 Result cyclicVoltammetry(const CvInput &in, CvDetail *detail = nullptr);
 
 }  // namespace echem

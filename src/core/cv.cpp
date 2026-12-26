@@ -520,6 +520,17 @@ QString fileTag(const Curve &c) {
 }
 }  // namespace
 
+double separationByResistance(const CvCurveDetail &c, double ru, int electrons, double tempC) {
+    if (!(ru > 0) || !c.anodic.found || !c.cathodic.found) return 0;
+    const double raw = c.anodic.iRaw - c.cathodic.iRaw, ip = c.anodic.ip + c.cathodic.ip, sep = c.anodic.ep - c.cathodic.ep;
+    double shift = raw * ru;
+    for (int k = 0; k < 8; ++k) {   // the part of the peaks is smaller for a slower couple: from the separation left
+        const double x = std::max(1, electrons) * (sep - shift) * 1e3 * 298.15 / (tempC + 273.15);
+        shift = ru * (raw + std::clamp(0.37 - 0.002 * (x - 58), 0.15, 0.37) * ip + 2 * std::min(c.charging, ip));
+    }
+    return shift;
+}
+
 Curve turnedRound(Curve c) {
     for (double &x : c.i) x = -x;
     return c;
@@ -1196,6 +1207,7 @@ Result cyclicVoltammetry(const CvInput &in, CvDetail *detail) {
                 if (!loop) err = std::hypot(err, 0.15);   // the sweep back would remove the background
                 else if (waves || moved > 0) err = std::hypot(err, 0.01);
                 if (share < -2 * err) { negative = true; continue; }
+                d.curves[order[u]].charging = std::max(0.0, q1 * v);
                 wide = wide || err > 0.10;
                 d.capShare[order[u]] = std::clamp(share, 0.0, 1.0), d.capShareErr[order[u]] = err;
             }
@@ -1236,7 +1248,7 @@ Result cyclicVoltammetry(const CvInput &in, CvDetail *detail) {
             const double ru = in.ruOhm > 0 ? in.ruOhm : 0;
             auto separation = [&](const CvCurveDetail &cd) {   // n·ΔEp, mV at 25 °C
                 return cd.anodic.found && cd.cathodic.found
-                           ? n * (cd.anodic.ep - cd.cathodic.ep - (cd.anodic.iRaw - cd.cathodic.iRaw) * ru) * 1e3 * 298.15 / T : kNaN;
+                           ? n * (cd.anodic.ep - cd.cathodic.ep - separationByResistance(cd, ru, in.electrons, in.tempC)) * 1e3 * 298.15 / T : kNaN;
             };
             double sLo = INFINITY, sHi = -INFINITY;
             for (const CvCurveDetail &cd : d.curves) {
@@ -1262,6 +1274,7 @@ Result cyclicVoltammetry(const CvInput &in, CvDetail *detail) {
                     double h = 1;   // the peak of a slower couple is lower than the equation's: from the separation
                     if (slower && std::isfinite(separation(cd))) h = heightRatio(separation(cd), anodic);
                     lowest = std::min(lowest, h);
+                    h *= 1 - 0.06 * std::min(1.0, p.ip * ru * n * kFaraday / (kGas * T));   // and by the resistance
                     x << std::sqrt(cd.rate), y << p.ip / h, under += p.ipErr / p.ip;
                 }
                 under /= std::max(1, int(x.size()));

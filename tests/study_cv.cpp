@@ -9,11 +9,12 @@
 
 using namespace echem;
 using cvsim::F;
-struct Stat { QVector<double> err; int s1 = 0, s2 = 0, ns = 0, silent = 0, missing = 0; };
+struct Stat { double bias = 0; QVector<double> err; int s1 = 0, s2 = 0, ns = 0, silent = 0, missing = 0; };
 static std::map<QString, Stat> st;
 static void add(const QString &k, double v, double truth, bool rel, bool warned = true, double sd = kNaN) {
     Stat &s = st[k];
     if (!std::isfinite(v)) { ++s.missing; return; }
+    s.bias += rel ? 100 * (v / truth - 1) : 1e3 * (v - truth);
     s.err << (rel ? 100 * std::abs(v / truth - 1) : 1e3 * std::abs(v - truth));
     if (std::isfinite(sd)) { ++s.ns; if (std::abs(v - truth) <= sd) ++s.s1; if (std::abs(v - truth) <= 2 * sd) ++s.s2; }
     if (rel && !warned && (v > 2 * truth || v < truth / 2)) ++s.silent;
@@ -106,6 +107,11 @@ int main(int argc, char **argv) {
             e.curves = in.curves, e.concMolL = in.concMolL, e.areaCm2 = x.area, e.ruOhm = in.ruOhm;
             EtDetail ed;
             const Result er = electronTransfer(e, &ed);
+            if (std::getenv("SHOWK")) {
+                printf("%3d kind %d al %.2f ru %4.0f k0/true %.3f+-%.3f D/true %.3f:", q, kind, c.alpha, x.ru, ed.k0Mean / c.k0, ed.k0Err / c.k0, ed.dUsed / c.D);
+                for (int k = 0; k < ed.k0.size(); ++k) printf(" %4.0f:%5.2f", ed.dEp[k] * 1e3, ed.k0[k] / c.k0);
+                printf("\n");
+            }
             add(one ? "k0 (%)" : "k0, cycle 3", ed.k0Mean, c.k0, true, warns(er, {QStringLiteral("k₀"), QStringLiteral("resistance"), QStringLiteral("rate constant")}), ed.k0Err);
         }
         if (!clean) {   // the double layer alone
@@ -123,6 +129,7 @@ int main(int argc, char **argv) {
         std::sort(s.err.begin(), s.err.end());
         const int n = int(s.err.size());
         printf("%-20s n %4d none %4d  median %7.2f  90%% %7.2f", qPrintable(p.first), n, s.missing, n ? s.err[n / 2] : 0, n ? s.err[int(0.9 * (n - 1))] : 0);
+        printf("  mean %6.2f", n ? s.bias / n : 0);
         if (s.ns) printf("  1s %3.0f%% 2s %3.0f%%", 100. * s.s1 / s.ns, 100. * s.s2 / s.ns);
         printf("  silent x2 %d\n", s.silent);
     }

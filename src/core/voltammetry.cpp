@@ -286,7 +286,9 @@ Result electronTransfer(const EtInput &in, EtDetail *detail) {
     for (int k = 0; k < cd.curves.size(); ++k) {
         const CvCurveDetail &c = cd.curves[k];
         if (c.excluded || !c.anodic.found || !c.cathodic.found) continue;
-        const double ea = c.anodic.ep - c.anodic.iRaw * ru, ec = c.cathodic.ep - c.cathodic.iRaw * ru;
+        // a dissolved couple: more than current times resistance, half of the rest at either peak
+        const double more = cd.bA > 0.75 ? 0 : (separationByResistance(c, ru, in.electrons, in.tempC) - (c.anodic.iRaw - c.cathodic.iRaw) * ru) / 2;
+        const double ea = c.anodic.ep - c.anodic.iRaw * ru - more, ec = c.cathodic.ep - c.cathodic.iRaw * ru + more;
         if (!std::isfinite(ea) || !std::isfinite(ec) || ea <= ec) {
             r.findings << make(Finding::Stop, QStringLiteral("Corrected peak separation is zero or inverted."),
                                QStringLiteral("Check the cell resistance and peak assignments."));
