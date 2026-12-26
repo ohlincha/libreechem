@@ -391,7 +391,7 @@ private:
         note_->setText(QString::fromUtf8(notes[std::max(0, mode_->currentIndex())]));
     }
     QVector<View> tafelViews(const QString &empty) const {
-        View tv{QStringLiteral("Tafel plot"), {}, QStringLiteral("|Current density| (A/cm²)"), QStringLiteral("Potential (V vs. the reference used)"), true, false, false, empty};
+        View tv{QStringLiteral("Tafel plot"), {}, QStringLiteral("|Current density| (A/cm²)"), QStringLiteral("E (V vs. the reference used)"), true, false, false, empty};
         View lin{QStringLiteral("Curve"), {}, QStringLiteral("Potential (V vs. the reference used)"), QStringLiteral("Current density (A/cm²)"), false, false, false, empty};
         if (!loaded_ || tafelD_.e.isEmpty()) return {tv, lin};
         const TafelDetail &d = tafelD_;
@@ -440,7 +440,7 @@ private:
         return {tv, lin};
     }
     QVector<View> lprViews(const QString &empty) const {
-        View nv{QStringLiteral("Near Ecorr"), {}, QStringLiteral("Current density (A/cm²)"), QStringLiteral("Potential (V vs. the reference used)"), false, false, false, empty};
+        View nv{QStringLiteral("Near Ecorr"), {}, QStringLiteral("Current density (A/cm²)"), QStringLiteral("E (V vs. the reference used)"), false, false, false, empty};
         View lin{QStringLiteral("Curve"), {}, QStringLiteral("Potential (V vs. the reference used)"), QStringLiteral("Current density (A/cm²)"), false, false, false, empty};
         if (!loaded_ || lprD_.e.isEmpty()) return {nv, lin};
         const LprDetail &d = lprD_;
@@ -469,7 +469,7 @@ private:
         return {nv, lin};
     }
     QVector<View> cycViews(const QString &empty) const {
-        View pv{QStringLiteral("Polarisation curve"), {}, QStringLiteral("|Current density| (A/cm²)"), QStringLiteral("Potential (V vs. the reference used)"), true, false, false, empty};
+        View pv{QStringLiteral("Polarisation curve"), {}, QStringLiteral("|Current density| (A/cm²)"), QStringLiteral("E (V vs. the reference used)"), true, false, false, empty};
         View lin{QStringLiteral("Current"), {}, QStringLiteral("Potential (V vs. the reference used)"), QStringLiteral("Current density (A/cm²)"), false, false, false, empty};
         if (!loaded_ || cycD_.e.isEmpty()) return {pv, lin};
         const CycPolDetail &d = cycD_;
@@ -506,7 +506,7 @@ private:
         return {pv, lin};
     }
     QVector<View> ocpViews(const QString &empty) const {
-        View v{QStringLiteral("Potential"), {}, QStringLiteral("Time (min)"), QStringLiteral("Potential (V vs. the reference used)"), false, false, false, empty};
+        View v{QStringLiteral("Potential"), {}, QStringLiteral("Time (min)"), QStringLiteral("E (V vs. the reference used)"), false, false, false, empty};
         if (!loaded_ || c_.t.isEmpty()) return {v};
         const double t0 = c_.t.first();
         Plot::Series m = series(cData, true, c_.t.size() < 300, QStringLiteral("Measured"));
