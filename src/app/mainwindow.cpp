@@ -373,7 +373,7 @@ MainWindow::MainWindow() {
     measure_ = new MeasureView(views_);
     auto *results = new QWidget(views_);
     auto *resL = new QVBoxLayout(results);
-    resL->setContentsMargins(8, 8, 8, 0);
+    resL->setContentsMargins(6, 8, 6, 0);
     resL->addWidget(split);
     views_->addWidget(setup_);
     views_->addWidget(measure_);
