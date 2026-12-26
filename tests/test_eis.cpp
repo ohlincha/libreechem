@@ -200,6 +200,33 @@ private slots:
         for (const Finding &f : checkSpectrum(e, kk)) low |= f.text.contains("low-frequency end");
         QVERIFY(low);
     }
+    // one point beyond the limit does not switch off the search for stretches, and valid noisy spectra with many points pass
+    void stretchBesideOnePoint() {
+        const Circuit c("R0-p(R1,Q1)");
+        int both = 0, bothOf = 0, failing = 0;
+        for (int seed = 1; seed <= 100; ++seed) {
+            std::mt19937 g(seed);
+            std::normal_distribution<double> N(0, 1);
+            Spectrum s, valid;
+            for (int k = 0; k <= 60; ++k) {
+                const double f = 1e5 * std::pow(10.0, -k / 10.0);
+                const cplx z = c.impedance(f, {10, 100, 1e-4, 0.9});
+                s.freq << f, s.z << z * (1 + (k > 50 ? 0.04 : 0)) + std::abs(z) * 0.004 * cplx(N(g), N(g)) + (k == 8 ? 0.035 * std::abs(z) : 0.0);
+            }
+            for (int k = 0; k <= 96; ++k) {
+                const double f = 1e5 * std::pow(10.0, -k / 16.0);
+                const cplx z = c.impedance(f, {10, 100, 1e-4, 0.9});
+                valid.freq << f, valid.z << z + std::abs(z) * 0.015 * cplx(N(g), N(g));
+            }
+            const KkResult r = linKK(s);
+            int run = 0;
+            for (bool x : r.inRun) run += x;
+            if (r.bad > 0) ++bothOf, both += run > 0;
+            failing += linKK(valid).bad > 0;
+        }
+        QVERIFY2(bothOf > 50 && both > bothOf / 4, qPrintable(QString("%1 of %2").arg(both).arg(bothOf)));
+        QVERIFY2(failing <= 6, qPrintable(QString::number(failing)));
+    }
     // the Kramers-Kronig limit follows the noise: a noisy valid spectrum passes, drift is found, a quiet one is judged at 2 %
     void kramersKronigLimitFollowsTheNoise() {
         const Circuit c("R0-p(R1,Q1)");

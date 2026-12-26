@@ -243,6 +243,20 @@ private slots:
             QVERIFY(std::isfinite(da.ebreak) && da.passive && db.passive);
             QCOMPARE(db.ebreak, da.ebreak); QCOMPARE(db.ipass, da.ipass); QCOMPARE(db.erp, da.erp);
         }
+        for (double past : {0.03, 0.05}) {   // started above Ecorr and reversed soon after the breakdown
+            Curve c;
+            for (int k = 0, n = int(std::lround((0.74 + past) / 0.001)); k <= 2 * n; ++k) {
+                const double e = -0.19 + 0.001 * std::min(k, 2 * n - k), top = 0.55 + past;
+                double j = 2e-6 * (1 - std::pow(10, -(e + 0.2) / 0.1));
+                if (k <= n ? e > 0.55 : e > 0.1) j += 5e-3 * (k <= n ? (e - 0.55) / past : (e - 0.1) / (top - 0.1));
+                c.t << k, c.v << e, c.i << -j;
+            }
+            CycPolInput in;
+            in.curve = c, in.areaCm2 = 1;
+            CycPolDetail d;
+            cyclicPolarisation(in, &d);
+            QVERIFY(std::abs(d.ebreak - 0.55) < 0.01 && std::abs(d.ipass - 2e-6) < 2e-7);
+        }
         PolModel t;
         t.from = -0.1, t.to = 0.9, t.epass = t.ea + 0.12, t.ipass = 1e-5, t.us = true;
         TafelDetail d;

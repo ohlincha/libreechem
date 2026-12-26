@@ -1256,6 +1256,7 @@ void judge(const Spectrum &s, KkResult *r) {
         if (!r->strays.contains(i)) o << i;
     std::sort(o.begin(), o.end(), [&s](int a, int b) { return s.freq[a] < s.freq[b]; });
     const int n = int(o.size());
+    double z = 0;      // the largest of the noise, in standard deviations
     double left = 0;   // the noise that the fit leaves in the residuals
     QVector<double> d;
     for (const QVector<double> *v : {&r->resReal, &r->resImag})
@@ -1267,8 +1268,9 @@ void judge(const Spectrum &s, KkResult *r) {
         r->noise = left / std::sqrt(free);
         // the two-sided 2 % point of the largest of 2n normal values, and what the noise itself is uncertain by
         const double p = 0.02 / (4.0 * n), u = std::sqrt(-2 * std::log(p));
-        const double z = u - (2.515517 + 0.802853 * u + 0.010328 * u * u) / (1 + 1.432788 * u + 0.189269 * u * u + 0.001308 * u * u * u);
-        r->limit = std::max(KkResult::badLimit, left * z * (1 + 1.7 / std::sqrt(2.0 * n)));
+        z = u - (2.515517 + 0.802853 * u + 0.010328 * u * u) / (1 + 1.432788 * u + 0.189269 * u * u + 0.001308 * u * u * u);
+        z *= 1 + 1.7 / std::sqrt(2.0 * n);
+        r->limit = std::max(KkResult::badLimit, left * z);
     }
     r->inRun = QVector<bool>(s.freq.size(), false);
     auto count = [&]() {
@@ -1276,15 +1278,20 @@ void judge(const Spectrum &s, KkResult *r) {
         for (int i = 0; i < s.freq.size(); ++i) r->bad += r->fails(i);
     };
     count();
-    if (left > 0 && r->bad == int(r->strays.size()))   // what the limit lets through: a stretch of points that are off together, by more than 1.5 % on average
+    QVector<int> in;   // the points within the limit
+    for (int i : o)
+        if (!r->fails(i)) in << i;
+    // what the limit lets through: a stretch of points that are off together, by more than 1.5 % on average. One point beyond
+    // the limit counts by itself; beside several (drift) the model itself is pulled off, and stretches elsewhere are its error
+    if (left > 0 && n - in.size() <= 1)
         for (const QVector<double> *v : {&r->resReal, &r->resImag})
             for (int len : {3, 5, 8})
-                for (int k = 0; k + len <= n; ++k) {
+                for (int k = 0; k + len <= in.size(); ++k) {
                     double sum = 0;
-                    for (int q = k; q < k + len; ++q) sum += (*v)[o[q]];
-                    if (std::abs(sum / len) > std::max(0.75 * KkResult::badLimit, 3.45 * left / std::sqrt(len)))
+                    for (int q = k; q < k + len; ++q) sum += (*v)[in[q]];
+                    if (std::abs(sum / len) > std::max(0.75 * KkResult::badLimit, z * left / std::sqrt(len)))
                         for (int q = k; q < k + len; ++q)
-                            if ((*v)[o[q]] * sum > 0) r->inRun[o[q]] = true;
+                            if ((*v)[in[q]] * sum > 0) r->inRun[in[q]] = true;
                 }
     count();
 }
@@ -1408,9 +1415,15 @@ KkResult linKKused(const Spectrum &s, const Spectrum &all, const QVector<int> &s
             if (!fitM(m, shift, &x, &mu)) break;
             KkResult r = residuals(m, shift, x);
             r.mu = mu;
-            // a moved grid counts only when it settles the matter: no point fails and the mean or the largest residual falls
+            // a moved grid counts only when it settles the matter: no point fails (by the limit that allows for the noise) and the mean or the largest residual falls
             // to less than half (the mean cannot fall below the noise). Drift and noise fall by little, whatever the grid
-            if (!first && !(r.bad == int(strays.size()) && (r.meanAbs < 0.5 * plain || r.maxAbs < 0.5 * plainMax))) continue;
+            if (!first) {
+                if (!(r.meanAbs < 0.5 * plain || r.maxAbs < 0.5 * plainMax)) continue;
+                KkResult q = r;
+                q.strays = strays;
+                judge(all, &q);
+                if (q.bad != int(strays.size())) continue;
+            }
             if (r.ok && (!have || r.bad < out.bad || (r.bad == out.bad && r.meanAbs < out.meanAbs))) {
                 out = r;
                 have = true;

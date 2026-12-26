@@ -250,17 +250,18 @@ double signChange(const QVector<double> &e, const QVector<double> &j, int a, int
 bool cathodicPositive(const QVector<double> &e, const QVector<double> &i, int a, int b, bool fromEcorr = false) {
     double lo = INFINITY, hi = -INFINITY;
     for (int k = a; k <= b; ++k) lo = std::min(lo, e[k]), hi = std::max(hi, e[k]);
-    QVector<double> low, lowest, high;
+    QVector<double> low, lowest, high, highest;
     for (int k = a; k <= b; ++k) {
         if (e[k] < lo + 0.2 * (hi - lo)) low << i[k];
         if (e[k] < lo + 0.03 * (hi - lo)) lowest << i[k];
         if (e[k] > hi - 0.2 * (hi - lo)) high << i[k];
+        if (e[k] > hi - 0.03 * (hi - lo)) highest << i[k];   // a scan reversed soon after the breakdown
     }
     const double top = median(high);
     if (!(top < 0)) return false;
     if (median(low) > 0) return true;
     if (hi - lo > 0.4 && lowest.size() >= 3 && median(lowest) > 0) return true;
-    return fromEcorr && !lowest.isEmpty() && top < 3 * std::min(0.0, median(lowest));
+    return fromEcorr && !lowest.isEmpty() && std::min(top, median(highest)) < 3 * std::min(0.0, median(lowest));
 }
 Finding turnedRound() {
     return make(Finding::Note, QStringLiteral("The file counts the cathodic current as positive; its sign was turned round (anodic positive, ASTM G3)."));
