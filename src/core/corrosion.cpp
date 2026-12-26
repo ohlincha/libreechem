@@ -881,8 +881,9 @@ Result tafel(const TafelInput &in, TafelDetail *detail) {
         const double v = fit.cov[3][3], grow = sum > 0 && v > 0 ? std::sqrt(1 + off / sum / v) : 1;
         for (int k = 0; k < fit.kind; ++k) fit.cov[3][k] *= grow, fit.cov[k][3] *= grow;
     }
-    // the reaction further out has a small share in the part that is fitted, too: 5 % of βc
-    if (fit.ok && down.second && fit.kind != CorrFit::Limited) fit.cov[3][3] += std::pow(0.05 * fit.p[3], 2);
+    // another reaction further out (hydrogen evolution) has a small share in the part that is fitted, too, seen or not
+    if (fit.ok && fit.kind != CorrFit::Limited && (down.second || fit.kind == CorrFit::Mixed))
+        fit.cov[3][3] += std::pow((down.second ? 0.08 : 0.04) * fit.p[3], 2);
     d.bvOk = fit.ok;
     // a cathodic slope this large belongs to a diffusion limit, not to a reaction
     auto noSlope = [&](double bc) { return bc > (down.second ? 0.2 : 0.4); };
