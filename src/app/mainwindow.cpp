@@ -347,6 +347,11 @@ MainWindow::MainWindow() {
     }
     hl->addWidget(segment);
     rootL->addWidget(bar);
+    cellNote_ = new QLabel(QStringLiteral("The last session ended without switching the cell off. Connect switches it off."), root);
+    cellNote_->setObjectName(QStringLiteral("cellNote"));
+    cellNote_->setWordWrap(true);
+    cellNote_->hide();
+    rootL->addWidget(cellNote_);
 
     views_ = new QStackedWidget(root);
     setup_ = new SetupView(views_);
@@ -674,6 +679,8 @@ void MainWindow::updateHeader() {
         connect_->setToolTip(state);
     }
     sim_->setVisible(practice_);
+    cellNote_->setVisible(!inst_ && !practice_ && instrumentBox_->key() == k1010 && echem::G1010Instrument::experimentsEnabled() &&
+                          echem::G1010Instrument::cellLeftOn());
     connect_->setText(inst_ ? QStringLiteral("Disconnect") : QStringLiteral("Connect"));
     if (!inst_ && check_) QTimer::singleShot(0, this, [this] { check_(); });   // fresh after a disconnect or a failed connect
     connect_->setProperty("connected", bool(inst_));

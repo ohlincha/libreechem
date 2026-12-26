@@ -322,6 +322,14 @@ QString G1010Instrument::cellStateKey() const {
     return QStringLiteral("g1010/%1/cellOffUnconfirmed").arg(id_.serial.isEmpty() ? QStringLiteral("unknown") : id_.serial);
 }
 
+bool G1010Instrument::cellLeftOn() {
+    QSettings st;
+    st.beginGroup(QStringLiteral("g1010"));
+    for (const QString &serial : st.childGroups())
+        if (st.value(serial + QStringLiteral("/cellOffUnconfirmed"), false).toBool()) return true;
+    return false;
+}
+
 void G1010Instrument::rememberCellState(bool unknown) {
     QSettings st;
     if (unknown) st.setValue(cellStateKey(), true);

@@ -7,6 +7,8 @@ LibreEchem and DTA Converter share one version number.
 - `libreechem-cli --remote COMMAND`: the open window from the command line, every control and menu entry by name, answers in JSON (`libreechem-cli --help`).
 - With an instrument connected, a dialog that a person opened is only finished by a person; from outside it can be stopped or closed. Take over is also shown beside an open dialog.
 - Help > Practice run: a simulated instrument, with the same steps as a real one. The instrument menu holds instruments only; files open without a choice.
+- When the last session ended without switching the cell off (a crash, a power loss), the window says so before Connect is pressed.
+- Fields that share a step have a command name each, for example `cv.electrons` and `cv.concentration`.
 
 ## 0.8.0
 

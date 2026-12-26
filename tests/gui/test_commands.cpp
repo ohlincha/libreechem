@@ -3,6 +3,7 @@
 // closes and names a dialog that stays open.
 #include "../g1010fake.h"
 #include "app/mainwindow.h"
+#include "core/xytext.h"
 #include "app/remote.h"
 #include "app/windowcommands.h"
 
@@ -18,6 +19,9 @@
 #include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QRegularExpression>
+#include <QLabel>
+#include <cmath>
 #include <QThread>
 #include <QTimer>
 
@@ -146,6 +150,91 @@ private slots:
             check(until([this] { return w_->findChild<QWidget *>("instrumentMenu")->isEnabled(); }), "stopped");
             check(good("disconnect"), "disconnect");
         });
+    }
+    // a pair of fields in one step: each has a name of its own, not its place
+    void fieldsSayWhatTheyAre() {
+        outside([this] {
+            QStringList names;
+            for (const QJsonValue &c : run("commands").value("commands").toArray()) names << c.toObject().value("name").toString();
+            check(names.size() > 100, "commands listed");
+            for (const QString &n : names) check(!n.contains(QRegularExpression("-(first|second|third|[0-9])$")), n);
+            for (const char *n : {"cv.electrons", "cv.concentration", "macmullin.layer-thickness-uncertainty", "corrosion.stern-geary-b"})
+                check(names.contains(n), n);
+        });
+    }
+    void circuitBuilder() {
+        outside([this] {
+            check(good("page", {"impedance"}), "page");
+            const QJsonObject o = run("impedance.circuit-build");
+            check(o.contains("dialog"), "open: " + QJsonDocument(o).toJson(QJsonDocument::Compact));
+            const QStringList bad = gui([this] { return w_->remote()->commands()->unclear(); });
+            check(bad.isEmpty(), bad.join(", "));
+            check(good("build-a-circuit.add-in-series"), "add");
+            check(good("build-a-circuit.undo"), "undo");
+            check(good("build-a-circuit.add-in-parallel"), "add");
+            check(good("answer", {"use this circuit"}), "use");
+            check(until([] { return !QApplication::activeModalWidget(); }), "closed");
+        });
+    }
+    void exportQuestion() {
+        QFile f(dir_.filePath("sweep 10mV.txt"));
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write("XY\r\n\tCURVE1 (made.dta)\r\n");
+        for (int k = 0; k <= 400; ++k) {
+            const double e = k <= 200 ? 0.002 * k : 0.002 * (400 - k), sign = k <= 200 ? 1 : -1;
+            f.write(QStringLiteral("%1\t%2\r\n").arg(e, 0, 'e', 3).arg(sign * (1e-5 + 1e-4 * std::exp(-std::pow((e - 0.2) / 0.03, 2))), 0, 'e', 3).toLatin1());
+        }
+        f.close();
+        outside([&] {
+            const QJsonObject o = run("open", {f.fileName()});
+            check(o.contains("dialog") || run("state").contains("dialog"), "open: " + QJsonDocument(o).toJson(QJsonDocument::Compact));
+            const QStringList bad = gui([this] { return w_->remote()->commands()->unclear(); });
+            check(bad.isEmpty(), bad.join(", "));
+            check(good("text-export.scan-rate", {"20"}), "scan rate");
+            check(good("answer", {"ok"}), "ok");
+            check(until([] { return !QApplication::activeModalWidget(); }), "closed");
+        });
+        QCOMPARE(echem::xyAnswer(f.fileName()).scanRate, 0.02);
+    }
+    // the mark on disk: there while the cell is on, gone when it is confirmed off; left behind, the window says so
+    void lastSessionLeftTheCellOn() {
+        auto *note = w_->findChild<QLabel *>("cellNote");
+        EisFake *fake = standIn();
+        for (int k = 0; k < 80 && QSettings().value("setup/methodKey") != "single/hold"; ++k) w_->selectSetup(k);
+        QVariantMap left;
+        outside([&] {
+            check(good("start"), "start");
+            check(until([&] { return fake->cell == CellOn; }), "cell on");
+            gui([&] {   // what a crash now would leave on disk
+                QSettings s;
+                for (const QString &k : s.allKeys())
+                    if (k.startsWith("g1010/")) left[k] = s.value(k);
+                return 0;
+            });
+            check(echem::G1010Instrument::cellLeftOn(), "marked");
+            check(good("stop"), "stop");
+        });
+        QTRY_VERIFY(w_->findChild<QWidget *>("instrumentMenu")->isEnabled());
+        QVERIFY(!echem::G1010Instrument::cellLeftOn());
+        QVERIFY(!left.isEmpty());
+        for (auto i = left.cbegin(); i != left.cend(); ++i) QSettings().setValue(i.key(), i.value());
+        w_->setPractice(true);
+        w_->useInstrument(nullptr);
+        QVERIFY(!note->isVisible());   // the practice run has no cell
+        w_->setPractice(false);
+        QVERIFY(note->isVisible());
+        QCOMPARE(note->text(), QString("The last session ended without switching the cell off. Connect switches it off."));
+        auto *again = new EisFake;
+        again->filters = false;
+        again->cell = CellOn;
+        auto g = std::make_shared<echem::G1010Instrument>();
+        QString e;
+        QVERIFY2(g->connectOver(std::unique_ptr<echem::G1010Link::Transport>(again), &e), qPrintable(e));
+        QCOMPARE(int(again->cell), int(CellOff));
+        w_->useInstrument(g);
+        QVERIFY(!note->isVisible());
+        w_->useInstrument(nullptr);
+        QVERIFY(!note->isVisible());   // confirmed: gone for good
     }
     // the 1010E's stand-in in the window: the bytes of "cell off" are its last cell order after every kind of stop
     EisFake *standIn(double ohms = 2000) {

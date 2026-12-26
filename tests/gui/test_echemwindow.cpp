@@ -54,6 +54,7 @@ private slots:
         QSettings().clear();
         qputenv("LIBREECHEM_DATA", dir_.path().toUtf8());
         qputenv("LIBREECHEM_SIM_SPEED", "100000");
+        qputenv("LIBRE_SIMULATED_THERMOMETER", "1");   // no USB device is opened
     }
     void menuItself() {
         InstrumentMenu m({{"a", "A"}, {"b", "B"}});

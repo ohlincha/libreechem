@@ -419,6 +419,7 @@ CircuitBuilder::CircuitBuilder(const QString &code, QWidget *parent) : QDialog(p
     kind_ = new QComboBox(this);
     for (const auto &k : kKinds) kind_->addItem(QString::fromUtf8(k[1]), QString::fromLatin1(k[0]));
     kind_->setCurrentIndex(2);
+    kind_->setAccessibleName(QStringLiteral("Element"));
     row->addWidget(kind_, 1);
     auto *series = new QPushButton(QStringLiteral("Add in series"), this);
     auto *parallel = new QPushButton(QStringLiteral("Add in parallel"), this);

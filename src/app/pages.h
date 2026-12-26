@@ -110,7 +110,7 @@ protected:
     virtual void compute() = 0;   // sets result_
     // the form: numbered steps, each a row with a label and a field
     QFormLayout *form_;
-    void step(const QString &label, QWidget *field);
+    void step(const QString &label, QWidget *field, const QStringList &names = {});   // names: of several fields, for libreechem-cli
     void note(const QString &text);   // a line of small text under the steps
     void sampleStep();                // step: the sample's name (for the report and the comparison)
     virtual QString firstFile() const;

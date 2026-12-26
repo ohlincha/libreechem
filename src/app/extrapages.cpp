@@ -480,12 +480,12 @@ public:
             recompute();
         });
         temp_ = number("et/temp", 25, -40, 150, 1, QStringLiteral(" °C"));
-        step(QStringLiteral("Electrons, temperature"), pairOf(n_, temp_));
+        step(QStringLiteral("Electrons, temperature"), pairOf(n_, temp_), {"electrons", "temperature"});
         dlog_ = number("et/logd", -10.5, -10.5, -3, 2, QString(), QStringLiteral("D from Randles–Ševčík"));
         dlog_->setPrefix(QStringLiteral("log D = "));
         dlog_->setToolTip(QStringLiteral("log₁₀ of the diffusion coefficient in cm²/s (Nicholson only)"));
         conc_ = number("et/conc", 0, 0, 10000, 3, QStringLiteral(" mM"), QStringLiteral("—"));
-        step(QStringLiteral("Diffusion coefficient, conc."), pairOf(dlog_, conc_));
+        step(QStringLiteral("Diffusion coefficient, conc."), pairOf(dlog_, conc_), {"log-diffusion-coefficient", "concentration"});
         area_ = number("et/area", 0, 0, 1000, 4, QStringLiteral(" cm²"), QStringLiteral("From the file"));
         step(QStringLiteral("Electrode area"), area_);
         ru_ = number("et/ru", 0, 0, 1e6, 2, QStringLiteral(" Ω"), QStringLiteral("— (not corrected)"));
@@ -584,7 +584,7 @@ public:
             recompute();
         });
         conc_ = number("cc/conc", 0, 0, 10000, 3, QStringLiteral(" mM"), QStringLiteral("—"));
-        step(QStringLiteral("Electrons n, concentration"), pairOf(n_, conc_));
+        step(QStringLiteral("Electrons n, concentration"), pairOf(n_, conc_), {"electrons", "concentration"});
         qdl_ = number("cc/qdl", 0, 0, 1e6, 3, QStringLiteral(" µC"), QStringLiteral("— (from a reverse step or blank)"));
         step(QStringLiteral("Double-layer charge"), qdl_);
         note(QStringLiteral("A step from where nothing reacts to past the peak, 0.25–2 s, sampled every 1–10 ms; a step back "
@@ -853,7 +853,7 @@ public:
         step(QStringLiteral("Active mass"), mass_);
         mm_ = number("gitt/molar", 0, 0, 1e4, 2, QStringLiteral(" g/mol"), QStringLiteral("—"));
         vm_ = number("gitt/vm", 0, 0, 1e4, 2, QStringLiteral(" cm³/mol"), QStringLiteral("—"));
-        step(QStringLiteral("Molar mass, molar volume"), pairOf(mm_, vm_));
+        step(QStringLiteral("Molar mass, molar volume"), pairOf(mm_, vm_), {"molar-mass", "molar-volume"});
         area_ = number("gitt/area", 0, 0, 1e5, 4, QStringLiteral(" cm²"), QStringLiteral("From the file"));
         step(QStringLiteral("Electrode area"), area_);
         len_ = number("gitt/len", 0, 0, 1e4, 3, QStringLiteral(" µm"), QStringLiteral("— (from mass and area)"));
@@ -1007,7 +1007,7 @@ public:
         step(QStringLiteral("Spectra and temperatures"), table_);
         thick_ = number("arr/thick", 0, 0, 100000, 1, QStringLiteral(" µm"), QStringLiteral("—"));
         area_ = number("arr/area", 0, 0, 1000, 4, QStringLiteral(" cm²"), QStringLiteral("—"));
-        step(QStringLiteral("Thickness, area"), pairOf(thick_, area_));
+        step(QStringLiteral("Thickness, area"), pairOf(thick_, area_), {"thickness", "electrode-area"});
         k_ = number("arr/k", 0, 0, 1000, 4, QStringLiteral(" 1/cm"), QStringLiteral("— (from thickness and area)"));
         step(QStringLiteral("Cell constant"), k_);
         bulk_ = new QCheckBox(QStringLiteral("Read at the end of the bulk arc (polymer, solid)"), this);

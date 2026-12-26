@@ -235,7 +235,7 @@ public:
         ru_ = number("corr/ru", 0, 0, 1e6, 2, QStringLiteral(" Ω"), QStringLiteral("Ru — (none)"));
         ru_->setToolTip(QStringLiteral("Cell resistance: the high-frequency intercept of an impedance spectrum of the same cell"));
         areaRow_ = pairOf(area_, ru_);
-        step(QStringLiteral("Area, cell resistance"), areaRow_);
+        step(QStringLiteral("Area, cell resistance"), areaRow_, {"electrode-area", "cell-resistance"});
         ba_ = number("corr/ba", 0, 0, 1000, 0, QStringLiteral(" mV/dec"), QStringLiteral("βa —"));
         bc_ = number("corr/bc", 0, 0, 10000, 0, QStringLiteral(" mV/dec"), QStringLiteral("βc ∞"));
         ba_->setToolTip(QStringLiteral("Anodic Tafel slope (from a Tafel scan of a twin sample)"));
@@ -244,7 +244,7 @@ public:
         b_->setToolTip(QStringLiteral("Stern–Geary B, used when the Tafel slopes are not given"));
         slopes_ = pairOf(ba_, bc_);
         slopes_->layout()->addWidget(b_);
-        step(QStringLiteral("βa, βc or B"), slopes_);
+        step(QStringLiteral("βa, βc or B"), slopes_, {"beta-anodic", "beta-cathodic", "stern-geary-b"});
         metal_ = new MetalChoice(this, QStringLiteral("corr/metal"));
         step(QStringLiteral("Metal"), metal_->combo);
         form_->addRow(QString(), metal_->other);
@@ -562,15 +562,15 @@ public:
         n_->setPrefix(QStringLiteral("n = "));
         n_->setValue(QSettings().value("rde/n", 1).toInt());
         conc_ = number("rde/conc", 1, 0, 10000, 3, QStringLiteral(" mM"), QStringLiteral("—"));
-        step(QStringLiteral("Electrons, concentration"), pairOf(n_, conc_));
+        step(QStringLiteral("Electrons, concentration"), pairOf(n_, conc_), {"electrons", "concentration"});
         nu_ = number("rde/nu", 0.01, 0.001, 1, 4, QStringLiteral(" cm²/s"));
         nu_->setToolTip(QStringLiteral("Kinematic viscosity: water 0.010 cm²/s at 20 °C"));
         diff_ = number("rde/d", 0, 0, 1e-3, 8, QStringLiteral(" cm²/s"), QStringLiteral("D unknown"));
         diff_->setToolTip(QStringLiteral("A known diffusion coefficient gives n instead of D"));
-        step(QStringLiteral("Viscosity ν, known D"), pairOf(nu_, diff_));
+        step(QStringLiteral("Viscosity ν, known D"), pairOf(nu_, diff_), {"viscosity", "diffusion-coefficient"});
         pot_ = number("rde/pot", -5, -5, 5, 3, QStringLiteral(" V"), QStringLiteral("Automatic"));
         klPot_ = number("rde/klpot", -5, -5, 5, 3, QStringLiteral(" V"), QStringLiteral("Automatic"));
-        step(QStringLiteral("Potentials: plateau, K–L"), pairOf(pot_, klPot_));
+        step(QStringLiteral("Potentials: plateau, K–L"), pairOf(pot_, klPot_), {"plateau-potential", "koutecky-levich-potential"});
         note(QStringLiteral("Linear sweeps at several rotation rates (rpm from the file or its name, else type it). Levich gives D (or n); "
                             "Koutecký–Levich at the foot of the wave gives the kinetic current."));
         connect(n_, &QSpinBox::valueChanged, this, [this](int v) {
@@ -830,7 +830,7 @@ public:
         n_->setPrefix(QStringLiteral("n = "));
         n_->setValue(QSettings().value("kin/n", 1).toInt());
         temp_ = number("kin/temp", 25, -40, 150, 1, QStringLiteral(" °C"));
-        step(QStringLiteral("Electrons, temperature"), pairOf(n_, temp_));
+        step(QStringLiteral("Electrons, temperature"), pairOf(n_, temp_), {"electrons", "temperature"});
         conc_ = number("kin/conc", 0, 0, 10000, 3, QStringLiteral(" mM"), QStringLiteral("— (no k⁰)"));
         conc_->setToolTip(QStringLiteral("Concentration of each form (equal amounts of oxidised and reduced) for the rate constant"));
         step(QStringLiteral("Concentration of each form"), conc_);
@@ -838,7 +838,7 @@ public:
         b_->setToolTip(QStringLiteral("Stern–Geary B = βa·βc / (2.303(βa+βc)), from a Tafel scan"));
         metal_ = new MetalChoice(this, QStringLiteral("kin/metal"));
         bRow_ = pairOf(b_, metal_->combo);
-        step(QStringLiteral("Stern–Geary B, metal"), bRow_);
+        step(QStringLiteral("Stern–Geary B, metal"), bRow_, {"stern-geary-b", "metal"});
         form_->addRow(QString(), metal_->other);
         connect(slot_, &FileSlot::changed, this, [this](const QString &path) {
             error_.clear();

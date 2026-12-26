@@ -270,8 +270,8 @@ Page::Page(QWidget *parent) : QWidget(parent) {
     v->addStretch(1);
 }
 
-// the step's label names its controls for libreechem-cli; two fields in one step: the label and their unit, or their place
-static void nameStep(QWidget *field, const QString &label) {
+// the step's label names its controls for libreechem-cli; several fields in one step: a name for each
+static void nameStep(QWidget *field, const QString &label, const QStringList &names) {
     const QString own = WindowCommands::slug(label);
     QList<QWidget *> parts;
     const QList<QWidget *> all = QList<QWidget *>{field} + field->findChildren<QWidget *>();
@@ -286,15 +286,19 @@ static void nameStep(QWidget *field, const QString &label) {
         if (w->property("command").isValid()) continue;
         QString name = own;
         if (auto *b = qobject_cast<QPushButton *>(w)) name += QLatin1Char('-') + WindowCommands::slug(b->text());
-        else if (fields > 1) name += n++ == 0 ? QStringLiteral("-first") : n == 2 ? QStringLiteral("-second") : QStringLiteral("-third");
+        else if (fields > 1) {
+            Q_ASSERT(n < names.size());   // a new pair of fields without names
+            name = n < names.size() ? names.at(n) : own + QLatin1Char('-') + QString::number(n + 1);
+            ++n;
+        }
         w->setProperty("command", name);
     }
 }
 
-void Page::step(const QString &label, QWidget *field) {
+void Page::step(const QString &label, QWidget *field, const QStringList &names) {
     ++steps_;
     form_->addRow(QStringLiteral("%1. %2").arg(steps_).arg(label), field);
-    nameStep(field, label);
+    nameStep(field, label, names);
 }
 
 void Page::sampleStep() {
@@ -1018,13 +1022,13 @@ public:
         thickErr_ = number("mm/thicknessErr2", 0, 0, 1000, 1, QStringLiteral(" µm"), QStringLiteral("± — (not given)"));
         thickErr_->setPrefix(QStringLiteral("± "));
         thickErr_->setToolTip(QStringLiteral("Spread of several readings, or the micrometer's resolution"));
-        step(QStringLiteral("Thickness of one layer"), pair(thick_, thickErr_));
+        step(QStringLiteral("Thickness of one layer"), pair(thick_, thickErr_), {"layer-thickness", "layer-thickness-uncertainty"});
         area_ = number("mm/area", 0, 0, 1000, 4, QStringLiteral(" cm²"), QStringLiteral("—"));
         step(QStringLiteral("Electrode area"), area_);
         sigma_ = number("mm/sigma0", 0, 0, 1000, 3, QStringLiteral(" mS/cm"), QStringLiteral("—"));
         sigmaErr_ = number("mm/sigma0Err2", 0, 0, 50, 1, QStringLiteral(" %"), QStringLiteral("± — (not given)"));
         sigmaErr_->setPrefix(QStringLiteral("± "));
-        step(QStringLiteral("Electrolyte conductivity"), pair(sigma_, sigmaErr_));
+        step(QStringLiteral("Electrolyte conductivity"), pair(sigma_, sigmaErr_), {"electrolyte-conductivity", "electrolyte-conductivity-uncertainty"});
         sigmaT_ = number("mm/sigma0T", 25, -40, 150, 1, QStringLiteral(" °C"));
         step(QStringLiteral("… measured at"), sigmaT_);
         measT_ = number("mm/measT", 25, -40, 150, 1, QStringLiteral(" °C"));
@@ -1562,7 +1566,7 @@ public:
         n_->setSpecialValueText(QStringLiteral("— (no D)"));
         n_->setValue(QSettings().value("cv/n", 0).toInt());
         conc_ = number("cv/conc", 0, 0, 10000, 3, QStringLiteral(" mM"), QStringLiteral("—"));
-        step(QStringLiteral("Electrons n, concentration"), pair(n_, conc_));
+        step(QStringLiteral("Electrons n, concentration"), pair(n_, conc_), {"electrons", "concentration"});
         temp_ = number("cv/temp", 25, -40, 150, 1, QStringLiteral(" °C"));
         step(QStringLiteral("Temperature"), temp_);
         note(QStringLiteral("A file per scan rate, or one run through several rates (split by rate). Three or more rates "

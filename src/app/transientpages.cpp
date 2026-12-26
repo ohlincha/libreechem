@@ -105,7 +105,7 @@ public:
         n_->setSpecialValueText(QStringLiteral("— (no D)"));
         n_->setValue(QSettings().value("ca/n", 0).toInt());
         conc_ = number("ca/conc", 0, 0, 10000, 3, QStringLiteral(" mM"), QStringLiteral("—"));
-        step(QStringLiteral("Electrons n, concentration"), pairOf(n_, conc_));
+        step(QStringLiteral("Electrons n, concentration"), pairOf(n_, conc_), {"electrons", "concentration"});
         note(QStringLiteral("Potential steps or a hold; n and the concentration give D (Cottrell)."));
         connect(n_, &QSpinBox::valueChanged, this, [this](int v) {
             QSettings().setValue("ca/n", v);
