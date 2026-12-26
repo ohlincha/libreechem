@@ -141,7 +141,7 @@ public:
     }
 };
 
-// Quantity and value: the value takes what it needs, at most 60 % of the table, whatever the window's size
+// Quantity and value: the value takes what it needs; more than 70 % of the table: wrapped at 60 %, whatever the window's size
 class ResultTable : public QTableWidget {
 public:
     using QTableWidget::QTableWidget;
@@ -149,7 +149,8 @@ public:
         if (fitting_) return;
         fitting_ = true;      // (the rows' heights may bring the scroll bar, and that a new width)
         resizeColumnToContents(1);
-        setColumnWidth(1, std::min(columnWidth(1), int(0.6 * viewport()->width())));
+        const int all = viewport()->width(), need = columnWidth(1);   // (a unit is not broken for a few pixels)
+        if (need > 0.7 * all) setColumnWidth(1, int(0.6 * all));
         resizeRowsToContents();
         fitting_ = false;
     }
@@ -241,7 +242,7 @@ MainWindow::MainWindow() {
     results_ = new ResultTable(0, 2, res);
     results_->setHorizontalHeaderLabels({QStringLiteral("Quantity"), QStringLiteral("Value")});
     results_->verticalHeader()->hide();
-    // a long quantity name wraps onto two lines; so does a value that would take more than 60 % of the table (ResultTable)
+    // a long quantity name wraps onto two lines; so does a value that would take more than 70 % of the table (ResultTable)
     results_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
     results_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Fixed);
     results_->setWordWrap(true);

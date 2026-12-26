@@ -117,7 +117,11 @@ public:
         });
         connect(table_, &QTableWidget::itemSelectionChanged, this, [this] { remove_->setEnabled(!table_->selectedItems().isEmpty()); });
         connect(table_, &QTableWidget::itemChanged, this, [this](QTableWidgetItem *it) {
-            if (it->column() == 1 && !filling_ && onChange) onChange();
+            if (it->column() != 1 || filling_) return;
+            filling_ = true;
+            it->setData(Qt::ForegroundRole, QVariant());   // typed: no longer grey as the file's value
+            filling_ = false;
+            if (onChange) onChange();
         });
     }
     // part: which piece of the file the row is (e.g. "20 mV/s" of a file with several rates)
@@ -888,10 +892,10 @@ public:
     QVector<View> views() const override {
         const QString empty = QStringLiteral("Open a GITT or PITT file");
         View pot = view(QStringLiteral("Potential"), QStringLiteral("Time (h)"), QStringLiteral("Potential (V)"), empty);
-        View dd = view(QStringLiteral("D per pulse"), QStringLiteral("Δx (per formula unit)"), QStringLiteral("D (cm²/s)"),
+        View dd = view(d_.pitt ? QStringLiteral("D per step") : QStringLiteral("D per pulse"), QStringLiteral("Δx (per formula unit)"), QStringLiteral("D (cm²/s)"),
                        QStringLiteral("Enter mass, molar mass and molar volume"), false, true);
         View one = view(QStringLiteral("One pulse"), QStringLiteral("√t (s^½)"), QStringLiteral("Potential (V)"), empty);
-        View tab = tableView(QStringLiteral("Pulses"), {QStringLiteral("#"), QStringLiteral("Δx"), QStringLiteral("ΔEs (mV)"),
+        View tab = tableView(d_.pitt ? QStringLiteral("Steps") : QStringLiteral("Pulses"), {QStringLiteral("#"), QStringLiteral("Δx"), QStringLiteral("ΔEs (mV)"),
                                                         QStringLiteral("ΔEt (mV)"), QStringLiteral("iR (mV)"), QStringLiteral("D (cm²/s)"),
                                                         QStringLiteral("D √t (cm²/s)"), QStringLiteral("State")},
                              empty);

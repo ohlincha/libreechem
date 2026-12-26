@@ -317,18 +317,18 @@ Result titration(const GittInput &in, GittDetail *detail) {
                                QStringLiteral("Lengthen the rests (until the drift is below about 1 mV/h)."));
         if (notLinear > 0)
             r.findings << make(Finding::Warning,
-                               QStringLiteral("In %1 pulse(s) the potential is not straight against √t from the start: the short-time "
-                                              "condition of Weppner and Huggins is not met there, and those pulses are left out.").arg(notLinear),
+                               QStringLiteral("In %1 of %2 pulses the potential is not straight against √t from the start: the short-time "
+                                              "condition of Weppner and Huggins is not met there, and those pulses are left out.").arg(notLinear).arg(d.pulses.size()),
                                QStringLiteral("Use shorter pulses or a smaller current."));
         if (longOnes > 0)
             r.findings << make(Finding::Warning,
-                               QStringLiteral("In %1 pulse(s) τ·D/L² exceeds 0.1: the pulse is not short against the diffusion time "
-                                              "L²/D (r²/D for a sphere); left out.").arg(longOnes),
+                               QStringLiteral("In %1 of %2 pulses τ·D/L² exceeds 0.1: the pulse is not short against the diffusion time "
+                                              "L²/D (r²/D for a sphere); left out.").arg(longOnes).arg(d.pulses.size()),
                                QStringLiteral("Shorten the pulses."));
         if (plateaus > 0)
             r.findings << make(Finding::Note,
-                               QStringLiteral("%1 pulse(s) lie on a plateau (ΔEs < 1 mV, two phases): the formula does not apply "
-                                              "there; no D is given for them.").arg(plateaus));
+                               QStringLiteral("%1 of %2 pulses lie on a plateau (ΔEs < 1 mV, two phases): the formula does not apply "
+                                              "there; no D is given for them.").arg(plateaus).arg(d.pulses.size()));
         int irBig = 0;
         for (const GittPulse &p : d.pulses)
             if (std::isfinite(p.ir) && std::isfinite(p.dEt) && std::abs(p.ir) > 3 * std::abs(p.dEt)) ++irBig;
@@ -388,25 +388,25 @@ Result titration(const GittInput &in, GittDetail *detail) {
         int early = 0, none = 0, residual = 0;
         for (const PittStep &st : d.steps) residual += st.residual != 0;
         if (residual > 0)
-            r.findings << make(Finding::Note, QStringLiteral("%1 step(s) end at a constant residual current; it is fitted with the decay and "
-                                                             "does not enter D.").arg(residual));
+            r.findings << make(Finding::Note, QStringLiteral("%1 of %2 steps end at a constant residual current; it is fitted with the decay and "
+                                                             "does not enter D.").arg(residual).arg(d.steps.size()));
         for (const PittStep &st : d.steps) early += st.early, none += !std::isfinite(st.slope);
         if (d.steps.isEmpty()) {
             r.findings << make(Finding::Stop, QStringLiteral("No potential step long enough to analyse."));
             return done();
         }
         if (none > 0)
-            r.findings << make(Finding::Warning, QStringLiteral("In %1 step(s) the current does not end as one exponential (plus a constant): no D there.").arg(none),
+            r.findings << make(Finding::Warning, QStringLiteral("In %1 of %2 steps the current does not end as one exponential (plus a constant): no D there.").arg(none).arg(d.steps.size()),
                                QStringLiteral("Hold each step until the current has fallen to about 1 % of its start."));
         if (early > 0)
-            r.findings << make(Finding::Warning, QStringLiteral("In %1 step(s) the current has not yet reached its last, exponential part, or "
-                                                                "too little of it is seen: left out.").arg(early),
+            r.findings << make(Finding::Warning, QStringLiteral("In %1 of %2 steps the current has not yet reached its last, exponential part, or "
+                                                                "too little of it is seen: left out.").arg(early).arg(d.steps.size()),
                                QStringLiteral("Hold the steps longer."));
     }
     if (blocks(r.findings)) return done();
     if (ds.isEmpty()) {
         r.findings << make(Finding::Stop, QStringLiteral("No pulse or step passes the checks: no diffusion coefficient."),
-                           QStringLiteral("See the findings above for what to change."));
+                           QStringLiteral("The warnings say why and what to change."));
         return done();
     }
     logMedian(ds, dsErr, &d.dMedian, &d.dMedianErr);
@@ -416,7 +416,7 @@ Result titration(const GittInput &in, GittDetail *detail) {
     d.dMax = *std::max_element(ds.begin(), ds.end());
     r.findings << make(Finding::Note,
                        QStringLiteral("D from %1 of %2 %3, %4 %5 µm, taken as exact (1 % in it is 2 % in D). D changes with the state of charge: the median "
-                                      "summarises; read the per-pulse plot.")
+                                      "summarises; D of each one is in the plot.")
                            .arg(ds.size()).arg(d.pitt ? d.steps.size() : d.pulses.size()).arg(d.pitt ? QStringLiteral("steps") : QStringLiteral("pulses"))
                            .arg(sphere ? QStringLiteral("radius") : QStringLiteral("length"))
                            .arg((d.pitt ? L : Ldiff) * 1e4, 0, 'g', 3));

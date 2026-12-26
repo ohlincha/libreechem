@@ -462,7 +462,7 @@ private:
             double jlo = INFINITY, jhi = -INFINITY;
             for (int k = 0; k < d.e.size(); ++k)
                 if (std::abs(d.e[k] - d.ecorr) <= 0.01) jlo = std::min(jlo, d.j[k]), jhi = std::max(jhi, d.j[k]);
-            Plot::Series f = series(cFit, true, false, QStringLiteral("Rp at i = 0: %1 Ω·cm²").arg(fmt(d.rp)));
+            Plot::Series f = series(cFit, true, false, QStringLiteral("Rp at i = 0: %1 Ω·cm²").arg(formatValue(Quantity{{}, {}, d.rp, d.rpErr})));
             for (double j : {jlo, jhi}) f.pts << QPointF(j * js.f, d.ecorr + d.rp * j);
             nv.series << f;
         }
