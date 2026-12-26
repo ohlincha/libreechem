@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(LibreEchem VERSION 0.8.0 LANGUAGES CXX)
+project(LibreEchem VERSION 0.8.1 LANGUAGES CXX)
 
 # LibreEchem: open software for electrochemistry. So far: DTA Converter (Gamry .DTA -> Excel/CSV).
 # Layout:  src/core  data files and their export (Qt Core): shared with the coming LibreEchem program
@@ -45,6 +45,9 @@ target_link_libraries(g1010run PRIVATE echem_core)
 option(LIBREECHEM_GUI "Build the graphical program" ON)
 if(LIBREECHEM_GUI)
   find_package(Qt6 REQUIRED COMPONENTS Widgets Network)
+  add_executable(libreechem-cli src/cli/remotecli.cpp)   # drives the open window; a console program on Windows
+  target_include_directories(libreechem-cli PRIVATE src)
+  target_link_libraries(libreechem-cli PRIVATE Qt6::Core Qt6::Network)
   file(GLOB GUI_SOURCES CONFIGURE_DEPENDS src/gui/*.cpp src/gui/*.h)
   qt_add_executable(dta-converter WIN32 MACOSX_BUNDLE ${GUI_SOURCES})
   qt_add_resources(dta-converter icon PREFIX "/" BASE resources FILES resources/icon.png)
@@ -79,12 +82,14 @@ endforeach()
 if(LIBREECHEM_GUI)   # the windows themselves (without a screen)
   set(ECHEM_WINDOW ${APP_SOURCES})
   list(FILTER ECHEM_WINDOW EXCLUDE REGEX "/main\\.cpp$")
-  add_executable(test_echemwindow tests/gui/test_echemwindow.cpp ${ECHEM_WINDOW})
-  qt_add_resources(test_echemwindow echemwindowtheme PREFIX "/" BASE resources FILES resources/icon.png resources/theme.qss resources/chevron.png
+  add_library(echem_window OBJECT ${ECHEM_WINDOW})   # compiled once for both tests
+  target_link_libraries(echem_window PUBLIC echem_core Qt6::Widgets Qt6::Network)
+  foreach(name test_echemwindow test_commands)
+  add_executable(${name} tests/gui/${name}.cpp $<TARGET_OBJECTS:echem_window>)
+  qt_add_resources(${name} ${name}theme PREFIX "/" BASE resources FILES resources/icon.png resources/theme.qss resources/chevron.png
                    resources/fonts/Inter-Regular.ttf resources/fonts/Inter-Medium.ttf resources/fonts/Inter-SemiBold.ttf
                    resources/fonts/Inter-Bold.ttf resources/fonts/JetBrainsMono-Regular.ttf resources/fonts/JetBrainsMono-SemiBold.ttf)
-  target_link_libraries(test_echemwindow PRIVATE echem_core Qt6::Widgets Qt6::Network Qt6::Test)
-  foreach(name test_echemwindow)
+  target_link_libraries(${name} PRIVATE echem_core Qt6::Widgets Qt6::Network Qt6::Test)
     target_compile_definitions(${name} PRIVATE TEST_DATA="${CMAKE_CURRENT_SOURCE_DIR}/tests/data")
     if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
       target_compile_options(${name} PRIVATE -Wno-missing-field-initializers)

@@ -1,4 +1,6 @@
 #include "app/remote.h"
+#include "app/remotename.h"
+#include "app/windowcommands.h"
 
 #include "app/instrumentmenu.h"
 #include "app/plot.h"
@@ -178,23 +180,20 @@ QJsonObject ok() { return {{QStringLiteral("ok"), true}}; }
 
 RemoteControl::RemoteControl(QMainWindow *window, const QString &program)
     : QObject(window), window_(window), program_(program) {
+    commands_ = new WindowCommands(window, this);
     idle_ = new QTimer(this);
     idle_->setInterval(2000);
     connect(idle_, &QTimer::timeout, this, &RemoteControl::updateBadge);
 }
 
 QString RemoteControl::socketName() const {
-    const QString env = qEnvironmentVariable(QStringLiteral("%1_REMOTE").arg(program_.toUpper()).toLatin1().constData());
-    if (!env.isEmpty()) return env;
-    QString user = qEnvironmentVariable("USER");
-    if (user.isEmpty()) user = qEnvironmentVariable("USERNAME");
-    user.replace(QRegularExpression(QStringLiteral("[^A-Za-z0-9_-]")), QStringLiteral("_"));
-    return program_.toLower() + QLatin1Char('-') + (user.isEmpty() ? QStringLiteral("user") : user);
+    return remoteSocketName(program_);
 }
 
 bool RemoteControl::enabled() const { return server_ && server_->isListening(); }
 
 bool RemoteControl::setEnabled(bool on, QString *error) {
+    if (on != enabled()) commands_->forget();
     if (!on) {
         for (QLocalSocket *s : std::as_const(clients_)) s->disconnectFromServer();
         clients_.clear();
@@ -225,6 +224,15 @@ bool RemoteControl::setEnabled(bool on, QString *error) {
                         QJsonParseError pe;
                         const QJsonObject req = QJsonDocument::fromJson(line, &pe).object();
                         touch();
+                        if (pe.error == QJsonParseError::NoError && req.value(QStringLiteral("cmd")).toString() == QLatin1String("do")) {
+                            commands_->run(req, [this, p = QPointer<QLocalSocket>(s)](const QJsonObject &o) {
+                                if (!p || !clients_.contains(p.data())) return;
+                                p->write(QJsonDocument(o).toJson(QJsonDocument::Compact) + '\n');
+                                p->flush();
+                            });
+                            if (!clients_.contains(s)) return;
+                            continue;
+                        }
                         const QJsonObject ans = pe.error == QJsonParseError::NoError
                                                     ? handle(req)
                                                     : fail(QStringLiteral("not JSON: ") + pe.errorString());
@@ -302,9 +310,37 @@ void RemoteControl::updateBadge() {
                                        QDateTime::currentMSecsSinceEpoch() - lastCommand_ < kDrivingMs);
     if (badge_ && badge_->isVisible() != driving) badge_->setVisible(driving);
     const QString mark = QStringLiteral(" — Claude is driving");
+    dialogBadge(driving);
     QString title = window_->windowTitle();
     if (driving && !title.endsWith(mark)) window_->setWindowTitle(title + mark);
     if (!driving && title.endsWith(mark)) window_->setWindowTitle(title.chopped(mark.size()));
+}
+
+// an open dialog blocks the header: the same badge and Take over just above the dialog (a window of the dialog's own)
+void RemoteControl::dialogBadge(bool driving) {
+    QWidget *m = driving ? QApplication::activeModalWidget() : nullptr;
+    if (dialogBadge_ && (!m || dialogBadge_->parentWidget() != m)) {
+        dialogBadge_->hide();
+        dialogBadge_->deleteLater();
+        dialogBadge_ = nullptr;
+    }
+    if (!m || !m->isVisible() || dialogBadge_) return;
+    auto *b = new QFrame(m, Qt::Tool | Qt::FramelessWindowHint);
+    b->setAttribute(Qt::WA_ShowWithoutActivating);
+    auto *l = new QHBoxLayout(b);
+    l->setContentsMargins(8, 4, 8, 4);
+    auto *text = new QLabel(QStringLiteral("CLAUDE IS DRIVING"), b);
+    text->setObjectName(QStringLiteral("simBanner"));
+    auto *take = new QPushButton(QStringLiteral("Take over"), b);
+    take->setObjectName(QStringLiteral("remoteTakeOverDialog"));
+    connect(take, &QPushButton::clicked, this, [this] { setEnabled(false); });
+    l->addWidget(text);
+    l->addWidget(take);
+    b->adjustSize();
+    const QPoint at = m->frameGeometry().topLeft() - QPoint(0, b->height() + 4);
+    b->move(at.x(), std::max(0, at.y()));
+    dialogBadge_ = b;
+    b->show();
 }
 
 QWidget *RemoteControl::activeWindow() const {
@@ -371,8 +407,64 @@ void RemoteControl::flash(QWidget *w) {
     });
 }
 
-QJsonObject RemoteControl::handle(const QJsonObject &req) {
+QLabel *RemoteControl::labelFor(QWidget *field) { return labelOf(field); }
+
+QJsonObject RemoteControl::describe(QWidget *w) const {
+    QWidget *root = w->window();
+    QJsonObject c{{QStringLiteral("type"), kind(w)}};
+    if (!w->objectName().isEmpty() && !w->objectName().startsWith(QLatin1String("qt_")))
+        c[QStringLiteral("name")] = w->objectName();
+    if (const QString t = textOf(w); !t.isEmpty()) c[QStringLiteral("text")] = QString(t).remove(QLatin1Char('&'));
+    if (QLabel *l = labelOf(w)) c[QStringLiteral("label")] = QString(l->text()).remove(QLatin1Char('&'));
+    if (const QString v = valueOf(w); !v.isEmpty()) c[QStringLiteral("value")] = v.left(200);
+    if (auto *b = qobject_cast<QAbstractButton *>(w); b && b->isCheckable()) c[QStringLiteral("checked")] = b->isChecked();
+    if (auto *cb = qobject_cast<QComboBox *>(w)) {
+        QJsonArray items;
+        for (int k2 = 0; k2 < cb->count() && k2 < 60; ++k2) items << cb->itemText(k2);
+        c[QStringLiteral("items")] = items;
+    }
+    if (auto *tb = qobject_cast<QTabBar *>(w)) {
+        QJsonArray items;
+        for (int k2 = 0; k2 < tb->count(); ++k2) items << tb->tabText(k2);
+        c[QStringLiteral("items")] = items;
+    }
+    if (auto *lw = qobject_cast<QListWidget *>(w)) {   // selectable items only (headings left out)
+        QJsonArray items;
+        for (int k2 = 0; k2 < lw->count() && k2 < 200; ++k2)
+            if (lw->item(k2)->flags() & Qt::ItemIsSelectable) items << itemText(lw, k2);
+        c[QStringLiteral("items")] = items;
+    }
+    if (auto *b = qobject_cast<QPushButton *>(w); b && b->menu()) c[QStringLiteral("items")] = menuTree(b->menu()->actions());
+    if (auto *t = qobject_cast<QTableWidget *>(w)) {
+        if (t->objectName().isEmpty()) {   // a name to set its cells by
+            int no = 1;
+            while (root->findChild<QWidget *>(QStringLiteral("table%1").arg(no))) ++no;
+            t->setObjectName(QStringLiteral("table%1").arg(no));
+            c[QStringLiteral("name")] = t->objectName();
+        }
+        QJsonArray columns, rows, editable;
+        for (int x = 0; x < t->columnCount(); ++x) columns << (t->horizontalHeaderItem(x) ? t->horizontalHeaderItem(x)->text() : QString());
+        for (int y = 0; y < t->rowCount() && y < 200; ++y) {
+            QJsonArray row;
+            for (int x = 0; x < t->columnCount(); ++x) {
+                const QTableWidgetItem *it = t->item(y, x);
+                row << (it ? it->text() : QString());
+                if (it && mayEdit(t, it)) editable << QJsonArray{y + 1, x + 1};
+            }
+            rows << row;
+        }
+        c[QStringLiteral("columns")] = columns, c[QStringLiteral("rows")] = rows;
+        if (!editable.isEmpty()) c[QStringLiteral("editable")] = editable;   // [row, column], from 1
+    }
+    if (auto *si = qobject_cast<SiSpinBox *>(w); si && !si->warning().isEmpty()) c[QStringLiteral("warning")] = si->warning();
+    if (!w->isEnabled()) c[QStringLiteral("enabled")] = false;
+    return c;
+}
+
+QJsonObject RemoteControl::handle(const QJsonObject &req, QWidget *target) {
     const QString cmd = req.value(QStringLiteral("cmd")).toString();
+    static const QStringList acts{QStringLiteral("click"), QStringLiteral("set"), QStringLiteral("menu"), QStringLiteral("open"), QStringLiteral("connect")};
+    if (acts.contains(cmd)) commands_->acting();
     if (cmd == QLatin1String("status")) {
         QJsonObject o = ok();
         QWidget *a = activeWindow();
@@ -396,53 +488,7 @@ QJsonObject RemoteControl::handle(const QJsonObject &req) {
             if (qobject_cast<QTabBar *>(w) == nullptr && qobject_cast<QAbstractSpinBox *>(w->parentWidget())) continue;
             if (qobject_cast<QLineEdit *>(w) && (qobject_cast<QAbstractSpinBox *>(w->parentWidget()) ||
                                                   qobject_cast<QComboBox *>(w->parentWidget()))) continue;
-            QJsonObject c{{QStringLiteral("type"), k}};
-            if (!w->objectName().isEmpty() && !w->objectName().startsWith(QLatin1String("qt_")))
-                c[QStringLiteral("name")] = w->objectName();
-            if (const QString t = textOf(w); !t.isEmpty()) c[QStringLiteral("text")] = QString(t).remove(QLatin1Char('&'));
-            if (QLabel *l = labelOf(w)) c[QStringLiteral("label")] = QString(l->text()).remove(QLatin1Char('&'));
-            if (const QString v = valueOf(w); !v.isEmpty()) c[QStringLiteral("value")] = v.left(200);
-            if (auto *b = qobject_cast<QAbstractButton *>(w); b && b->isCheckable()) c[QStringLiteral("checked")] = b->isChecked();
-            if (auto *cb = qobject_cast<QComboBox *>(w)) {
-                QJsonArray items;
-                for (int k2 = 0; k2 < cb->count() && k2 < 60; ++k2) items << cb->itemText(k2);
-                c[QStringLiteral("items")] = items;
-            }
-            if (auto *tb = qobject_cast<QTabBar *>(w)) {
-                QJsonArray items;
-                for (int k2 = 0; k2 < tb->count(); ++k2) items << tb->tabText(k2);
-                c[QStringLiteral("items")] = items;
-            }
-            if (auto *lw = qobject_cast<QListWidget *>(w)) {   // selectable items only (headings left out)
-                QJsonArray items;
-                for (int k2 = 0; k2 < lw->count() && k2 < 200; ++k2)
-                    if (lw->item(k2)->flags() & Qt::ItemIsSelectable) items << itemText(lw, k2);
-                c[QStringLiteral("items")] = items;
-            }
-            if (auto *b = qobject_cast<QPushButton *>(w); b && b->menu()) c[QStringLiteral("items")] = menuTree(b->menu()->actions());
-            if (auto *t = qobject_cast<QTableWidget *>(w)) {
-                if (t->objectName().isEmpty()) {   // a name to set its cells by
-                    int no = 1;
-                    while (root->findChild<QWidget *>(QStringLiteral("table%1").arg(no))) ++no;
-                    t->setObjectName(QStringLiteral("table%1").arg(no));
-                    c[QStringLiteral("name")] = t->objectName();
-                }
-                QJsonArray columns, rows, editable;
-                for (int x = 0; x < t->columnCount(); ++x) columns << (t->horizontalHeaderItem(x) ? t->horizontalHeaderItem(x)->text() : QString());
-                for (int y = 0; y < t->rowCount() && y < 200; ++y) {
-                    QJsonArray row;
-                    for (int x = 0; x < t->columnCount(); ++x) {
-                        const QTableWidgetItem *it = t->item(y, x);
-                        row << (it ? it->text() : QString());
-                        if (it && mayEdit(t, it)) editable << QJsonArray{y + 1, x + 1};
-                    }
-                    rows << row;
-                }
-                c[QStringLiteral("columns")] = columns, c[QStringLiteral("rows")] = rows;
-                if (!editable.isEmpty()) c[QStringLiteral("editable")] = editable;   // [row, column], from 1
-            }
-            if (auto *si = qobject_cast<SiSpinBox *>(w); si && !si->warning().isEmpty()) c[QStringLiteral("warning")] = si->warning();
-            if (!w->isEnabled()) c[QStringLiteral("enabled")] = false;
+            QJsonObject c = describe(w);
             controls << c;
         }
         QJsonObject o = ok();
@@ -454,8 +500,9 @@ QJsonObject RemoteControl::handle(const QJsonObject &req) {
     }
     if (cmd == QLatin1String("click") || cmd == QLatin1String("set")) {
         QString e;
-        QWidget *w = find(req, &e);
+        QWidget *w = target ? target : find(req, &e);
         if (!w) return fail(e);
+        if (const QString why = commands_->refusal(w); !why.isEmpty()) return fail(why);
         if (!w->isEnabled()) return fail(QStringLiteral("that control is disabled"));
         flash(w);
         QPointer<QWidget> p = w;
@@ -505,6 +552,7 @@ QJsonObject RemoteControl::handle(const QJsonObject &req) {
         if (auto *lw = qobject_cast<QListWidget *>(w)) {
             for (int j = 0; j < lw->count(); ++j)   // by its text, or its place from 1 (two steps may read the same)
                 if ((lw->item(j)->flags() & Qt::ItemIsSelectable) && (v.isDouble() ? j + 1 == v.toInt() : plain(itemText(lw, j)) == plain(v.toString()))) {
+                    if (!(lw->item(j)->flags() & Qt::ItemIsEnabled)) return fail(QStringLiteral("that item is disabled"));
                     QPointer<QListWidget> pl = lw;
                     QTimer::singleShot(0, this, [pl, j] {
                         if (!pl) return;
@@ -525,6 +573,7 @@ QJsonObject RemoteControl::handle(const QJsonObject &req) {
                 return ok();
             }
             if (k < 0 || k >= c->count()) return fail(QStringLiteral("no such item"));
+            if (!(c->model()->flags(c->model()->index(k, c->modelColumn())) & Qt::ItemIsEnabled)) return fail(QStringLiteral("that item is disabled"));
             QTimer::singleShot(0, this, [p, k] {
                 if (auto *c2 = qobject_cast<QComboBox *>(p.data())) {
                     c2->setCurrentIndex(k);
@@ -566,7 +615,12 @@ QJsonObject RemoteControl::handle(const QJsonObject &req) {
         }
         if (auto *e2 = qobject_cast<QLineEdit *>(w)) {
             if (e2->isReadOnly()) return fail(QStringLiteral("read-only"));
-            e2->setText(v.toString());
+            const QString before = e2->text();
+            e2->setText(v.toString().left(e2->maxLength()));
+            if (!e2->hasAcceptableInput()) {   // what could not be typed cannot be set
+                e2->setText(before);
+                return fail(QStringLiteral("not accepted: %1").arg(v.toString()));
+            }
             emit e2->textEdited(e2->text());
             emit e2->editingFinished();
             return ok();
@@ -625,6 +679,21 @@ QJsonObject RemoteControl::handle(const QJsonObject &req) {
         auto *pick = dynamic_cast<InstrumentMenu *>(window_->findChild<QComboBox *>(QStringLiteral("instrumentMenu")));
         if (!pick) return fail(QStringLiteral("this program has no instrument menu"));
         const QString want = plain(req.value(QStringLiteral("instrument")).toString());
+        auto pressConnect = [this] {
+            QPointer<QPushButton> b = window_->findChild<QPushButton *>(QStringLiteral("connectBtn"));
+            QTimer::singleShot(0, this, [b] {
+                if (b && b->isEnabled() && !QApplication::activeModalWidget() && plain(b->text()) == QLatin1String("connect")) b->click();
+            });
+        };
+        if (want.startsWith(QLatin1String("simulator")) || want.startsWith(QLatin1String("practice"))) {   // (the menu entry of older versions)
+            if (QApplication::activeModalWidget()) return fail(QStringLiteral("a dialog is open: close it first"));
+            const QString why = commands_->practice ? commands_->practice(true) : QStringLiteral("no practice run in this program");
+            if (!why.isEmpty()) return fail(why);
+            pressConnect();
+            QJsonObject o = ok();
+            o[QStringLiteral("instrument")] = QStringLiteral("Simulator");
+            return o;
+        }
         int hit = -1;
         QJsonArray items;
         for (int k = 0; k < pick->count(); ++k) {
@@ -633,6 +702,7 @@ QJsonObject RemoteControl::handle(const QJsonObject &req) {
                                                (want.contains(QLatin1String("1010")) && pick->itemText(k).contains(QLatin1String("1010"))))) hit = k;
         }
         if (hit < 0) {
+            items << QStringLiteral("Simulator");
             QJsonObject o = fail(QStringLiteral("no instrument matches; choose one of \"items\""));
             o[QStringLiteral("items")] = items;
             return o;
@@ -640,16 +710,10 @@ QJsonObject RemoteControl::handle(const QJsonObject &req) {
         if (QApplication::activeModalWidget()) return fail(QStringLiteral("a dialog is open: close it first"));
         if (!pick->isEnabled()) return fail(QStringLiteral("the instrument cannot be changed now (a measurement runs?)"));
         flash(pick);
-        const QString key = pick->itemData(hit).toString();
-        QPointer<QWidget> window = window_;
-        QPointer<QWidget> there = pick;
-        QTimer::singleShot(0, this, [window, there, pick, key] {
-            if (!window || !there || !pick->isEnabled() || QApplication::activeModalWidget()) return;
-            pick->choose(key);
-            if (pick->key() != key) return;
-            for (QAbstractButton *b : window->findChildren<QAbstractButton *>())   // files and the simulator show none
-                if (b->isVisible() && plain(b->text()) == QLatin1String("connect")) return b->click();
-        });
+        if (commands_->practice)
+            if (const QString why = commands_->practice(false); !why.isEmpty()) return fail(why);
+        pick->choose(pick->itemData(hit).toString());
+        pressConnect();
         QJsonObject o = ok();
         o[QStringLiteral("instrument")] = pick->itemText(hit);
         return o;

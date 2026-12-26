@@ -15,7 +15,7 @@
 // and question of the program applies; clicks run after the answer, so a dialog they open never blocks the socket
 // (list then shows the dialog's controls). While a client is connected or has sent a command in the last 30 s, the
 // header shows "CLAUDE IS DRIVING" with Take over, which ends remote control until it is ticked again.
-// tools/libreremote.py is a client.
+// tools/libreremote.py is a client; libreechem-cli names every control ("cmd":"do", windowcommands.h).
 #include <QJsonObject>
 #include <QObject>
 #include <QPointer>
@@ -34,6 +34,7 @@ class QFrame;
 class QTimer;
 class QAction;
 class QWidget;
+class WindowCommands;
 
 class RemoteControl : public QObject {
     Q_OBJECT
@@ -47,13 +48,18 @@ public:
     bool enabled() const;
     QString socketName() const;
 
+    WindowCommands *commands() const { return commands_; }   // every control by name
+    QJsonObject handle(const QJsonObject &req, QWidget *target = nullptr);   // target: the control meant, instead of a search
+    QWidget *activeWindow() const;
+    QJsonObject describe(QWidget *w) const;            // a control as "list" gives it
+    static class QLabel *labelFor(QWidget *field);
+
     std::function<QJsonObject()> stateHook;                                         // extra fields for status
     std::function<bool(const QStringList &)> openHook;                              // open files as File ▸ Open
     std::function<std::optional<QJsonObject>(const QJsonObject &)> commandHook;    // the program's own commands
 
 private:
-    QJsonObject handle(const QJsonObject &req);
-    QWidget *activeWindow() const;
+    void dialogBadge(bool driving);
     QWidget *find(const QJsonObject &req, QString *error) const;
     void flash(QWidget *w);
     void touch();
@@ -62,6 +68,8 @@ private:
     QMainWindow *window_;
     QString program_;
     QLocalServer *server_ = nullptr;
+    WindowCommands *commands_ = nullptr;
+    QPointer<QWidget> dialogBadge_;   // Take over beside a dialog that blocks the window's header
     QSet<QLocalSocket *> clients_;
     QPointer<QWidget> badge_;
     QPointer<QFrame> flash_;

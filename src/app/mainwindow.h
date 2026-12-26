@@ -39,7 +39,9 @@ public:
     void showTab(int i);
     void showView(int v);              // 0 Set up, 1 Measure, 2 Results
     void disconnectInstrument();
-    void connectSimulator();           // for screenshots and the menu
+    void connectSimulator();           // a practice run, connected
+    QString setPractice(bool on);      // Help > Practice run; the reason when refused
+    bool practice() const { return practice_; }
     void startRun();
     void selectSetup(int entry);       // the Set up view's method (methodEntries() order)
     void showResultsWhenDone() { resultsWhenDone_ = true; }
@@ -92,6 +94,8 @@ private:
     SetupView *setup_;
     MeasureView *measure_;
     InstrumentMenu *instrumentBox_;
+    bool practice_ = false;
+    class QAction *practiceAction_ = nullptr;
     bool usbFound_ = false;
     int usbMissing_ = 0;      // connected, but not on USB at this many checks in a row
     std::function<void()> check_;   // looks for the 1010E (sets usbFound_)   // the 1010E plugged in and on (checked every 3 s while not connected)
