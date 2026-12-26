@@ -1,6 +1,7 @@
 // Everything by name from outside (libreechem-cli): names, dialogs, and the rule for a real instrument. No device: a practice
 // run stands in for it (WindowCommands::real says yes). Commands come from a second thread, over the socket; a watchdog
 // closes and names a dialog that stays open.
+#include "../g1010fake.h"
 #include "app/mainwindow.h"
 #include "app/remote.h"
 #include "app/windowcommands.h"
@@ -13,6 +14,7 @@
 #include <QLocalSocket>
 #include <QMenuBar>
 #include <QPushButton>
+#include <QSettings>
 #include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QTest>
@@ -80,6 +82,7 @@ private slots:
     void initTestCase() {
         QStandardPaths::setTestModeEnabled(true);
         QCoreApplication::setOrganizationName("libreechem-test-commands");
+        qputenv("LIBRE_SIMULATED_THERMOMETER", "1");   // no device is opened
         qputenv("LIBREECHEM_DATA", dir_.path().toUtf8());
         socket_ = QStringLiteral("libreechem-commands-%1").arg(QCoreApplication::applicationPid());
         qputenv("LIBREECHEM_REMOTE", socket_.toUtf8());
@@ -141,6 +144,68 @@ private slots:
             check(good("stop"), "stop");
             check(until([this] { return w_->findChild<QWidget *>("instrumentMenu")->isEnabled(); }), "stopped");
             check(good("disconnect"), "disconnect");
+        });
+    }
+    // the 1010E's stand-in in the window: the bytes of "cell off" are its last cell order after every kind of stop
+    EisFake *standIn(double ohms = 2000) {
+        auto *fake = new EisFake;
+        fake->filters = false;
+        fake->ohms = ohms;
+        QSettings().remove("g1010");
+        auto g = std::make_shared<echem::G1010Instrument>();
+        g->setFrequencyPause(200);
+        QString e;
+        if (!g->connectOver(std::unique_ptr<echem::G1010Link::Transport>(fake), &e)) qWarning("%s", qPrintable(e));
+        w_->useInstrument(g);
+        return fake;
+    }
+    void stopSwitchesTheCellOff_data() {
+        QTest::addColumn<QString>("how");
+        for (const char *h : {"stop", "dialog", "gone", "quit"}) QTest::newRow(h) << h;
+    }
+    void stopSwitchesTheCellOff() {
+        QFETCH(QString, how);
+        EisFake *fake = standIn();
+        const QString key = "setup/methodKey";
+        for (int k = 0; k < 80 && QSettings().value(key) != "single/hold"; ++k) w_->selectSetup(k);
+        QCOMPARE(QSettings().value(key).toString(), "single/hold");
+        outside([&] {
+            check(good("start"), "start");
+            check(until([&] { return fake->cell == CellOn; }), "cell on");
+            QThread::msleep(300);
+            check(fake->cell == CellOn, "still on: every client has gone since, the run goes on");
+            if (how == "gone") {   // a client that leaves without waiting for its answer
+                QLocalSocket s;
+                s.connectToServer(socket_);
+                s.waitForConnected(5000);
+                s.write("{\"cmd\":\"do\",\"name\":\"stop\"}\n");
+                s.waitForBytesWritten(2000);
+                s.abort();
+                check(until([&] { return fake->cell == CellOff; }), "off");
+                return;
+            }
+            if (how == "dialog") check(run("help.about-libreechem").contains("dialog"), "a dialog open");
+            if (how == "quit") {
+                gui([this] { w_->stopAndWait(); return 0; });
+                check(fake->cell == CellOff, "off before the program ends");
+                return;
+            }
+            const QJsonObject o = run("stop");
+            check(o.value("cell").toString() == "off", "answer: " + QJsonDocument(o).toJson());
+            check(fake->cell == CellOff, "off when answered");
+            if (how == "dialog") check(good("answer", {"ok"}), "closed");
+        });
+        QTRY_VERIFY(w_->findChild<QWidget *>("instrumentMenu")->isEnabled());
+    }
+    void stopSwitchesACalibrationOff() {
+        EisFake *fake = standIn();
+        outside([&] {
+            check(good("instrument.calibrate-current-ranges"), "open");
+            check(good("calibrate-current-ranges.calibrate"), "calibrate");
+            check(until([&] { return fake->cell > CellOff; }), "cell on");
+            check(run("stop").value("cell").toString() == "off", "answer");
+            check(fake->cell == CellOff, "off when answered");
+            check(good("answer", {"close"}), "close");
         });
     }
     // the rule for a real instrument

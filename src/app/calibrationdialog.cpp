@@ -144,7 +144,9 @@ CalibrationDialog::CalibrationDialog(std::shared_ptr<echem::Instrument> inst, QW
     refresh();
 }
 
-CalibrationDialog::~CalibrationDialog() {
+CalibrationDialog::~CalibrationDialog() { stopAndWait(); }
+
+void CalibrationDialog::stopAndWait() {
     stopFlag_ = true;
     if (worker_.joinable()) worker_.join();
 }

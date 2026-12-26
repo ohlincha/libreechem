@@ -503,6 +503,15 @@ MainWindow::MainWindow() {
         for (QWidget *d : QApplication::topLevelWidgets())   // a calibration in its dialog
             if (auto *b = d->findChild<QPushButton *>(QStringLiteral("calibrationStop")); b && b->isEnabled()) b->click();
     };
+    wc->cell = [this]() -> QString {
+        if (runner_ && runner_->running()) return {};
+        for (QWidget *d : QApplication::topLevelWidgets())
+            if (auto *c = qobject_cast<CalibrationDialog *>(d); c && c->running()) return {};
+        if (!inst_) return QStringLiteral("not connected");
+        if (inst_->simulated()) return QStringLiteral("off (practice run)");
+        auto *g = dynamic_cast<echem::G1010Instrument *>(inst_.get());
+        return !g || g->cellConfirmedOff() ? QStringLiteral("off") : QStringLiteral("not confirmed off");
+    };
     wc->practice = [this](bool on) { return setPractice(on); };
     wc->pages = [this] {
         QStringList l{QStringLiteral("setup"), QStringLiteral("measure"), QStringLiteral("results")};
@@ -596,6 +605,18 @@ QString MainWindow::setPractice(bool on) {
     practiceAction_->setChecked(practice_);
     updateHeader();
     return {};
+}
+
+void MainWindow::useInstrument(std::shared_ptr<echem::Instrument> i) {
+    inst_ = std::move(i);
+    updateHeader();
+}
+
+void MainWindow::stopAndWait() {
+    if (runner_) runner_->stop();
+    for (QWidget *d : QApplication::topLevelWidgets())
+        if (auto *c = qobject_cast<CalibrationDialog *>(d)) c->stopAndWait();
+    if (runner_) runner_->wait();
 }
 
 void MainWindow::connectSimulator() {
@@ -757,8 +778,7 @@ void MainWindow::closeEvent(QCloseEvent *e) {
             e->ignore();
             return;
         }
-        runner_->stop();
-        runner_->wait();
+        stopAndWait();
     }
     e->accept();
 }

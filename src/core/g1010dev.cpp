@@ -498,7 +498,9 @@ bool G1010Instrument::switchCellOff(QString *why) {
     // queue and make a confirmed cell-off look unconfirmed
     link_->takeUnsolicited();
     link_->setDiscardUnsolicited(true);
-    const bool ok = link_->send(pstatInt(Cell, CellOff), nullptr, 1000, why) && link_->request(TagPstat, 0x049c, {}, &a, 2000, why);
+    bool ok = false;
+    for (int k = 0; k < 2 && !ok; ++k)   // one lost message must not leave the cell on: ordered again
+        ok = link_->send(pstatInt(Cell, CellOff), nullptr, 1000, why) && link_->request(TagPstat, 0x049c, {}, &a, 2000, why);
     link_->setDiscardUnsolicited(false);
     return ok;
 }

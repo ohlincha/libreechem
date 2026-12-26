@@ -39,6 +39,7 @@ public:
 
     std::function<bool()> real;                 // a real instrument is connected
     std::function<void()> stop;                 // the run and a calibration: stopped, cell off
+    std::function<QString()> cell;              // after stop: empty while still stopping, then "off", ...
     std::function<QString(bool)> practice;      // on or off; the reason when refused
     std::function<QStringList()> pages;
     std::function<bool(const QString &)> goTo;

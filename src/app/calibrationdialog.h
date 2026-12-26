@@ -21,6 +21,8 @@ class Instrument;
 class CalibrationDialog : public QDialog {
     Q_OBJECT
 public:
+    bool running() const { return running_; }
+    void stopAndWait();   // returns with the cell off
     CalibrationDialog(std::shared_ptr<echem::Instrument> inst, QWidget *parent = nullptr);
     ~CalibrationDialog() override;
 

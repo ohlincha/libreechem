@@ -347,7 +347,20 @@ void WindowCommands::run(const QJsonObject &request, const Reply &reply) {
     if (name == QLatin1String("answer") && args.isEmpty()) return reply(answer({}, cwd));
     if (name == QLatin1String("stop")) {   // always, also with a dialog open
         if (stop) stop();
-        return reply(r);
+        // answered when the run has ended: "ok" means the cell is off
+        auto *t = new QTimer(this);
+        connect(t, &QTimer::timeout, this, [this, t, reply, n = 0]() mutable {
+            const QString c = cell ? cell() : QStringLiteral("off");
+            if (c.isEmpty() && ++n < 600) return;
+            t->deleteLater();
+            t->stop();
+            QJsonObject o = c == QLatin1String("not confirmed off") || c.isEmpty()
+                                ? fail(QStringLiteral("Cell not confirmed off. Switch it off at the instrument.")) : ok();
+            o[QStringLiteral("cell")] = c.isEmpty() ? QStringLiteral("not confirmed off") : c;
+            reply(o);
+        });
+        t->start(50);
+        return;
     }
     if (name == QLatin1String("page") && args.isEmpty()) {
         r[QStringLiteral("pages")] = QJsonArray::fromStringList(pages ? pages() : QStringList());

@@ -40,6 +40,8 @@ public:
     void showView(int v);              // 0 Set up, 1 Measure, 2 Results
     void disconnectInstrument();
     void connectSimulator();           // a practice run, connected
+    void useInstrument(std::shared_ptr<echem::Instrument> i);   // connected already (tests: a stand-in)
+    void stopAndWait();                // before the program ends in any way: the run and a calibration stopped, cell off
     QString setPractice(bool on);      // Help > Practice run; the reason when refused
     bool practice() const { return practice_; }
     void startRun();

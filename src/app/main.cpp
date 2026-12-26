@@ -13,6 +13,8 @@
 #include "app/remote.h"
 #include "app/theme.h"
 
+#include <QSessionManager>
+#include <QSocketNotifier>
 #include <QGuiApplication>
 #include <QApplication>
 #include <QCheckBox>
@@ -23,6 +25,10 @@
 #include <cstdio>
 #ifdef Q_OS_WIN
 #include <windows.h>
+#endif
+#ifdef Q_OS_UNIX
+#include <csignal>
+#include <unistd.h>
 #endif
 
 namespace {
@@ -49,6 +55,10 @@ const char *kUsage =
     "  --help       this text\n"
     "  --version    the version\n";
 }  // namespace
+
+#ifdef Q_OS_UNIX
+static int endPipe[2] = {-1, -1};   // a signal handler may only write: the window reads it
+#endif
 
 int main(int argc, char **argv) {
     // before the window: --help and --version print and quit, an unknown option is refused (not opened as a file)
@@ -90,6 +100,19 @@ int main(int argc, char **argv) {
     else w.show();
     // LIBREECHEM_MAXIMISE=1: the window fills the screen (screenshots at 1536×864 without a window manager)
     if (qEnvironmentVariableIsSet("LIBREECHEM_MAXIMISE")) w.setGeometry(w.screen()->availableGeometry());
+    // the program told to end (logging out, shutting down, kill, Ctrl+C): the cell off first
+    QObject::connect(&app, &QGuiApplication::commitDataRequest, &w, [&w] { w.stopAndWait(); }, Qt::DirectConnection);
+#ifdef Q_OS_UNIX
+    if (::pipe(endPipe) == 0) {
+        auto *n = new QSocketNotifier(endPipe[0], QSocketNotifier::Read, &w);
+        QObject::connect(n, &QSocketNotifier::activated, &w, [&w, n] {
+            n->setEnabled(false);
+            w.stopAndWait();
+            QCoreApplication::exit(0);
+        });
+        for (int s : {SIGTERM, SIGINT, SIGHUP}) std::signal(s, [](int) { [[maybe_unused]] const auto r = ::write(endPipe[1], "x", 1); });
+    }
+#endif
     QStringList args = app.arguments().mid(1);
     if (args.removeAll(QStringLiteral("--remote")) > 0) {
         QString e;

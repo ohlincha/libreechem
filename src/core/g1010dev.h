@@ -77,6 +77,8 @@ public:
     bool connectUsb(QString *error);
     // the same over any transport (tests, the VM bridge)
     bool connectOver(std::unique_ptr<G1010Link::Transport> t, QString *error);
+    // after a run: did the instrument confirm that the cell is off?
+    bool cellConfirmedOff() const { return !cellOffUnconfirmed_; }
     const G1010Identity &identity() const { return id_; }
     const g1010::Calibration &calibration() const { return cal_; }
     const g1010::AcCalibration &acCalibration() const { return ac_; }
