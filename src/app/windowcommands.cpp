@@ -300,6 +300,7 @@ QJsonObject WindowCommands::use(const Entry &e, const QStringList &args) {
     QJsonObject r{{QStringLiteral("cmd"), QStringLiteral("set")}};
     if (b && !b->isCheckable()) {
         r[QStringLiteral("cmd")] = QStringLiteral("click");
+        if (auto *pb = qobject_cast<QPushButton *>(b); !args.isEmpty() && !(pb && pb->menu())) return fail(QStringLiteral("a button takes no value"), 2);
         if (!args.isEmpty()) r[QStringLiteral("item")] = args.join(QLatin1Char(' '));
     } else if (b) {
         const QString v = args.first().toLower();
