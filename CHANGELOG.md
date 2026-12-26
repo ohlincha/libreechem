@@ -10,6 +10,8 @@ LibreEchem and DTA Converter share one version number.
 - When the last session ended without switching the cell off (a crash, a power loss), the window says so before Connect is pressed.
 - Fields that share a step have a command name each, for example `cv.electrons` and `cv.concentration`.
 - Stop takes effect at every moment of a run, also while it is only starting: no further setting is sent to the instrument and a missing answer is not waited for. Many points in a short time no longer hold up the window and its Stop button.
+- **Look at the cell state after a stop in 0.7.2 to 0.8.0:** an impedance run stopped during its set-up could switch the cell on for a moment after the stop, then off. A current-range calibration stopped while the cell could not be confirmed off ended without a message. Both corrected; tested on a simulated instrument.
+- Connecting switches the cell off also when a run left behind is still sending data.
 - Potentials name their reference in results, reports and plots ("vs. the reference used"). Results kept by older versions are compared with new ones as before.
 - The step settings in Set up fit a 1366 × 768 screen for more methods.
 
