@@ -113,6 +113,33 @@ const Quantity *value(const Result &r, const QString &name) {
 class TestEis : public QObject {
     Q_OBJECT
 private slots:
+    // the Kramers-Kronig limit follows the noise: a noisy valid spectrum passes, drift is found, a quiet one is judged at 2 %
+    void kramersKronigLimitFollowsTheNoise() {
+        const Circuit c("R0-p(R1,Q1)");
+        for (double noise : {0.0, 0.001, 0.01, 0.03})
+            for (double drift : {0.0, 0.3}) {
+                int failing = 0;
+                for (int seed = 1; seed <= 20; ++seed) {
+                    std::mt19937 g(seed);
+                    std::normal_distribution<double> N(0, 1);
+                    Spectrum s;
+                    for (int k = 0; k <= 48; ++k) {
+                        const double f = 1e5 * std::pow(10.0, -k / 8.0);
+                        cplx z = c.impedance(f, {10, 100, 1e-4, 0.9});
+                        z = cplx(z.real() * (1 + drift * std::pow(0.1 / f, 0.6)), z.imag());
+                        s.freq << f, s.z << z + std::abs(z) * noise * cplx(N(g), N(g)) / std::sqrt(2.0);
+                    }
+                    const KkResult r = linKK(s);
+                    QVERIFY(r.ok && r.limit >= KkResult::badLimit);
+                    if (noise < 0.002) QCOMPARE(r.limit, KkResult::badLimit);
+                    if (noise > 0.02) QVERIFY(r.limit > 0.05 && r.limit < 0.15);
+                    failing += r.bad > 0;
+                }
+                const QString at = QString("noise %1 drift %2: %3 of 20").arg(noise).arg(drift).arg(failing);
+                if (drift > 0) QVERIFY2(failing >= (noise > 0.02 ? 12 : 20), qPrintable(at));
+                else QVERIFY2(failing <= 2, qPrintable(at));
+            }
+    }
     void circuitParsing() {
         const Circuit c(QStringLiteral("R0-p(R1,Q1)-Ws2"));
         const QVector<Parameter> p = c.parameters();

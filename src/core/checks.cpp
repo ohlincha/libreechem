@@ -85,14 +85,14 @@ Findings checkSpectrum(const EisData &e, const KkResult &kk) {
     if (!kk.ok) {
         out << make(Finding::Note, QStringLiteral("The Kramers–Kronig check could not be done (too few points)."));
     } else if (kkBad == 0) {
-        out << make(Finding::Note, QStringLiteral("Kramers–Kronig check passed: the spectrum is consistent (mean residual %1).")
-                                        .arg(pct(kk.meanAbs)));
+        out << make(Finding::Note, QStringLiteral("Kramers–Kronig check passed: the spectrum is consistent (mean residual %1, limit %2%3).")
+                                        .arg(pct(kk.meanAbs), pct(kk.limit), kk.limit > KkResult::badLimit ? QStringLiteral(" from the noise") : QString()));
     } else {
         double lo = 1e300, hi = 0;
         int inLow = 0, inHigh = 0;   // failing points in the lower and upper half of the log-frequency range
         const double l0 = std::log10(fmin), span = std::log10(fmax) - l0;
         for (int i = 0; i < n; ++i)
-            if (!kk.strays.contains(i) && std::max(std::abs(kk.resReal[i]), std::abs(kk.resImag[i])) > KkResult::badLimit) {
+            if (!kk.strays.contains(i) && kk.fails(i)) {
                 lo = std::min(lo, s.freq[i]);
                 hi = std::max(hi, s.freq[i]);
                 const double pos = span > 0 ? (std::log10(s.freq[i]) - l0) / span : 0.5;
@@ -121,7 +121,7 @@ Findings checkSpectrum(const EisData &e, const KkResult &kk) {
         }
         out << make(Finding::Warning,
                     QStringLiteral("%1 of %2 points fail the Kramers–Kronig check %3 (residual above %4). %5")
-                        .arg(kkBad).arg(n).arg(where, pct(KkResult::badLimit), why),
+                        .arg(kkBad).arg(n).arg(where, pct(kk.limit) + (kk.limit > KkResult::badLimit ? QStringLiteral(", set by the noise") : QString()), why),
                     advice);
         if (share > 0.3 && !atEnd)
             out << make(Finding::Stop, QStringLiteral("A large part of the spectrum (%1) is inconsistent: results from it are unreliable.").arg(pct(share)),
@@ -423,7 +423,7 @@ int autoFitRange(const Spectrum &s, const KkResult &kk, double *fmin, double *fm
     for (int i = 0; i < n; ++i) idx[i] = i;
     std::sort(idx.begin(), idx.end(), [&](int a, int b) { return s.freq[a] < s.freq[b]; });
     auto bad = [&](int i) {
-        const bool kkBad = kk.ok && i < kk.resReal.size() && std::max(std::abs(kk.resReal[i]), std::abs(kk.resImag[i])) > KkResult::badLimit;
+        const bool kkBad = kk.ok && kk.fails(i);
         const bool stray = std::abs(s.z[i]) > 0.1 / (2 * kPi * s.freq[i] * kStrayCapacitance);
         return kkBad || stray;
     };

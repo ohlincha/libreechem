@@ -24,9 +24,13 @@ the fit by more than 3 % and their noise. A note gives the part used; the plot s
 straight stretch of log|i| against E on each branch (from where the reverse reaction is below 2 % of the current, at least
 40 mV long, r² ≥ 0.995) gives the classic Tafel lines; where they cross is a second icorr [5].
 Uncertainties (k = 1) from the fit, what the values change by over a part shorter by 30 %, and for icorr half its difference
-from the Tafel lines. A slope the curve does not fix (± above 30 %, or a flat branch) is not given.</li>
+from the Tafel lines. A slope the curve does not fix (± above 30 %, or a flat branch) is not given.
+When the cell resistance is not entered, the equation is also fitted with every resistance the curve allows (less than its
+smallest dE/di), and what the values change by is part of the ±; the values themselves are not corrected, so enter the
+resistance. The ± of βc allows for a diffusion limit that the curve may hide. With a limiting current or hydrogen evolution, or
+above 180 mV/decade, βc is given only when it is known to 12 %.</li>
 <li><b>Sign</b>: anodic currents are positive (ASTM G3). A file with positive currents at the low end of the potential and
-negative ones at the high end counts them the other way; the sign is turned round, with a note.</li>
+negative ones at the high end counts them the other way; the sign is turned round, with a note (Tafel, polarisation resistance and cyclic polarisation).</li>
 <li><b>Polarisation resistance</b>: Rp is the slope dE/di at i = 0 over ±10 mV, times the area, less
 the cell resistance [3]. The current carries the noise, so i is fitted as a function of E (a line, with square and cubic
 terms when the data show them); Ecorr is where that curve passes zero. icorr = B/Rp with B = βa·βc / (2.303 (βa + βc)) [1], from Tafel slopes you enter or B itself.</li>

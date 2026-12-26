@@ -151,9 +151,19 @@ struct KkResult {
     QVector<double> resReal, resImag;   // (Z - Z_KK) / |Z| per point, in the spectrum's order
     QVector<cplx> zKk;
     double meanAbs = 0, maxAbs = 0; // over both parts
-    int bad = 0;                    // points with a residual above badLimit
+    int bad = 0;                    // points that fail
     QVector<int> strays;            // points left out of the check's fit (see strayPoints); they count as bad, too
     static constexpr double badLimit = 0.02;
+    // The limit used: 2 %, or more when the spectrum's own noise needs it. A valid spectrum of n points has 2n residuals; the
+    // limit is what the largest of them passes in about one of a hundred spectra. The noise comes from the differences between
+    // neighbouring residuals, so that a drift (smooth over the frequency) does not count as noise.
+    double limit = badLimit;
+    double noise = 0;               // of one part of one point, relative to |Z|
+    QVector<bool> inRun;            // points in a stretch whose mean residual is beyond its noise (drift below the limit)
+    bool fails(int i) const {
+        if (i < 0 || i >= resReal.size()) return false;
+        return strays.contains(i) || (i < inRun.size() && inRun[i]) || !(std::max(std::abs(resReal[i]), std::abs(resImag[i])) <= limit);
+    }
 };
 KkResult linKK(const Spectrum &s);
 

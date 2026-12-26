@@ -421,8 +421,7 @@ QVector<View> spectrumViews(const EisData &e, const KkResult &kk, const Circuit 
     for (int i = 0; i < e.s.freq.size(); ++i) {
         const double f = e.s.freq[i];
         const cplx z = e.s.z[i];
-        const bool kkBad = kk.ok && i < kk.resReal.size()
-                           && std::max(std::abs(kk.resReal[i]), std::abs(kk.resImag[i])) > KkResult::badLimit;
+        const bool kkBad = kk.ok && kk.fails(i);
         const bool stray = std::abs(z) > 0.1 / (2 * kPi * f * kStrayCapacitance);
         const bool out = fmax > 0 && (f < fmin * 0.999 || f > fmax * 1.001);
         d.pts << QPointF(z.real(), -z.imag());
@@ -462,11 +461,11 @@ QVector<View> spectrumViews(const EisData &e, const KkResult &kk, const Circuit 
             re.pts << QPointF(e.s.freq[i], kk.resReal[i] * 100);
             im.pts << QPointF(e.s.freq[i], kk.resImag[i] * 100);
         }
-        Plot::Series lim{{}, cRef, true, false, QStringLiteral("±2 %"), {}, {}}, lim2 = lim;
+        Plot::Series lim{{}, cRef, true, false, QStringLiteral("±%1 %").arg(kk.limit * 100, 0, 'g', 2), {}, {}}, lim2 = lim;
         lim2.label.clear();
         const double lo = *std::min_element(e.s.freq.begin(), e.s.freq.end()), hi = *std::max_element(e.s.freq.begin(), e.s.freq.end());
-        lim.pts << QPointF(lo, 2) << QPointF(hi, 2);
-        lim2.pts << QPointF(lo, -2) << QPointF(hi, -2);
+        lim.pts << QPointF(lo, kk.limit * 100) << QPointF(hi, kk.limit * 100);
+        lim2.pts << QPointF(lo, -kk.limit * 100) << QPointF(hi, -kk.limit * 100);
         res.series << re << im << lim << lim2;
     }
     // a resistor's spectrum is one spot in Nyquist: |Z| first then (the tab shown first)

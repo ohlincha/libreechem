@@ -145,7 +145,7 @@ Result distributionOfRelaxationTimes(const DrtInput &in, DrtDetail *detail) {
     // the DRT holds only for a spectrum of a linear, stable, causal system
     int bad = 0;
     for (int i : kkIdx)
-        if (d.kk.ok && i < d.kk.resReal.size() && std::max(std::abs(d.kk.resReal[i]), std::abs(d.kk.resImag[i])) > KkResult::badLimit) ++bad;
+        if (d.kk.ok && d.kk.fails(i)) ++bad;
     if (!d.kk.ok)
         r.findings << make(Finding::Warning, QStringLiteral("The Kramers–Kronig check could not be made: the DRT cannot be validated."));
     else if (bad > std::max(1, n / 10))

@@ -4,15 +4,28 @@ LibreEchem and DTA Converter share one version number.
 
 ## 0.8.2
 
-Corrosion (Tafel, polarisation resistance): numbers that could be wrong before are now right, or the program says what the curve does not fix.
+Corrosion and impedance: numbers that could be wrong before are now right, or the program says what the measurement does not fix.
+
+Corrosion:
 
 - Tafel: only the part of the curve that the corrosion equation describes is fitted. A passivating anode, a diffusion-limited cathode (also with hydrogen evolution after it, or with coarse steps) and an unnoticed cell resistance no longer distort icorr, Ecorr and the slopes; the plot shows the fit over the part used. A current that levels off is fitted with its limit, and βc is that of the reaction before it.
-- A slope that the curve does not fix is not given; the program says so and what to do.
-- Files that count the cathodic current as positive are recognised and turned round, with a note (Tafel and polarisation resistance).
+- A slope that the curve does not fix is not given; the program says so and what to do. This holds above all for βc with diffusion and hydrogen evolution.
+- Passivation is reported also when the current later rises above the active peak (transpassive range, pitting).
+- Cell resistance not entered: the ± of icorr and of the slopes allows for it.
+- Files that count the cathodic current as positive are recognised and turned round, with a note (Tafel, polarisation resistance and cyclic polarisation, also when the scan starts at Ecorr).
 - Polarisation resistance: the current is fitted against the potential, not the reverse. With a noisy current Rp came out too low and icorr too high.
 - Ecorr from a noisy crossing is no longer drawn to the start of the scan, a single stray point at the end no longer moves it, and it has an uncertainty.
 - The Tafel lines start where the reverse reaction is below 2 % of the current (they started 30 mV from Ecorr, which made icorr from the lines about 15 % low for slopes of 120 mV/decade).
 - All values have an uncertainty, also when only the Tafel lines are used (icorr, Ecorr and the corrosion rate showed ± 0); it includes what the values change by over a shorter part of the curve.
+
+Impedance:
+
+- A single wrong point (a range change, a dropout, |Z| = 0) no longer takes over the circuit fit, the Kramers–Kronig check and the relaxation times. It is left out and named, e.g. "The point at 50 Hz does not fit the rest of the spectrum".
+- Kramers–Kronig check: valid spectra with sharp arcs or an inductive loop, measured with 5–6 points per decade, no longer fail.
+- Relaxation times: a small arc beside a diffusion or blocking tail, or before a much larger arc, is found; two tops within a factor of 2 in τ are one peak.
+- Repeated frequencies count once in the Kramers–Kronig check and in the points per decade of the relaxation times.
+- A fit says "converged" only at a minimum; the choice of circuit takes its starting values from the chosen range.
+- Kramers–Kronig check: the limit follows the noise of the spectrum (2 % for a quiet one, more for a noisy one), so noise alone seldom fails a valid spectrum. Points that are off together fail also below the limit. The result and the plot show the limit used.
 
 ## 0.8.1
 

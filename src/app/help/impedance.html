@@ -47,11 +47,18 @@ out in this way. A step or a drift, which many points show, is not left out: it 
 A point at the very end of the spectrum is recognised only when it is off by 30 % or more.</p>
 <p>The check compares the spectrum with a sum of RC elements at fixed time constants. When points fail, the time constants
 are also tried between their usual places; this counts only when no point fails then and the mean residual is less than
-half. Repeated frequencies count once. With more than about 1 % noise single points can pass 2 % without any drift.</p>
+half. Repeated frequencies count once.</p>
+<p><b>The limit</b> is a residual of 2 % of |Z|. Noise alone takes single points of a valid spectrum past 2 % from about 1 %
+noise on. The noise is therefore estimated from the differences between neighbouring residuals (a drift is smooth and does not
+count), and the limit rises to what the largest residual of a valid spectrum with that noise and number of points seldom
+passes. It never falls below 2 %. When no point is beyond it, points still fail when they belong to a stretch of 3, 5 or 8 that lie on the same
+side by more than 1 % on average and more than their noise allows. The result names the limit; the residual plot shows it as
+two lines. In calculated examples up to 5 % of valid spectra have a failing point; weak drift (10 % or less over the spectrum)
+is mostly not found above 2 % noise. Fixed limits, often 1 % or 2 %, are common in the literature: compare the residuals in the plot with those.</p>
 
 <h3>What is checked</h3>
 <ul>
-<li>Kramers–Kronig consistency (Lin-KK [2,3]): residuals above 2 % mark points from a drifting, non-linear or
+<li>Kramers–Kronig consistency (Lin-KK [2,3]): residuals above the limit (2 %, more for a noisy spectrum) mark points from a drifting, non-linear or
 disturbed measurement. Failing low-frequency points usually mean drift.</li>
 <li>Points per decade, AC current and amplitude, the cable limit (|Z| against the stray capacitance of the leads),
 inductive high-frequency points, overloads recorded by the instrument, and the open-circuit drift before the

@@ -1230,12 +1230,53 @@ bool lstsq(QVector<double> A, QVector<double> b, int rows, int cols, QVector<dou
 
 namespace {
 KkResult linKKused(const Spectrum &s, const Spectrum &all, const QVector<int> &strays);
+
+// the limit from the noise and the number of points, and the points that fail
+void judge(const Spectrum &s, KkResult *r) {
+    QVector<int> o;
+    for (int i = 0; i < s.freq.size(); ++i)
+        if (!r->strays.contains(i)) o << i;
+    std::sort(o.begin(), o.end(), [&s](int a, int b) { return s.freq[a] < s.freq[b]; });
+    const int n = int(o.size());
+    double left = 0;   // the noise that the fit leaves in the residuals
+    QVector<double> d;
+    for (const QVector<double> *v : {&r->resReal, &r->resImag})
+        for (int k = 0; k + 3 < n; ++k) d << std::abs((*v)[o[k]] - 3 * (*v)[o[k + 1]] + 3 * (*v)[o[k + 2]] - (*v)[o[k + 3]]);
+    if (d.size() >= 6) {
+        std::sort(d.begin(), d.end());
+        const double free = std::max(0.3, 1 - (r->m + 3) / (2.0 * n));   // the fit takes a part of the noise with it
+        left = 0.5 * (d[d.size() / 2] + d[(d.size() - 1) / 2]) / (0.6745 * std::sqrt(20.0));
+        r->noise = left / std::sqrt(free);
+        // the two-sided 2 % point of the largest of 2n normal values, and what the noise itself is uncertain by
+        const double p = 0.02 / (4.0 * n), u = std::sqrt(-2 * std::log(p));
+        const double z = u - (2.515517 + 0.802853 * u + 0.010328 * u * u) / (1 + 1.432788 * u + 0.189269 * u * u + 0.001308 * u * u * u);
+        r->limit = std::max(KkResult::badLimit, left * z * (1 + 1.7 / std::sqrt(2.0 * n)));
+    }
+    r->inRun = QVector<bool>(s.freq.size(), false);
+    auto count = [&]() {
+        r->bad = 0;
+        for (int i = 0; i < s.freq.size(); ++i) r->bad += r->fails(i);
+    };
+    count();
+    if (left > 0 && r->bad == int(r->strays.size()))   // what the limit lets through: a stretch of points that are off together, by more than 1 % on average
+        for (const QVector<double> *v : {&r->resReal, &r->resImag})
+            for (int len : {3, 5, 8})
+                for (int k = 0; k + len <= n; ++k) {
+                    double sum = 0;
+                    for (int q = k; q < k + len; ++q) sum += (*v)[o[q]];
+                    if (std::abs(sum / len) > std::max(0.5 * KkResult::badLimit, 3.45 * left / std::sqrt(len)))
+                        for (int q = k; q < k + len; ++q)
+                            if ((*v)[o[q]] * sum > 0) r->inRun[o[q]] = true;
+                }
+    count();
+}
 }
 
 KkResult linKK(const Spectrum &s) {
     const QVector<int> strays = strayPoints(s);
     KkResult r = linKKused(withoutPoints(s, strays), s, strays);
     r.strays = strays;
+    if (r.ok) judge(s, &r);
     return r;
 }
 
