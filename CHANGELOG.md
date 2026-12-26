@@ -4,7 +4,7 @@ LibreEchem and DTA Converter share one version number.
 
 ## 0.8.2
 
-Corrosion and impedance: numbers that could be wrong before are now right, or the program says what the measurement does not fix.
+Corrosion, impedance, voltammetry, GITT, chronocoulometry and charge-discharge: numbers that could be wrong before are now right, or the program says what the measurement does not fix. Tested on about 3000 calculated curves of known values.
 
 Corrosion:
 
@@ -28,6 +28,25 @@ Impedance:
 - Repeated frequencies count once in the Kramers–Kronig check and in the points per decade of the relaxation times.
 - A fit says "converged" only at a minimum; the choice of circuit takes its starting values from the chosen range.
 - Kramers–Kronig check: the limit follows the noise of the spectrum (2 % for a quiet one, more for a noisy one), so noise alone seldom fails a valid spectrum. Points that are off together fail also below the limit. The result and the plot show the limit used.
+
+Voltammetry:
+
+- Cyclic voltammetry: the peak of the return sweep and a second peak are measured above the earlier peak's decaying current (ipc was typically 10 % too small, D from it accordingly).
+- Diffusion coefficient and k0 of quasi-reversible couples are corrected for their lower peaks; uncertainties include it. k0 weights the scan rates by how well they define it and says when it hardly can.
+- Files that draw oxidation negative are recognised and turned round, with a note (peaks, double-layer capacitance, electron transfer).
+- Peaks on a background of the other sign are found; the main peak is the largest above its baseline.
+- Several scan rates: the same peak is followed at every rate.
+- Scans that start inside the window: both peaks are found, and the last cycle is used.
+- Capacitive share: current against the direction of the sweep no longer counts as capacitive; a warning when the peak moves with the scan rate.
+- Pulse voltammetry: the baseline goes past noise to the foot of the peak.
+
+GITT, PITT, chronocoulometry, charge-discharge:
+
+- GITT: a particle radius is now used as volume/area = r/3, with the solution for a sphere. D was up to 9 times too large when a radius was entered (0.7.0 to 0.8.1). Slab or sphere must be chosen when a length is entered.
+- GITT: right start of the pulse when the rest is sampled coarsely. PITT: a residual current is fitted with the decay.
+- Chronocoulometry: pre-step and residual current of the blank; the first sample of an integrated current no longer counts 1.5 times (adsorbed amount too large before).
+- Charge-discharge: ESR from the straight start of a curved discharge; no energy efficiency for potentials below 0 V.
+- Uncertainties for ESR, the efficiencies, lowest and highest D; more complete ones for D, Qdl and the adsorbed amount.
 
 ## 0.8.1
 
