@@ -81,6 +81,8 @@ foreach(src ${TEST_SOURCES})
 endforeach()
 add_executable(study_cv EXCLUDE_FROM_ALL tests/study_cv.cpp)   # accuracy on calculated voltammograms
 target_link_libraries(study_cv PRIVATE echem_core)
+add_executable(study_methods EXCLUDE_FROM_ALL tests/study_methods.cpp)   # corrosion, relaxation times, peaks
+target_link_libraries(study_methods PRIVATE echem_core)
 if(LIBREECHEM_GUI)   # the windows themselves (without a screen)
   set(ECHEM_WINDOW ${APP_SOURCES})
   list(FILTER ECHEM_WINDOW EXCLUDE REGEX "/main\\.cpp$")

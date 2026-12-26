@@ -1291,33 +1291,96 @@ Result cyclicPolarisation(const CycPolInput &in, CycPolDetail *detail) {
             }
         }
     }
-    // Compare the first reverse leg with the first forward leg.
+    // The first reverse leg against the first forward leg, on a logarithmic scale: the loop is where the reverse current stays
+    // clearly above the forward one over a range of potential. (The area on a linear scale is that of the last 50 mV.)
+    double cover = 0, binErr = 0;   // V below the breakdown (or the vertex) that the reverse scan reaches; scatter of a bin
     if (reverse) {
-        auto fwdAt = [&](double e) { return interp(d.e, d.j, 0, d.apex, e); };
-        const double probe = d.apexE - 0.05;
-        const double jr = interp(d.e, d.j, d.apex, n - 1, probe), jf = fwdAt(probe);
-        d.positiveHysteresis = std::isfinite(jr) && std::isfinite(jf) && jr > jf;
-        double prevDiff = kNaN, prevE = kNaN, minE = d.apexE;
-        double area = 0;
-        int positive = 0;
+        QVector<double> eb, lb, diff;   // the reverse points: potential, log ratio, difference of the currents
+        double floor = 1e-12;           // below it the scale is linear: the noise of the smallest currents, a share of ipass
+        {
+            QVector<QPair<double, double>> q;
+            for (int k = 1; k + 1 < n; ++k)
+                if (k != d.apex) q << qMakePair(std::abs(d.j[k]), std::abs(d.j[k] - 0.5 * (d.j[k - 1] + d.j[k + 1])) / 1.22);
+            std::sort(q.begin(), q.end());
+            QVector<double> low;
+            for (int k = 0; k < std::max(5, int(q.size()) / 10) && k < q.size(); ++k) low << q[k].second;
+            floor = std::max({floor, 3 * 1.48 * median(low), d.passive ? 0.05 * d.ipass : 0.0});
+        }
+        auto slog = [&](double j) { return std::asinh(j / (2 * floor)) / kLn10; };
+        double minE = d.apexE;
         for (int k = d.apex + 1; k < n; ++k) {
             if (d.e[k] > minE + 0.005) break;
             if (d.e[k] >= minE) continue;
             minE = d.e[k];
-            const double jfwd = fwdAt(d.e[k]);
-            if (!std::isfinite(jfwd)) continue;
-            const double diff = d.j[k] - jfwd;
-            if (std::isfinite(prevDiff)) {
-                area += 0.5 * (diff + prevDiff) * (prevE - d.e[k]);
-                if (d.positiveHysteresis && positive >= 3 && diff <= 0 && !std::isfinite(d.erp) &&
-                    (!std::isfinite(d.ebreak) || prevE <= d.ebreak))
-                    d.erp = prevE + (d.e[k] - prevE) * prevDiff / (prevDiff - diff);
-            }
-            positive = diff > 0 && d.e[k] <= probe ? positive + 1 : 0;
-            prevDiff = diff;
-            prevE = d.e[k];
+            double lf = kNaN, jf = kNaN;
+            for (int m = 1; m <= d.apex; ++m)
+                if ((d.e[k] - d.e[m - 1]) * (d.e[k] - d.e[m]) <= 0 && d.e[m] != d.e[m - 1]) {
+                    const double w = (d.e[k] - d.e[m - 1]) / (d.e[m] - d.e[m - 1]);
+                    lf = slog(d.j[m - 1]) * (1 - w) + slog(d.j[m]) * w;
+                    jf = d.j[m - 1] * (1 - w) + d.j[m] * w;
+                    break;
+                }
+            if (!std::isfinite(lf)) continue;
+            eb << d.e[k], lb << slog(d.j[k]) - lf, diff << d.j[k] - jf;
         }
-        d.loopArea = area;
+        const int m = int(eb.size());
+        cover = (std::isfinite(d.ebreak) ? d.ebreak : d.apexE) - minE;
+        const double stepE = m > 1 ? (eb.first() - eb.last()) / (m - 1) : 0.001;
+        QVector<double> sd;
+        for (int k = 1; k + 1 < m; ++k) sd << std::abs(lb[k] - 0.5 * (lb[k - 1] + lb[k + 1])) / 1.22;
+        const double scatter = sd.isEmpty() ? 0 : 1.48 * median(sd);
+        double width = std::max(0.010, 3 * stepE);
+        if (scatter / std::sqrt(width / stepE) > 0.05) width = std::max(width, 0.030);
+        binErr = 1.25 * scatter / std::sqrt(std::max(1.0, width / stepE));
+        const double tol = std::max(0.08, 2.5 * binErr);
+        // the widest run of bins with the reverse current above, over Ecorr
+        const double bottom = (std::isfinite(d.ecorr) ? d.ecorr + 0.02 : -INFINITY);
+        struct Bin { int a, b; double l; };
+        QVector<Bin> bins;
+        for (int a = 0; a < m;) {
+            int b = a;
+            while (b < m && eb[a] - eb[b] < width) ++b;
+            if (b - a >= 2 && eb[b - 1] >= bottom) bins << Bin{a, b - 1, median(lb.mid(a, b - a))};
+            a = b;
+        }
+        int bestA = -1, bestB = -2;
+        for (int k = 0, from = -1; k <= bins.size(); ++k) {
+            const bool above = k < bins.size() && bins[k].l > tol;
+            if (above && from < 0) from = k;
+            if (!above && from >= 0) {
+                if (k - 1 - from > bestB - bestA) bestA = from, bestB = k - 1;
+                from = -1;
+            }
+        }
+        if (bestA >= 0) {
+            double top = -INFINITY;
+            for (int k = bestA; k <= bestB; ++k)   // two bins agree: not one outlying bin
+                top = std::max(top, bestA == bestB ? bins[k].l : std::min(bins[k].l, bins[k < bestB ? k + 1 : k - 1].l));
+            d.loopFactor = std::pow(10, top);
+            d.loopTop = eb[bins[bestA].a];
+            int k = bins[bestB].a;   // down to where the running median meets the forward scan
+            auto running = [&](int q) { const int h = int(std::lround(width / stepE / 4)); return median(lb.mid(std::max(0, q - h), std::min(m - 1, q + h) - std::max(0, q - h) + 1)); };
+            while (k < m && running(k) > 0.5 * tol) ++k;
+            d.loopBottom = eb[std::min(k, m - 1)];
+            d.positiveHysteresis = d.loopFactor > 1.5;
+            if (k < m - 1 && d.positiveHysteresis && d.loopFactor > 2 && (!std::isfinite(d.ebreak) || eb[k] < d.ebreak)) {
+                // the straight line through the last stretch of the loop, extended to equal currents
+                double sx = 0, sy = 0, sxx = 0, sxy = 0;
+                int c0 = 0;
+                for (int q = k; q >= 0 && eb[q] <= eb[k] + std::max(0.006, 3 * stepE); --q)
+                    sx += eb[q], sy += running(q), sxx += eb[q] * eb[q], sxy += eb[q] * running(q), ++c0;
+                const double den = c0 * sxx - sx * sx, slope = den > 0 ? (c0 * sxy - sx * sy) / den : 0;
+                double e0 = eb[k];
+                if (slope > 0) e0 = std::clamp(sx / c0 - sy / c0 / slope, eb[k] - 0.02, eb[k]);
+                d.erp = e0;
+                d.erpErr = std::sqrt(std::pow(stepE, 2) + std::pow(width / 4, 2) + std::pow(eb[k] - e0, 2) + (slope > 0 ? std::pow(std::min(0.05, binErr / slope), 2) : 0));
+            }
+            d.loopArea = 0;
+            for (int q = bins[bestA].a + 1; q <= std::min(k, m - 1); ++q) d.loopArea += 0.5 * (diff[q] + diff[q - 1]) * (eb[q - 1] - eb[q]);
+        } else {
+            d.loopArea = 0;
+            for (int q = 1; q < m && eb[q] >= bottom; ++q) d.loopArea += 0.5 * (diff[q] + diff[q - 1]) * (eb[q - 1] - eb[q]);
+        }
     } else {
         r.findings << make(Finding::Warning, QStringLiteral("No reverse scan: the repassivation potential and the hysteresis need one."),
                            QStringLiteral("Reverse the scan when the current reaches 5 mA (ASTM G61) or at the apex potential, and scan "
@@ -1328,34 +1391,74 @@ Result cyclicPolarisation(const CycPolInput &in, CycPolDetail *detail) {
                            QStringLiteral("No passive region (a current that stays flat over ≥ 100 mV): the metal dissolves actively. A "
                                           "breakdown potential means little then."),
                            QStringLiteral("For pitting of a passive alloy scan from Ecorr in a solution in which it passivates."));
+    int ebreakAt = -1;
     if (!std::isfinite(d.ebreak) && bk >= 0) {
         r.findings << make(Finding::Warning, QStringLiteral("Current crossed the threshold and fell below it before reversal."));
     } else if (!std::isfinite(d.ebreak)) {
         r.findings << make(Finding::Note,
                            QStringLiteral("No breakdown up to %1: the current stays below %2 (the threshold).")
                                .arg(volts(d.apexE)).arg(withUnit(thr, QStringLiteral("A/cm²"))),
-                           QStringLiteral("Resistant to pitting in this range; scan higher (until 5 mA or oxygen evolution) to find Eb."));
+                           QStringLiteral("Scan higher (until 5 mA or oxygen evolution) to find Eb."));
         r.values << Quantity{QStringLiteral("Highest potential, no breakdown"), QStringLiteral("V"), d.apexE, 0};
     } else {
-        r.values << Quantity{QStringLiteral("Breakdown (pitting) potential Eb"), QStringLiteral("V"), d.ebreak,
+        ebreakAt = int(r.values.size());
+        r.values << Quantity{QStringLiteral("Breakdown potential Eb"), QStringLiteral("V"), d.ebreak,
                              std::abs(d.e[std::min(bk, n - 1)] - d.e[std::max(bk - 1, 0)])};
-        if (reverse && !d.positiveHysteresis)
-            r.findings << make(Finding::Note,
-                               QStringLiteral("The current breaks through but the reverse scan runs below the forward one (negative "
-                                              "hysteresis): transpassive dissolution or oxygen evolution, not pitting."),
-                               QStringLiteral("Look at the surface: no pits means the breakdown is not pitting."));
-        else if (reverse)
-            r.findings << make(Finding::Note,
-                               QStringLiteral("Positive hysteresis: on the way back the current stays above the forward scan, so pits (or "
-                                              "crevices) kept growing. The alloy is susceptible to localised corrosion above Erp."));
     }
-    if (reverse && !std::isfinite(d.erp) && d.positiveHysteresis)
-        r.findings << make(Finding::Warning, QStringLiteral("The reverse scan does not meet the forward scan: the loop stays open."),
+    // the verdict
+    const bool broke = std::isfinite(d.ebreak);
+    if (reverse) {
+        const double wide = std::isfinite(d.loopTop) ? d.loopTop - d.loopBottom : 0;
+        const bool below = !broke || d.loopBottom < d.ebreak - 0.03;   // also where the forward scan was still passive
+        const QString range = std::isfinite(d.loopTop) ? QStringLiteral("from %1 down to %2 the reverse current is above the forward one, by up to a factor of %3")
+                                                             .arg(volts(d.loopTop), volts(d.loopBottom)).arg(d.loopFactor, 0, 'g', d.loopFactor < 10 ? 2 : 1)
+                                                       : QString();
+        const QString open = std::isfinite(d.erp) || !(wide > 0) ? QString() : QStringLiteral(" and does not come back to it");
+        if (d.loopFactor > 2 && wide >= (broke ? 0.05 : 0.1) && below && (d.passive || (d.loopFactor > 10 && wide >= 0.1))) {
+            d.pitting = Pitting::Likely;
+            r.findings << make(Finding::Note,
+                               QStringLiteral("Pitting (or crevice corrosion) likely: %1%2. Pits that started above Eb kept growing.").arg(range, open),
+                               QStringLiteral("Look at the surface: the curve alone does not tell pits from a crevice at the seal."));
+            if (broke) r.values[ebreakAt].name = QStringLiteral("Breakdown (pitting) potential Eb");
+        } else if (d.loopFactor > 1.5 && !d.passive) {
+            r.findings << make(Finding::Note,
+                               QStringLiteral("Pitting not decided: %1%2, but the curve shows no passive region. A surface roughened by "
+                                              "general dissolution does the same.").arg(range, open),
+                               QStringLiteral("Look at the surface."));
+        } else if (d.loopFactor > 1.5) {
+            r.findings << make(Finding::Note, QStringLiteral("Pitting not decided: the loop is small; %1%2.").arg(range, open),
+                               cover < 0.1 ? QStringLiteral("Scan back further, down to the corrosion potential.")
+                                           : QStringLiteral("Look at the surface, or reverse at a higher current."));
+        } else if (2.5 * binErr > 0.3) {
+            r.findings << make(Finding::Warning,
+                               QStringLiteral("Pitting not decided: the current is too noisy to tell the two scan directions apart."),
+                               QStringLiteral("Use a shielded cell and a larger area."));
+        } else if (cover < (broke ? 0.05 : 0.1)) {
+            r.findings << make(Finding::Warning,
+                               QStringLiteral("Pitting not decided: the reverse scan ends %1. Near the vertex the cell "
+                                              "resistance makes both directions alike.")
+                                   .arg(!broke ? QStringLiteral("%1 below the vertex").arg(mv(cover))
+                                        : cover > 0 ? QStringLiteral("%1 below Eb").arg(mv(cover)) : QStringLiteral("above Eb")),
+                               QStringLiteral("Scan back further, down to the corrosion potential."));
+        } else {
+            d.pitting = Pitting::NotSeen;
+            if (broke && d.passive)
+                r.findings << make(Finding::Note,
+                                   QStringLiteral("Pitting not seen: below the vertex the reverse current is not above the forward one. The rise "
+                                                  "at Eb is transpassive dissolution or oxygen evolution."),
+                                   QStringLiteral("Look at the surface: without pits the breakdown is not pitting."));
+            else
+                r.findings << make(Finding::Note, broke ? QStringLiteral("Pitting not seen: the reverse current is not above the forward one.")
+                                                        : QStringLiteral("Pitting not seen up to %1: the reverse current is not above the forward one.").arg(volts(d.apexE)));
+        }
+    }
+    if (reverse && d.pitting == Pitting::Likely && !std::isfinite(d.erp))
+        r.findings << make(Finding::Warning, QStringLiteral("The reverse scan does not meet the forward scan: the loop stays open, no Erp."),
                            QStringLiteral("Scan back further, down to the corrosion potential."));
     if (std::isfinite(d.erp)) {
-        r.values << Quantity{QStringLiteral("Repassivation potential Erp"), QStringLiteral("V"), d.erp, 0};
-        if (std::isfinite(d.ebreak)) r.values << Quantity{QStringLiteral("Eb − Erp"), QStringLiteral("mV"), (d.ebreak - d.erp) * 1e3, 0};
-        if (std::isfinite(d.ecorr) && d.erp < d.ecorr + 0.02 && d.positiveHysteresis)
+        r.values << Quantity{QStringLiteral("Repassivation potential Erp"), QStringLiteral("V"), d.erp, d.erpErr};
+        if (broke) r.values << Quantity{QStringLiteral("Eb − Erp"), QStringLiteral("mV"), (d.ebreak - d.erp) * 1e3, std::hypot(d.erpErr, r.values[ebreakAt].error) * 1e3};
+        if (std::isfinite(d.ecorr) && d.erp < d.ecorr + 0.02 && d.pitting == Pitting::Likely)
             r.findings << make(Finding::Warning,
                                QStringLiteral("Pits repassivate only at or below the corrosion potential: once started they keep growing "
                                               "at the free potential."),

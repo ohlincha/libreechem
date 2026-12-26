@@ -102,6 +102,7 @@ struct CycPolInput {
     double areaCm2 = kNaN;
     double thresholdAcm2 = 1e-4;     // breakdown: the forward current density passes this (100 µA/cm²)
 };
+enum class Pitting { NotDecided, Likely, NotSeen };
 struct CycPolDetail {
     QVector<double> e, j;            // the whole curve
     double area = kNaN;
@@ -111,9 +112,12 @@ struct CycPolDetail {
     double passiveFrom = kNaN, passiveTo = kNaN;   // V
     double ipass = kNaN, ipassErr = 0;            // A/cm²
     double ebreak = kNaN;            // V, breakdown (pitting) potential; NaN: none up to the apex
-    double erp = kNaN;               // V, repassivation (protection) potential: the reverse scan meets the forward one
-    bool positiveHysteresis = false;
-    double loopArea = kNaN;          // A·V/cm² between the reverse and the forward scan (positive: reverse higher)
+    double erp = kNaN, erpErr = 0;   // V, repassivation (protection) potential: the reverse scan meets the forward one
+    Pitting pitting = Pitting::NotDecided;
+    double loopTop = kNaN, loopBottom = kNaN;   // V: here the reverse current is clearly above the forward one
+    double loopFactor = kNaN;        // ... by up to this factor
+    bool positiveHysteresis = false; // there is such a range
+    double loopArea = kNaN;          // A·V/cm² between the reverse and the forward scan, over the loop (else from the vertex to Ecorr)
     double apexE = kNaN, apexJ = kNaN;
 };
 Result cyclicPolarisation(const CycPolInput &in, CycPolDetail *detail = nullptr);

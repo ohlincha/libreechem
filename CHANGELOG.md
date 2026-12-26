@@ -17,6 +17,7 @@ Corrosion:
 - Ecorr from a noisy crossing is no longer drawn to the start of the scan, a single stray point at the end no longer moves it, and it has an uncertainty.
 - The Tafel lines start where the reverse reaction is below 2 % of the current (they started 30 mV from Ecorr, which made icorr from the lines about 15 % low for slopes of 120 mV/decade).
 - All values have an uncertainty, also when only the Tafel lines are used (icorr, Ecorr and the corrosion rate showed ± 0); it includes what the values change by over a shorter part of the curve.
+- Cyclic polarisation: pitting is judged from both scan directions over the whole reverse scan on a logarithmic scale: likely, not seen or not decided, with the reason. Before, the current 50 mV below the vertex decided, so real pitting could be reported as "not pitting" and transpassive dissolution as pitting. Erp has an uncertainty.
 
 Impedance:
 

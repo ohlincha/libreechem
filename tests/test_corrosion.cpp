@@ -2,6 +2,7 @@
 // simulator's kinetics cells through the analyses.
 #include "core/corrosion.h"
 #include "core/sequence.h"
+#include "cycpolsim.h"
 #include "polcurves.h"
 
 #include <QFile>
@@ -370,6 +371,31 @@ private slots:
         QVERIFY2(std::abs(d.erp - 0.05) < 0.03, qPrintable(dump(r)));
         QVERIFY2(d.passive && d.ipass > 3e-7 && d.ipass < 3e-6, qPrintable(dump(r)));
         QVERIFY(d.positiveHysteresis && d.loopArea > 0);
+    }
+
+    // the current 50 mV below the vertex says nothing: the loop is judged over the whole reverse scan
+    void cyclicVerdicts() {
+        using M = CycPolModel;
+        const struct { M::Kind kind; double film, ru, top, bottom; Pitting want; } cases[] = {
+            {M::Pit, 0, 0, 0.25, -0.3, Pitting::Likely},          {M::Pit, 0.5, 100, 0.25, -0.3, Pitting::Likely},
+            {M::PitOpen, 0, 0, 0.25, -0.3, Pitting::Likely},      {M::Crevice, 0, 0, 0.25, -0.3, Pitting::Likely},
+            {M::Passive, 0.5, 0, 0.25, -0.3, Pitting::NotSeen},   {M::Transpassive, 0, 0, 0.25, -0.3, Pitting::NotSeen},
+            {M::Transpassive, 0.5, 100, 0.25, -0.3, Pitting::NotSeen}, {M::Rough, 0, 0, 0.25, -0.3, Pitting::NotSeen},
+            {M::Active, 0, 0, 0.02, -0.3, Pitting::NotSeen},      {M::Active, 0.5, 0, 0.02, -0.3, Pitting::NotDecided},
+            {M::Pit, 0, 0, 0.25, 0.23, Pitting::NotDecided},      {M::Pit, 0, 0, 0.25, 0.12, Pitting::NotDecided}};
+        for (const auto &c : cases)
+            for (unsigned seed = 1; seed <= 4; ++seed) {
+                M m;
+                m.kind = c.kind, m.film = c.film, m.ru = c.ru, m.top = c.top, m.bottom = c.bottom, m.seed = seed;
+                CycPolDetail d;
+                const Result r = cyclicPolarisation({m.curve(), 1.0, 1e-4}, &d);
+                QVERIFY2(d.pitting == c.want, qPrintable(QStringLiteral("%1: ").arg(int(c.kind)) + dump(r)));
+                QCOMPARE(dump(r).count("Pitting"), 1);   // one verdict, not two
+                if (c.kind == M::Pit && c.want == Pitting::Likely)
+                    QVERIFY2(std::abs(d.erp - m.erp) < 3 * d.erpErr && d.erpErr < 0.01, qPrintable(dump(r)));
+                else
+                    QVERIFY2(!std::isfinite(d.erp), qPrintable(dump(r)));
+            }
     }
 
     void openCircuitSettles() {
