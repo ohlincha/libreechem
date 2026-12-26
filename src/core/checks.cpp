@@ -64,10 +64,26 @@ Findings checkSpectrum(const EisData &e, const KkResult &kk) {
         out << make(Finding::Note, QStringLiteral("Fewer than 5 points per decade."),
                     QStringLiteral("Use 5–10 points per decade so arcs are well defined for fitting."));
 
+    if (!kk.strays.isEmpty()) {
+        QStringList at;
+        for (int i : kk.strays) at << hz(s.freq[i]);
+        at.removeDuplicates();
+        const bool one = kk.strays.size() == 1;
+        out << make(Finding::Warning,
+                    (one ? QStringLiteral("The point at %1 does not fit the rest of the spectrum. It is left out of fits, the "
+                                          "Kramers–Kronig check and the relaxation times.")
+                         : QStringLiteral("The points at %1 do not fit the rest of the spectrum. They are left out of fits, the "
+                                          "Kramers–Kronig check and the relaxation times."))
+                        .arg(at.join(QStringLiteral(", "))),
+                    QStringLiteral("One wrong point is usually a range change or a disturbance; the other points are valid. "
+                                   "Measure again if it returns at the same frequency."));
+    }
+
     // Kramers-Kronig
+    const int kkBad = kk.bad - int(kk.strays.size());   // apart from the points named above
     if (!kk.ok) {
         out << make(Finding::Note, QStringLiteral("The Kramers–Kronig check could not be done (too few points)."));
-    } else if (kk.bad == 0) {
+    } else if (kkBad == 0) {
         out << make(Finding::Note, QStringLiteral("Kramers–Kronig check passed: the spectrum is consistent (mean residual %1).")
                                         .arg(pct(kk.meanAbs)));
     } else {
@@ -75,23 +91,23 @@ Findings checkSpectrum(const EisData &e, const KkResult &kk) {
         int inLow = 0, inHigh = 0;   // failing points in the lower and upper half of the log-frequency range
         const double l0 = std::log10(fmin), span = std::log10(fmax) - l0;
         for (int i = 0; i < n; ++i)
-            if (std::max(std::abs(kk.resReal[i]), std::abs(kk.resImag[i])) > KkResult::badLimit) {
+            if (!kk.strays.contains(i) && std::max(std::abs(kk.resReal[i]), std::abs(kk.resImag[i])) > KkResult::badLimit) {
                 lo = std::min(lo, s.freq[i]);
                 hi = std::max(hi, s.freq[i]);
                 const double pos = span > 0 ? (std::log10(s.freq[i]) - l0) / span : 0.5;
                 if (pos < 0.5) ++inLow;
                 if (pos > 0.5) ++inHigh;
             }
-        const double share = double(kk.bad) / n;
+        const double share = double(kkBad) / n;
         QString where, why, advice;
         bool atEnd = true;   // failures at one end can be left out of fits; spread ones cannot
-        if (inLow >= 0.8 * kk.bad && lo <= fmin * 1.001) {
+        if (inLow >= 0.8 * kkBad && lo <= fmin * 1.001) {
             where = QStringLiteral("at the low-frequency end (below %1)").arg(hz(hi * 1.01));
             why = QStringLiteral("The cell changed while the slow points were measured (drift, e.g. a film growing or the "
                                  "cell not yet at rest).");
             advice = QStringLiteral("Leave these points out of fits. Next time, rest the cell until its open-circuit "
                                     "potential is stable, or stop the sweep at a higher frequency.");
-        } else if (inHigh >= 0.8 * kk.bad && hi >= fmax * 0.999) {
+        } else if (inHigh >= 0.8 * kkBad && hi >= fmax * 0.999) {
             where = QStringLiteral("at the high-frequency end (above %1)").arg(hz(lo * 0.99));
             why = QStringLiteral("At high frequencies the cables and the instrument's bandwidth distort the spectrum.");
             advice = QStringLiteral("Leave these points out of fits; use short leads.");
@@ -104,7 +120,7 @@ Findings checkSpectrum(const EisData &e, const KkResult &kk) {
         }
         out << make(Finding::Warning,
                     QStringLiteral("%1 of %2 points fail the Kramers–Kronig check %3 (residual above %4). %5")
-                        .arg(kk.bad).arg(n).arg(where, pct(KkResult::badLimit), why),
+                        .arg(kkBad).arg(n).arg(where, pct(KkResult::badLimit), why),
                     advice);
         if (share > 0.3 && !atEnd)
             out << make(Finding::Stop, QStringLiteral("A large part of the spectrum (%1) is inconsistent: results from it are unreliable.").arg(pct(share)),
@@ -116,6 +132,7 @@ Findings checkSpectrum(const EisData &e, const KkResult &kk) {
         double iMin = 1e300;
         int below10p = 0, below1n = 0;
         for (int i = 0; i < n; ++i) {
+            if (std::abs(s.z[i]) == 0) continue;   // a dropout, named above
             const double iac = e.vacRms / std::abs(s.z[i]);
             iMin = std::min(iMin, iac);
             if (iac < 10e-12) ++below10p;

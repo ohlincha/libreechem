@@ -92,6 +92,15 @@ struct Shape {
 };
 Shape suggestCircuit(const Spectrum &s);
 
+// Single points that do not belong to the spectrum (a range change, a dropout, |Z| = 0), as indices in increasing order.
+// Each point is compared with a curve through its neighbours in frequency; it is named only when it lies far outside the
+// scatter of the whole spectrum (and by at least 5 %) and its neighbours agree with each other once it is left out. So a
+// step or a drift, which many points show, is not hidden. Never more than a tenth of the points (at least 2), else none.
+// The fits, the Kramers-Kronig check and the DRT leave these points out: weighted by 1/|Z|, one of them with a small |Z|
+// would outweigh all the others together.
+QVector<int> strayPoints(const Spectrum &s);
+Spectrum withoutPoints(const Spectrum &s, const QVector<int> &leaveOut);
+
 // Starting values from the spectrum's shape (high-frequency intercept, arc width, the frequency of the arc's top).
 QVector<double> initialGuess(const Circuit &c, const Spectrum &s);
 
@@ -103,7 +112,8 @@ struct FitResult {
     double chi2nu = 0;          // per degree of freedom
     double meanError = 0;       // mean |Z_fit - Z| / |Z| over the points (fraction)
     int iterations = 0;
-    int points = 0;
+    int points = 0;             // used (stray points are not counted)
+    QVector<double> strays;     // the frequencies of the stray points left out (see strayPoints)
     bool converged = true;      // false: stopped at the iteration limit
     bool determined = true;     // false: some parameters cannot be told apart (no finite uncertainties)
     bool unique = true;         // false: another set of values fits within 5 % of chi2 with a resistance >2x different
@@ -141,6 +151,7 @@ struct KkResult {
     QVector<cplx> zKk;
     double meanAbs = 0, maxAbs = 0; // over both parts
     int bad = 0;                    // points with a residual above badLimit
+    QVector<int> strays;            // points left out of the check's fit (see strayPoints); they count as bad, too
     static constexpr double badLimit = 0.02;
 };
 KkResult linKK(const Spectrum &s);

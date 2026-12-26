@@ -128,7 +128,7 @@ Result distributionOfRelaxationTimes(const DrtInput &in, DrtDetail *detail) {
     QVector<cplx> zq;
     QVector<int> kkIdx;
     for (int i = 0; i < s0.freq.size(); ++i)
-        if (s0.freq[i] >= fmin * 0.999 && s0.freq[i] <= fmax * 1.001 && s0.freq[i] > 0 && std::abs(s0.z[i]) > 0) {
+        if (s0.freq[i] >= fmin * 0.999 && s0.freq[i] <= fmax * 1.001 && s0.freq[i] > 0 && std::abs(s0.z[i]) > 0 && !d.kk.strays.contains(i)) {
             fq << s0.freq[i];
             zq << s0.z[i];
             kkIdx << i;

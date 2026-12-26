@@ -309,8 +309,9 @@ QVector<Preset> presets() {
 
 // ------------------------------------------------------------------ shape
 
-Shape suggestCircuit(const Spectrum &s) {
+Shape suggestCircuit(const Spectrum &all) {
     Shape out;
+    const Spectrum s = withoutPoints(all, strayPoints(all));
     const int n = int(s.freq.size());
     if (n < 5) return out;
     QVector<int> idx(n);
@@ -364,6 +365,160 @@ Shape suggestCircuit(const Spectrum &s) {
                                                                    : out.tail ? QStringLiteral(" and a diffusion tail") : QString());
         if (out.arcs > 2) out.words += QStringLiteral(" (fitted as two)");
     }
+    return out;
+}
+
+// ------------------------------------------------------------------ stray points
+
+Spectrum withoutPoints(const Spectrum &s, const QVector<int> &leaveOut) {
+    if (leaveOut.isEmpty()) return s;
+    Spectrum o;
+    for (int i = 0; i < s.freq.size(); ++i)
+        if (!leaveOut.contains(i)) o.freq << s.freq[i], o.z << s.z[i];
+    return o;
+}
+
+QVector<int> strayPoints(const Spectrum &s) {
+    const int n = int(s.freq.size());
+    QVector<int> out;
+    QVector<bool> gone(n, false), usable(n, false);
+    QVector<int> idx;
+    for (int i = 0; i < n; ++i) {
+        usable[i] = s.freq[i] > 0 && std::isfinite(s.freq[i]) && std::isfinite(s.z[i].real()) && std::isfinite(s.z[i].imag());
+        if (usable[i] && std::abs(s.z[i]) == 0) gone[i] = true, out << i;   // no impedance is zero: a dropout
+        if (usable[i]) idx << i;
+    }
+    if (idx.size() - out.size() < 8) return out;
+    std::sort(idx.begin(), idx.end(), [&s](int a, int b) { return s.freq[a] < s.freq[b]; });
+    // points at the same frequency (within 1 %) form one group: they are neighbours of the others, not of each other
+    QVector<QVector<int>> groups;
+    for (int i : idx) {
+        if (groups.isEmpty() || s.freq[i] > s.freq[groups.last().first()] * 1.01) groups << QVector<int>();
+        groups.last() << i;
+    }
+    const int G = int(groups.size());
+    if (G < 8) return out;
+    auto median = [](QVector<double> v) {
+        std::sort(v.begin(), v.end());
+        const int k = int(v.size());
+        return k % 2 ? v[k / 2] : 0.5 * (v[k / 2 - 1] + v[k / 2]);
+    };
+    QVector<double> x(G);
+    for (int g = 0; g < G; ++g) x[g] = std::log(s.freq[groups[g].first()]);
+    auto mean = [&](int g, cplx *z) {   // the group's value: the median of its points that are still in
+        QVector<double> re, im;
+        for (int i : groups[g])
+            if (!gone[i]) re << s.z[i].real(), im << s.z[i].imag();
+        if (re.isEmpty()) return false;
+        *z = cplx(median(re), median(im));
+        return true;
+    };
+    struct Dev { double d = 0, t = 0, floor = 0; };   // off by d (share of the neighbours' |Z|); t: d per unit of noise
+    auto deviation = [&](int g, int i) {
+        Dev o;
+        QVector<int> lo, hi;
+        QVector<cplx> zg(G);
+        for (int k = g - 1; k >= 0 && lo.size() < 3; --k)
+            if (mean(k, &zg[k])) lo << k;
+        for (int k = g + 1; k < G && hi.size() < 3; ++k)
+            if (mean(k, &zg[k])) hi << k;
+        const bool end = lo.isEmpty() || hi.isEmpty();
+        QVector<int> use;   // two on each side; near an end one and three; beyond the end three on one side
+        if (end) use = lo.isEmpty() ? hi : lo;
+        else {
+            const int a = hi.size() < 2 ? 3 : lo.size() < 2 ? 1 : 2;
+            use = lo.mid(0, a) + hi.mid(0, 4 - a);
+        }
+        if (use.size() < 3) return o;
+        cplx p = 0;
+        double ww = 1, prod = 1;
+        QVector<double> mod;
+        for (int a : use) {   // Lagrange's polynomial in ln f through them
+            double w = 1;
+            for (int b : use)
+                if (b != a) w *= (x[g] - x[b]) / (x[a] - x[b]);
+            p += w * zg[a];
+            ww += w * w;
+            mod << std::abs(zg[a]);
+            prod *= std::abs(x[g] - x[a]);
+        }
+        const double scale = median(mod);
+        if (!(scale > 0)) return o;
+        o.d = std::abs(s.z[i] - p) / scale;
+        o.t = o.d / std::sqrt(ww);
+        // what the curve itself can be off by between points this far apart: the polynomial's error term, Π|x − x_a| / k!
+        // times the k-th derivative, which is about |Z| at most (1/ω); three times that
+        o.floor = end ? std::max(0.3, prod / 2) : std::max(0.05, prod / 8);
+        return o;
+    };
+    QVector<int> groupOf(n, -1);
+    for (int g = 0; g < G; ++g)
+        for (int i : groups[g]) groupOf[i] = g;
+    double sigma = 0;
+    auto stands = [&](int i) {
+        const Dev v = deviation(groupOf[i], i);
+        return v.d > v.floor && v.t > 8 * sigma ? v.t / std::max(sigma, 1e-12) : 0.0;
+    };
+    auto calm = [&](int g) {   // everything near group g agrees with its neighbours
+        for (int k = std::max(0, g - 3); k <= std::min(G - 1, g + 3); ++k)
+            for (int i : groups[k])
+                if (!gone[i] && stands(i) > 0) return false;
+        return true;
+    };
+    // off the straight line through the next two points on either side, too: a point beside a step follows its own side
+    auto alone = [&](int i) {
+        const int g = groupOf[i];
+        const double whole = deviation(g, i).d;
+        for (int dir : {-1, 1}) {
+            QVector<int> near;
+            cplx a, b;
+            for (int k = g + dir; k >= 0 && k < G && near.size() < 2; k += dir)
+                if (mean(k, near.isEmpty() ? &a : &b)) near << k;
+            if (near.size() < 2) continue;
+            const cplx p = a + (b - a) * (x[g] - x[near[0]]) / (x[near[1]] - x[near[0]]);
+            if (!(std::abs(s.z[i] - p) > 0.5 * whole * std::max(std::abs(a), std::abs(b)))) return false;
+        }
+        return true;
+    };
+    const int most = std::max(2, n / 10);
+    QVector<bool> kept(n, false);   // stood out, but leaving it out does not settle its surroundings
+    while (true) {
+        QVector<double> ts;
+        for (int i : idx)
+            if (!gone[i]) ts << deviation(groupOf[i], i).t;
+        sigma = median(ts) / 1.18;   // the median modulus of complex noise is 1.18 times the scatter of one part
+        int worst = -1;
+        double big = 0;
+        for (int i : idx)
+            if (!gone[i] && !kept[i])
+                if (const double v = stands(i); v > big) big = v, worst = i;
+        if (worst < 0) break;
+        const int g = groupOf[worst];
+        gone[worst] = true;
+        QVector<int> found;
+        if (calm(g)) found << worst;
+        else {   // two bad points close to each other
+            for (int k = std::max(0, g - 3); k <= std::min(G - 1, g + 3) && found.isEmpty(); ++k)
+                for (int i : groups[k]) {
+                    if (gone[i] || !(stands(i) > 0)) continue;
+                    gone[i] = true;
+                    if (calm(g) && alone(worst) && alone(i)) {
+                        found << worst << i;
+                        break;
+                    }
+                    gone[i] = false;
+                }
+        }
+        if (found.isEmpty()) gone[worst] = false, kept[worst] = true;
+        out << found;
+        if (out.size() > most) {   // not single points any more: only the zeros stay out
+            out.clear();
+            for (int i : idx)
+                if (std::abs(s.z[i]) == 0) out << i;
+            break;
+        }
+    }
+    std::sort(out.begin(), out.end());
     return out;
 }
 
@@ -429,7 +584,8 @@ double highFrequencyIntercept(const Spectrum &s) {
     return s.z[best].real();
 }
 
-QVector<double> initialGuess(const Circuit &c, const Spectrum &s) {
+QVector<double> initialGuess(const Circuit &c, const Spectrum &all) {
+    const Spectrum s = withoutPoints(all, strayPoints(all));
     QVector<Parameter> ps = c.parameters();
     QVector<double> v;
     for (const Parameter &p : ps) v << p.value;
@@ -687,9 +843,17 @@ FitResult fit(const Circuit &c, const Spectrum &s, const QVector<Parameter> &sta
     FitResult out;
     out.params = start;
     Problem P{c, {}, {}, start, {}};
+    const QVector<int> strays = strayPoints(s);
     for (int i = 0; i < s.freq.size(); ++i) {
         if ((fmin > 0 && s.freq[i] < fmin) || (fmax > 0 && s.freq[i] > fmax)) continue;
-        if (!std::isfinite(s.z[i].real()) || !std::isfinite(s.z[i].imag()) || std::abs(s.z[i]) == 0) continue;
+        if (!std::isfinite(s.z[i].real()) || !std::isfinite(s.z[i].imag()) || std::abs(s.z[i]) == 0) {
+            if (std::abs(s.z[i]) == 0) out.strays << s.freq[i];
+            continue;
+        }
+        if (strays.contains(i)) {
+            out.strays << s.freq[i];
+            continue;
+        }
         P.f << s.freq[i];
         P.z << s.z[i];
     }
@@ -1026,7 +1190,20 @@ bool lstsq(QVector<double> A, QVector<double> b, int rows, int cols, QVector<dou
 }
 }  // namespace
 
+namespace {
+KkResult linKKused(const Spectrum &s, const Spectrum &all, const QVector<int> &strays);
+}
+
 KkResult linKK(const Spectrum &s) {
+    const QVector<int> strays = strayPoints(s);
+    KkResult r = linKKused(withoutPoints(s, strays), s, strays);
+    r.strays = strays;
+    return r;
+}
+
+namespace {
+// the model from the points of s; the residuals of all points against it
+KkResult linKKused(const Spectrum &s, const Spectrum &all, const QVector<int> &strays) {
     KkResult out;
     const int n = int(s.freq.size());
     if (n < 6) return out;
@@ -1075,15 +1252,20 @@ KkResult linKK(const Spectrum &s) {
         QVector<double> tau(m);
         for (int k = 0; k < m; ++k) tau[k] = tmin * std::pow(tmax / tmin, double(k) / (m - 1));
         double sum = 0;
-        for (int i = 0; i < n; ++i) {
-            const double w = 2 * kPi * s.freq[i];
+        for (int i = 0; i < all.freq.size(); ++i) {
+            const double w = 2 * kPi * all.freq[i];
             cplx z = x[0] + cplx(0, w * x[1]) + cplx(0, -x[2] / w);
             for (int k = 0; k < m; ++k) z += x[3 + k] / cplx(1, w * tau[k]);
             r.zKk << z;
-            const double mod = std::max(std::abs(s.z[i]), 1e-300);
-            const double dr = (s.z[i].real() - z.real()) / mod, di = (s.z[i].imag() - z.imag()) / mod;
+            const bool stray = strays.contains(i);   // as a share of the model: its own |Z| is wrong, or 0
+            const double mod = std::max(std::abs(stray ? z : all.z[i]), 1e-300);
+            const double dr = (all.z[i].real() - z.real()) / mod, di = (all.z[i].imag() - z.imag()) / mod;
             r.resReal << dr;
             r.resImag << di;
+            if (stray) {
+                ++r.bad;
+                continue;
+            }
             sum += std::abs(dr) + std::abs(di);
             r.maxAbs = std::max({r.maxAbs, std::abs(dr), std::abs(di)});
             if (!(std::max(std::abs(dr), std::abs(di)) <= KkResult::badLimit)) ++r.bad;   // NaN counts as failing
@@ -1128,6 +1310,7 @@ KkResult linKK(const Spectrum &s) {
     if (!std::isfinite(out.meanAbs)) out.ok = false;
     return out;
 }
+}  // namespace
 
 bool firstArc(const Spectrum &s, double *fmin, double *fmax) {
     const int n = int(s.freq.size());
