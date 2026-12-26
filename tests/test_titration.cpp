@@ -131,7 +131,7 @@ private slots:
         QFETCH(double, residual);
         const double D = 2e-10, L = 5e-4, hold = (sphere ? 0.8 : 3) * L * L / D, k = D / (L * L);
         const DiffusionTable m = diffusionTable(sphere, false);
-        const double tau = 1 / (PI * PI * k) * (sphere ? 1 : 4), i0 = 1e-4;
+        const double i0 = 1e-4;
         std::mt19937 rng(4);
         std::normal_distribution<double> nz(0, 1e-8);
         Curve c;
@@ -143,7 +143,6 @@ private slots:
                 const double flux = (m.at((t + h) * k) - m.at((t - h) * k)) / (2 * h * k);
                 c.t << p * hold + t, c.v << 3.81 + 0.01 * p, c.i << i0 * (0.5 * flux + residual) + nz(rng);
             }
-        Q_UNUSED(tau)
         GittInput in;
         in.curve = c;
         in.lengthCm = L;
@@ -202,10 +201,11 @@ private slots:
         in.electrons = 1, in.concMolL = 1e-3;
         AnsonDetail d;
         const Result r = chronocoulometry(in, &d);
-        QVERIFY2(d.integrated && near(d.qdl, 10e-6, 0.05) && near(d.qAds, 5e-6, 0.1), qPrintable(dump(r)));
+        QVERIFY2(d.integrated && near(d.qdl, 10e-6, 0.01) && near(d.qAds, 5e-6, 0.01), qPrintable(dump(r)));
     }
 
     // a capacitor with a series resistance, between two potentials, at constant current
+    // (each point the sum of its own steps, not a formula of the analysis)
     static Curve capacitor(double lo, double hi, double esr, double bend) {
         Curve c;
         const double cap = 1, i = 0.01, dt = 0.5;
@@ -214,7 +214,7 @@ private slots:
         for (int cyc = 0; cyc < 3; ++cyc)
             for (int dir : {1, -1})
                 for (;;) {
-                    if (!(cyc == 0 && dir == 1 && c.t.size() == 1 && false)) q += dir * i * dt;
+                    q += dir * i * dt;
                     t += dt;
                     const double x = q / cap, open = x - bend * (hi - x) * (hi - x);
                     const double v = open + dir * i * esr;

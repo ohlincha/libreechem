@@ -39,11 +39,9 @@ QVector<double> chargeFrom(const CoulometryData &dd, int start, double t0, bool 
     *integrated = true;
     double acc = 0;
     for (int k = start; k < n; ++k) {
-        // nothing is known between a step and its first sample; the current before the step does not belong to it
-        // (nor, in the interval after it, the spike of the double layer in the first sample)
-        auto jump = [&](int j) { return j == start || std::abs(c.v[j] - c.v[j - 1]) > 0.02; };
-        if (k == start) acc += c.i[k] * (c.t[k] - t0);
-        else if (jump(k) || jump(k - 1)) acc += c.i[k] * (c.t[k] - c.t[k - 1]);
+        // each sample stands for one interval, half before and half after it: also the first after the step, whose half
+        // interval before it is all that is counted there (a whole one counted the spike of the double layer 1.5 times)
+        if (k == start) acc += 0.5 * c.i[k] * (c.t[k] - t0);
         else acc += 0.5 * (c.i[k] + c.i[k - 1]) * (c.t[k] - c.t[k - 1]);
         q[k] = acc;
     }
