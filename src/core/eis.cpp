@@ -534,8 +534,13 @@ QVector<int> strayPoints(const Spectrum &s) {
 
 // ------------------------------------------------------------------ starting values
 
-Choice chooseCircuit(const Spectrum &s, double fmin, double fmax) {
+Choice chooseCircuit(const Spectrum &all, double fmin, double fmax) {
     Choice best;
+    // only the range asked for: starting values from an inductive or blocking end outside it would be far off
+    Spectrum s;
+    const QVector<int> strays = strayPoints(all);
+    for (int i = 0; i < all.freq.size(); ++i)
+        if (!(fmin > 0 && all.freq[i] < fmin) && !(fmax > 0 && all.freq[i] > fmax) && !strays.contains(i)) s.freq << all.freq[i], s.z << all.z[i];
     double bestBic = std::numeric_limits<double>::max();
     bool bestDetermined = false;
     // simplest first: a resistor (a dummy cell, a calibration resistor; 12-19 a 2 kOhm cell got R0-p(R1,Q1)-p(R2,Q2)
@@ -550,7 +555,7 @@ Choice chooseCircuit(const Spectrum &s, double fmin, double fmax) {
         QVector<Parameter> start = c.parameters();
         const QVector<double> g = initialGuess(c, s);
         for (int k = 0; k < start.size(); ++k) start[k].value = g[k];
-        const FitResult r = fit(c, s, start, fmin, fmax);
+        const FitResult r = fit(c, s, start);
         ++best.tried;
         if (!r.ok || !(r.chi2 >= 0)) continue;
         const int npts = 2 * r.points, k = int(start.size());
@@ -827,7 +832,9 @@ Run levenbergMarquardt(const Problem &P, QVector<double> u) {
                     chi = cn;
                     lambda = std::max(lambda / 10, 1e-12);
                     improved = true;
-                    if (rel < 1e-12) {
+                    // a tiny gain ends the fit only when the step was a full one: a step cut short by a large λ gains
+                    // little anywhere, also far from the minimum
+                    if (rel < 1e-12 && lambda <= 1e-2) {
                         run.u = u;
                         run.chi2 = chi;
                         run.ok = true;
@@ -844,7 +851,28 @@ Run levenbergMarquardt(const Problem &P, QVector<double> u) {
     run.u = u;
     run.chi2 = chi;
     run.ok = true;
-    run.converged = run.iterations < 500;
+    // at a minimum the full (Gauss-Newton) step has nothing left to gain; otherwise the search was stuck on its way
+    run.converged = run.iterations < 500 && [&] {
+        QVector<double> A(n * n), b(n), d(n), x;
+        QVector<double> JtJ(n * n, 0), Jtr(n, 0);
+        for (int i = 0; i < m; ++i)
+            for (int a = 0; a < n; ++a) {
+                Jtr[a] += J[i * n + a] * r[i];
+                for (int c = 0; c < n; ++c) JtJ[a * n + c] += J[i * n + a] * J[i * n + c];
+            }
+        double dmax = 0;
+        for (int a = 0; a < n; ++a) d[a] = std::sqrt(JtJ[a * n + a]), dmax = std::max(dmax, d[a]);
+        for (int a = 0; a < n; ++a) {   // a parameter at its limit has no slope: left out
+            const bool in = d[a] > 1e-7 * dmax;
+            b[a] = in ? -Jtr[a] / d[a] : 0;
+            for (int c = 0; c < n; ++c)
+                A[a * n + c] = a == c ? 1 + 1e-8 : in && d[c] > 1e-7 * dmax ? JtJ[a * n + c] / (d[a] * d[c]) : 0;
+        }
+        if (!solve(A, b, n, &x)) return false;
+        double gain = 0;
+        for (int a = 0; a < n; ++a) gain += b[a] * x[a];
+        return !(gain > 1e-4 * chi) || chi < 1e-16 * m;
+    }();
     return run;
 }
 }  // namespace
@@ -1310,8 +1338,10 @@ KkResult linKKused(const Spectrum &s, const Spectrum &all, const QVector<int> &s
     // Points that still fail: the same numbers of elements with the grid moved by a fraction of its spacing. An inductive
     // loop (a second sharp time constant, with a negative weight) measured with 5-6 points per decade otherwise fails by
     // up to 4 % without any error in it; moving the grid adds no element that could follow drift.
-    for (double shift : {0.0, 1.0 / 3, -1.0 / 3, 0.5}) {
-        for (int m = std::min(mStart, mStop); m <= mStop; ++m) {
+    // Last, 2.5 elements per decade even where that is more than one per three points (never more than one per two).
+    const int mLast = std::max(mStop, std::min(mMax, int(std::ceil(2.5 * decades))));
+    for (const auto &[shift, mTop] : {std::pair<double, int>{0.0, mStop}, {1.0 / 3, mStop}, {-1.0 / 3, mStop}, {0.5, mStop}, {0.0, mLast}}) {
+        for (int m = std::min(mStart, mStop); m <= mTop; ++m) {
             QVector<double> x;
             double mu = 1;
             if (!fitM(m, shift, &x, &mu)) break;
