@@ -3,6 +3,7 @@
 #include "core/g1010dev.h"
 #include "core/g1010enc.h"
 
+#include <QCoreApplication>
 #include <QElapsedTimer>
 #include <QDir>
 #include <QFileInfo>
@@ -20,7 +21,11 @@ namespace {
 // the test's settings in memory where the system has such a folder: every write otherwise waits for the disk
 struct SettingsInMemory {
     QTemporaryDir dir{(QFileInfo(QStringLiteral("/dev/shm")).isWritable() ? QStringLiteral("/dev/shm") : QDir::tempPath()) + QStringLiteral("/libreechem-test-XXXXXX")};
-    SettingsInMemory() { QSettings::setPath(QSettings::NativeFormat, QSettings::UserScope, dir.path()); }
+    SettingsInMemory() {   // in files on every system; without an organisation's name Windows keeps nothing, and says nothing
+        QSettings::setDefaultFormat(QSettings::IniFormat);
+        for (auto f : {QSettings::NativeFormat, QSettings::IniFormat}) QSettings::setPath(f, QSettings::UserScope, dir.path());
+        QCoreApplication::setOrganizationName(QStringLiteral("libreechem-test"));
+    }
 };
 using namespace echem::g1010;
 // a stand-in instrument: answers every request with code + 1, same tag and id; the identification record (0x0305)
