@@ -1,6 +1,7 @@
 #include "core/transients.h"
 
 #include "core/dta.h"
+#include "core/regress.h"
 
 #include <QFileInfo>
 #include <algorithm>
@@ -960,7 +961,7 @@ Result chargeDischarge(const GcdInput &in, GcdDetail *detail) {
         const int m = g.last - g.first + 1;
         auto charge = [&](const GcdSegment &x, bool energy) {
             QVector<double> y;
-            for (int k = 0; k < n; ++k) y << std::abs(c.i[k]) * (energy ? std::abs(c.v[k]) : 1.0);
+            for (int k = 0; k < n; ++k) y << std::abs(c.i[k]) * (energy ? c.v[k] : 1.0);
             double q = integrate(c.t, y, x.first, x.last);
             // each point stands for one sample interval: the one before it, or for the file's first point the one after
             // (without that the file's first charge lacks an interval and the first cycle's efficiency is over 100 %)
@@ -974,7 +975,17 @@ Result chargeDischarge(const GcdInput &in, GcdDetail *detail) {
             cy.qCharge = charge(d.segs[cy.charge], false);
             cy.eCharge = charge(d.segs[cy.charge], true);
             cy.ce = cy.qDischarge / cy.qCharge;
-            cy.ee = cy.eDischarge / cy.eCharge;
+            // against a reference electrode (potentials below 0 V) ∫VI dt is no stored energy
+            const GcdSegment &ch = d.segs[cy.charge];
+            double lo = INFINITY, hi = -INFINITY;
+            for (const GcdSegment *x : {&ch, &g})
+                for (int k = x->first; k <= x->last; ++k) lo = std::min(lo, c.v[k]), hi = std::max(hi, c.v[k]);
+            if (lo > -0.05 * (hi - lo) && cy.eCharge > 0) cy.ee = cy.eDischarge / cy.eCharge;
+            auto endError = [&](const GcdSegment &x) {   // one interval, evenly distributed
+                const int points = x.last - x.first;
+                return points > 0 ? 1 / (points * std::sqrt(12.0)) : 1.0;
+            };
+            cy.ceErr = std::hypot(endError(ch), endError(g));
         }
         Line l;
         if (m >= 5) {
@@ -993,9 +1004,27 @@ Result chargeDischarge(const GcdInput &in, GcdDetail *detail) {
         // point alone would include the discharge during the first sample interval)
         if (g.first > 0) {
             const double tPrev = c.t[g.first - 1], vPrev = c.v[g.first - 1], iPrev = c.i[g.first - 1];
-            const double vAt = std::isfinite(l.slope) && cy.linearity >= 0.98 ? l.intercept + l.slope * tPrev : c.v[g.first];
+            // the longest stretch from the switch on that is straight: all of a capacitor's discharge, the first part of
+            // a curved one
+            double vAt = c.v[g.first], vErr = 0;
+            int end = g.last;
+            const int from = m >= 8 ? g.first + 1 : g.first;
+            while (end - from >= 8 && rg::curved(c.t, c.v, from, end)) end = from + (end - from) * 2 / 3;
+            if (end - from >= 4) {
+                const rg::Line first = rg::fitLine(c.t, c.v, from, end);
+                vAt = first.at(tPrev);
+                // and what a bend hidden in the scatter could change: for a parabola the line over the whole stretch is off by
+                // 4/3 of its difference from the line over the first half
+                const rg::Line part = rg::fitLine(c.t, c.v, from, from + (end - from) / 2);
+                const double at = std::hypot(first.sd / std::sqrt(double(first.n)),
+                                             first.slopeErr * (0.5 * (c.t[from] + c.t[end]) - tPrev));
+                const double bend = end - from >= 8 ? std::abs(part.at(tPrev) - vAt) : 0;
+                vErr = std::sqrt(at * at + first.sd * first.sd + 16.0 / 9 * bend * bend);   // sd: the point before the switch
+                cy.esrFit = true;
+            }
             cy.irDrop = vPrev - vAt;
             const double di = std::abs(iPrev - c.i[g.first]);
+            cy.esrErr = di > 0 ? vErr / di : 0;
             cy.esr = di > 0 ? cy.irDrop / di : kNaN;
         }
         d.cycles << cy;
@@ -1129,19 +1158,25 @@ Result chargeDischarge(const GcdInput &in, GcdDetail *detail) {
                                    .arg(linear, 0, 'f', 3));
         }
         if (std::isfinite(last.esr)) {
-            r.values << Quantity{QStringLiteral("ESR (IR drop)"), QStringLiteral("Ω"), last.esr, 0};
-            if (!(last.linearity >= 0.98))
+            r.values << Quantity{QStringLiteral("ESR (IR drop)"), QStringLiteral("Ω"), last.esr, last.esrErr};
+            if (!last.esrFit)
                 r.findings << make(Finding::Note,
-                                   QStringLiteral("The IR drop is read at the first point after the switch (the discharge is not "
-                                                  "straight enough to extrapolate): it includes some discharge."),
+                                   QStringLiteral("The IR drop is read at the first point after the switch (too few points to "
+                                                  "extrapolate): it includes some discharge and has no uncertainty."),
                                    QStringLiteral("Sample faster around the switch, or take the resistance from an impedance spectrum."));
         }
         QVector<double> ces, ees;
+        double ceErr = 0;
         for (int k : good)
-            if (std::isfinite(d.cycles[k].ce)) ces << d.cycles[k].ce, ees << d.cycles[k].ee;
+            if (std::isfinite(d.cycles[k].ce)) ces << d.cycles[k].ce, ees << d.cycles[k].ee, ceErr = d.cycles[k].ceErr;
         if (!ces.isEmpty()) {
-            r.values << Quantity{QStringLiteral("Coulombic efficiency (last cycle)"), QStringLiteral("%"), ces.last() * 100, 0};
-            r.values << Quantity{QStringLiteral("Energy efficiency (last cycle)"), QStringLiteral("%"), ees.last() * 100, 0};
+            r.values << Quantity{QStringLiteral("Coulombic efficiency (last cycle)"), QStringLiteral("%"), ces.last() * 100, ces.last() * 100 * ceErr};
+            if (std::isfinite(ees.last()))
+                r.values << Quantity{QStringLiteral("Energy efficiency (last cycle)"), QStringLiteral("%"), ees.last() * 100, ees.last() * 100 * ceErr};
+            else
+                r.findings << make(Finding::Note,
+                                   QStringLiteral("No energy efficiency: the potential goes below 0 V. Against a reference electrode the "
+                                                  "energy depends on the choice of reference; it needs the voltage of the whole cell."));
             if (ces.last() > 1.05)
                 r.findings << make(Finding::Warning,
                                    QStringLiteral("More charge came out than went in (%1 %).").arg(ces.last() * 100, 0, 'f', 0),
@@ -1158,7 +1193,8 @@ Result chargeDischarge(const GcdInput &in, GcdDetail *detail) {
                                    QStringLiteral("Only %1 % of the charge came back: side reactions or leakage.").arg(ces.last() * 100, 0, 'f', 0),
                                    QStringLiteral("Lower the upper voltage limit or check the electrolyte's stability window."));
         }
-        if (std::isfinite(d.retention)) r.values << Quantity{QStringLiteral("Retention (last / first cycle)"), QStringLiteral("%"), d.retention * 100, 0};
+        if (std::isfinite(d.retention)) r.values << Quantity{QStringLiteral("Retention (last / first cycle)"), QStringLiteral("%"), d.retention * 100,
+                                 capacitive ? d.retention * 100 * std::hypot(last.capErr / last.cap, first.capErr / first.cap) : 0};
         r.values << Quantity{QStringLiteral("Cycles"), QString(), double(good.size()), 0};
         for (int k : good) {
             const GcdSegment &g = d.segs[d.cycles[k].discharge];

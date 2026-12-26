@@ -373,7 +373,7 @@ Result titration(const GittInput &in, GittDetail *detail) {
                     st.residual = use.inf, st.residualErr = use.infErr, st.fitFirst = a, st.fitLast = s.last;
                     if (L > 0) {
                         st.d = scale * L * L / (kPi * kPi * use.tau);
-                        st.dErr = st.d * st.slopeErr * use.tau;
+                        st.dErr = st.d * std::hypot(st.slopeErr * use.tau, 0.003);   // 0.3 %: the terms left out
                         st.early = c.t[a] - st.tStart < 0.9 * from * use.tau || st.dErr > 0.5 * st.d;
                     }
                 }

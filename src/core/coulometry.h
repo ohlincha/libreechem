@@ -25,7 +25,7 @@ struct AnsonInput {
 };
 struct AnsonFit {
     int first = -1, last = -1;            // indices into the curve
-    double slope = kNaN, slopeErr = 0, intercept = kNaN, interceptErr = 0, r2 = kNaN;   // C/s^½, C
+    double slope = kNaN, slopeErr = 0, intercept = kNaN, interceptErr = 0, r2 = kNaN, sd = 0;   // C/s^½, C
 };
 struct AnsonDetail {
     QVector<int> segStart;                // indices where the potential steps
@@ -36,6 +36,7 @@ struct AnsonDetail {
     AnsonFit forward, reverse, blankFit;
     bool integrated = false;              // Q from the current (no charge column)
     double d = kNaN, dErr = 0;            // cm²/s
+    double residual = 0, residualErr = 0;  // A, the blank's constant current (0: not significant)
     double qdl = kNaN, qdlErr = 0;
     QString qdlFrom;
     double qAds = kNaN, qAdsErr = 0;      // C
