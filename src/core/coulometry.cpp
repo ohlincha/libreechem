@@ -39,11 +39,27 @@ QVector<double> chargeFrom(const CoulometryData &dd, int start, double t0, bool 
     *integrated = true;
     double acc = 0;
     for (int k = start; k < n; ++k) {
-        if (k == start) acc += c.i[k] * (c.t[k] - t0);   // nothing is known before the first sample
+        // each sample stands for one interval, half before and half after it: also the first after the step, whose half
+        // interval before it is all that is counted there (a whole one counted the spike of the double layer 1.5 times)
+        if (k == start) acc += 0.5 * c.i[k] * (c.t[k] - t0);
         else acc += 0.5 * (c.i[k] + c.i[k - 1]) * (c.t[k] - c.t[k - 1]);
         q[k] = acc;
     }
     return q;
+}
+
+// which segment is the forward step: a first segment that passes little charge is a pre-step
+int forwardStep(const CoulometryData &dd, const QVector<int> &seg) {
+    if (seg.size() != 2) return seg.size() >= 3 ? 1 : 0;
+    bool dummy = false;
+    const QVector<double> q0 = chargeFrom(dd, 0, dd.curve.t[0], &dummy);
+    const double qa = std::abs(q0[seg[1] - 1] - q0[0]), qb = std::abs(q0.last() - q0[seg[1] - 1]);
+    return qa < 0.2 * qb ? 1 : 0;
+}
+double stepStart(const Curve &c, int a) {
+    if (a > 0) return c.t[a - 1];
+    const double dt = c.t[1] - c.t[0];
+    return c.t[0] >= 0 && c.t[0] <= 1.5 * dt ? 0 : c.t[0] - dt;
 }
 
 AnsonFit fitStretch(const QVector<double> &x, const QVector<double> &y, int a, int b) {
@@ -57,7 +73,7 @@ AnsonFit fitStretch(const QVector<double> &x, const QVector<double> &y, int a, i
         return f;
     const rg::Line l = rg::fitLine(x, y, i0, i1);
     f.first = i0, f.last = i1;
-    f.slope = l.slope, f.slopeErr = l.slopeErr, f.intercept = l.intercept, f.interceptErr = l.interceptErr, f.r2 = l.r2;
+    f.slope = l.slope, f.slopeErr = l.slopeErr, f.intercept = l.intercept, f.interceptErr = l.interceptErr, f.r2 = l.r2, f.sd = l.sd;
     return f;
 }
 }  // namespace
@@ -100,22 +116,10 @@ Result chronocoulometry(const AnsonInput &in, AnsonDetail *detail) {
     d.segStart = segments(c);
     const int ns = int(d.segStart.size());
     auto segEnd = [&](int s) { return s + 1 < ns ? d.segStart[s + 1] - 1 : n - 1; };
-    // which segment is the forward step: a short or quiet first segment is the pre-step
-    d.fwd = 0;
-    if (ns >= 3) d.fwd = 1;
-    else if (ns == 2) {
-        bool dummy = false;
-        const QVector<double> q0 = chargeFrom(in.data, 0, c.t[0], &dummy);
-        const double qa = std::abs(q0[segEnd(0)]), qb = std::abs(q0[n - 1] - q0[segEnd(0)]);
-        d.fwd = qa < 0.2 * qb ? 1 : 0;
-    }
+    d.fwd = forwardStep(in.data, d.segStart);
     if (d.fwd + 1 < ns) d.rev = d.fwd + 1;
     const int a = d.segStart[d.fwd], b = segEnd(d.fwd);
-    if (d.fwd > 0) d.t0 = c.t[a - 1];
-    else {
-        const double dt = n > 1 ? c.t[1] - c.t[0] : 0;
-        d.t0 = c.t[0] >= 0 && c.t[0] <= 1.5 * dt ? 0 : c.t[0] - dt;
-    }
+    d.t0 = stepStart(c, a);
     d.tau = c.t[b] - d.t0;
     d.q = chargeFrom(in.data, a, d.t0, &d.integrated);
     d.x.fill(kNaN, n);
@@ -125,6 +129,32 @@ Result chronocoulometry(const AnsonInput &in, AnsonDetail *detail) {
     for (int k = a; k <= b; ++k) {
         const double t = c.t[k] - d.t0;
         if (t > 0) d.x[k] = std::sqrt(t), d.y[k] = d.q[k];
+    }
+    // the blank: Qdl and a residual current (linear in t), or a trace of reactant (linear in t^½), whichever fits better
+    if (in.blank.curve.t.size() >= 10 && !in.blank.curve.meta.aborted) {
+        const Curve &bc = in.blank.curve;
+        const QVector<int> bs = segments(bc);
+        const int bf = forwardStep(in.blank, bs), ba = bs[bf], bb = bf + 1 < bs.size() ? bs[bf + 1] - 1 : int(bc.t.size()) - 1;
+        const double bt0 = stepStart(bc, ba);
+        bool integ = false;
+        const QVector<double> bq = chargeFrom(in.blank, ba, bt0, &integ);
+        QVector<double> bt(bc.t.size(), kNaN), bx(bc.t.size(), kNaN);
+        for (int k = ba; k <= bb; ++k)
+            if (bc.t[k] > bt0) bt[k] = bc.t[k] - bt0, bx[k] = std::sqrt(bt[k]);
+        const int from = ba + std::max(2, (bb - ba + 1) / 50);   // after the double layer has charged
+        if (bb - from >= 5) {
+            const rg::Line lt = rg::fitLine(bt, bq, from, bb), lx = rg::fitLine(bx, bq, from, bb);
+            const bool linear = lt.sd <= lx.sd;
+            const rg::Line &l = linear ? lt : lx;
+            d.blankFit.first = from, d.blankFit.last = bb, d.blankFit.r2 = l.r2;
+            d.blankFit.slope = l.slope, d.blankFit.slopeErr = l.slopeErr, d.blankFit.intercept = l.intercept;
+            // where the two cannot be told apart their difference is part of the uncertainty
+            const bool alike = std::min(lt.sd, lx.sd) > 0.97 * std::max(lt.sd, lx.sd);
+            d.blankFit.interceptErr = std::hypot(std::hypot(l.interceptErr, ba > 0 && !integ ? l.sd : 0), alike ? 0.5 * (lt.intercept - lx.intercept) : 0);
+            if (linear && std::abs(l.slope) > 3 * l.slopeErr) d.residual = l.slope, d.residualErr = l.slopeErr;
+        }
+        if (d.residual != 0)   // the same current flows with the reactant present
+            for (int k = a; k <= b; ++k) d.y[k] -= d.residual * (c.t[k] - d.t0);
     }
     d.forward = fitStretch(d.x, d.y, a, b);
     if (d.forward.first < 0 || !std::isfinite(d.forward.slope) || d.forward.slope == 0) {
@@ -149,6 +179,22 @@ Result chronocoulometry(const AnsonInput &in, AnsonDetail *detail) {
         }
         d.reverse = fitStretch(d.xr, d.yr, ra, rb);
     }
+    // charges are read against one point, the last before the step: its scatter shifts the whole line
+    if (!d.integrated && d.fwd > 0) d.forward.interceptErr = std::hypot(d.forward.interceptErr, d.forward.sd);
+    if (!d.integrated && d.reverse.first >= 0) d.reverse.interceptErr = std::hypot(d.reverse.interceptErr, d.reverse.sd);
+    // integrated current: the charge between a step and its first sample is seen only as that sample's current, which for
+    // a current falling as t^-½ misses half of its slope × Δt^½
+    if (d.integrated) {
+        d.forward.interceptErr = std::hypot(d.forward.interceptErr, 0.5 * std::abs(d.forward.slope) * std::sqrt(c.t[a] - d.t0));
+        // and a sample may stand for its instant or for the interval before it: half an interval in t
+        QVector<double> xs = d.x;
+        for (int k = a; k <= b; ++k) xs[k] = std::sqrt(std::max(0.0, c.t[k] - d.t0 - 0.5 * (c.t[a] - d.t0)));
+        d.forward.slopeErr = std::hypot(d.forward.slopeErr, rg::fitLine(xs, d.y, d.forward.first, d.forward.last).slope - d.forward.slope);
+        if (d.reverse.first >= 0) {
+            const int ra = d.segStart[d.rev];
+            d.reverse.interceptErr = std::hypot(d.reverse.interceptErr, 0.5 * std::abs(d.reverse.slope) * std::sqrt(c.t[ra] - c.t[ra - 1]));
+        }
+    }
     // the double-layer charge: reverse intercept, blank, or entered
     const double mismatch = d.reverse.first >= 0 ? std::abs(d.reverse.slope / d.forward.slope - 1) : INFINITY;
     if (d.reverse.first >= 0 && !(mismatch <= 0.1))
@@ -156,33 +202,17 @@ Result chronocoulometry(const AnsonInput &in, AnsonDetail *detail) {
     if (std::isfinite(in.qdl)) {
         d.qdl = sgn * std::abs(in.qdl);
         d.qdlFrom = QStringLiteral("the value entered");
-    } else if (in.blank.curve.t.size() >= 10 && !in.blank.curve.meta.aborted) {
-        // the blank's charge at the forward step's end, measured the same way
-        const Curve &bc = in.blank.curve;
-        const QVector<int> bs = segments(bc);
-        const int bf = bs.size() >= 3 ? 1 : 0;
-        const int ba = bs[std::min<int>(bf, bs.size() - 1)];
-        const int bb = bf + 1 < bs.size() ? bs[bf + 1] - 1 : int(bc.t.size()) - 1;
-        bool integ = false;
-        const double dt = bc.t[1] - bc.t[0];
-        const double bt0 = ba > 0 ? bc.t[ba - 1] : bc.t[0] >= 0 && bc.t[0] <= 1.5 * dt ? 0 : bc.t[0] - dt;
-        const QVector<double> bq = chargeFrom(in.blank, ba, bt0, &integ);
-        QVector<double> bx(bc.t.size(), kNaN), by(bc.t.size(), kNaN);
-        for (int k = ba; k <= bb; ++k)
-            if (bc.t[k] - bt0 > 0) bx[k] = std::sqrt(bc.t[k] - bt0), by[k] = bq[k];
-        d.blankFit = fitStretch(bx, by, ba, bb);
-        if (d.blankFit.first >= 0) {
-            d.qdl = d.blankFit.intercept, d.qdlErr = d.blankFit.interceptErr;
-            d.qdlFrom = QStringLiteral("the blank's intercept");
-        } else {
-            d.qdl = bq[bb], d.qdlErr = 0;
-            d.qdlFrom = QStringLiteral("the blank's charge at the end of the step");
-        }
+    } else if (d.blankFit.first >= 0) {
+        d.qdl = d.blankFit.intercept, d.qdlErr = d.blankFit.interceptErr;
+        d.qdlFrom = QStringLiteral("the blank's intercept");
     } else if (mismatch <= 0.1) {
         d.qdl = d.reverse.intercept;
         d.qdlErr = d.reverse.interceptErr;
         d.qdlFrom = QStringLiteral("the reverse step's intercept");
     }
+    if (d.residual != 0)
+        r.findings << make(Finding::Note, QStringLiteral("The blank carries a residual current of %1 µA; its charge is subtracted.")
+                                              .arg(d.residual * 1e6, 0, 'g', 3));
     // diffusion coefficient
     if (in.electrons > 0 && in.concMolL > 0 && area > 0) {
         const double k = 2 * in.electrons * kFaraday * area * in.concMolL * 1e-3 / std::sqrt(kPi);   // C/s^½ per √(cm²/s)

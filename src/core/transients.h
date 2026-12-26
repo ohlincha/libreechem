@@ -88,8 +88,10 @@ struct GcdCycle {
     double cap = kNaN, capErr = 0;       // F, from the slope of the discharge after the IR drop
     double capIntegral = kNaN;           // F, I·Δt/ΔV over the discharge after the IR drop
     double linearity = kNaN;             // r² of the discharge's straight-line fit
-    double irDrop = kNaN, esr = kNaN;    // V, Ω
-    double ce = kNaN, ee = kNaN;         // coulombic and energy efficiency (0..1)
+    double irDrop = kNaN, esr = kNaN, esrErr = 0;    // V, Ω
+    bool esrFit = false;                 // extrapolated from a straight stretch (else the first point)
+    double ce = kNaN, ee = kNaN;         // coulombic and energy efficiency (0..1); no energy efficiency (NaN) below 0 V
+    double ceErr = 0;                    // relative, of both: each step's ends are known to a sample interval
 };
 struct GcdSegment {
     int first = 0, last = 0;

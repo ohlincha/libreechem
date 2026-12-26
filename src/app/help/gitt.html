@@ -7,26 +7,36 @@ which.</p>
 <li>GITT: pulses short against the diffusion time (τ ≪ L²/D), e.g. 10–30 min at C/20 for battery electrodes; rests
 until the potential drifts less than about 1 mV/h.</li>
 <li>PITT: steps of 5–10 mV, held until the current is near zero.</li>
-<li>Enter the active mass, molar mass and molar volume of the host and the electrode area, or the diffusion length
-(e.g. the particle radius) directly.</li>
+<li>Enter the active mass, molar mass and molar volume of the host and the electrode area, or choose the geometry and enter the film's thickness (slab, one face blocked) or the particle's radius (sphere).</li>
 </ul>
 <h3>Calculation</h3>
 <p>GITT, Weppner and Huggins [1]: D = (4/πτ)·(m V<sub>M</sub>/(M S))²·(ΔE<sub>s</sub>/ΔE<sub>t</sub>)², with
 ΔE<sub>s</sub> the change of the relaxed potential over the pulse and ΔE<sub>t</sub> the change during the pulse less
 the iR step. Also from the slope of E against t<sup>½</sup> in the pulse: D = (4/π)·L²·(ΔE<sub>s</sub>/(τ·
-dE/dt<sup>½</sup>))², which does not need the end of the pulse to be in the short-time regime. PITT, Wen et al. [2]:
-at long times ln I falls with slope −π²D/(4L²). The median over the pulses is reported with its spread.</p>
+dE/dt<sup>½</sup>))², which does not need the end of the pulse to be in the short-time regime. The length <i>m V<sub>M</sub>/(M S)</i> is the volume per area through which the
+ions enter: a film's thickness, or <i>r</i>/3 for spheres of radius <i>r</i>. For a sphere <i>E</i> is not straight in
+t<sup>½</sup>; the program uses the solution for a constant flux into a sphere [3] in its place, and takes θ =
+<i>Dτ/r²</i> from ΔE<sub>t</sub>/ΔE<sub>s</sub> = [3θ + 1/5 − 2Σ exp(−α²θ)/α²]/(3θ), tan α = α. How GITT data depend on
+the particles' shape and size: [4]. A pulse starts at the last point of the rest; when that lies more than 1.5 sample
+intervals before the pulse's first point, the start is taken one interval before the first point.</p>
+<p>PITT, Wen et al. [2]: at long times the current falls as exp(−π²<i>Dt</i>/(4<i>L</i>²)) in a slab, as
+exp(−π²<i>Dt</i>/<i>r</i>²) in a sphere [3]. A constant residual current is fitted with it when it is larger than three times
+its uncertainty. The median over the pulses is reported with its spread.</p>
 <h3>What is checked</h3>
 <ul>
 <li>Relaxation: the potential at the end of each rest must have settled; unrelaxed pulses are left out.</li>
-<li>The potential is straight in t<sup>½</sup> from the start of the pulse; τD/L² below 0.1 (short-time condition).</li>
+<li>The potential is straight in t<sup>½</sup> from the start of the pulse; τD/L² (for a sphere τD/r²) below 0.1 (short-time condition).</li>
 <li>Plateaus (|ΔE<sub>s</sub>| below 1 mV, two-phase regions) give no meaningful D and are left out.</li>
-<li>PITT: the straight part of ln I lies at long times.</li>
+<li>PITT: the current ends as one exponential, and the step lasts long enough to see it.</li>
 </ul>
 <p>The core of this analysis takes a plain time–current–potential record, so LibreCycler can use it for cycler data.</p>
 <h3>References</h3>
 <p>[1] W. Weppner, R. A. Huggins, Determination of the kinetic parameters of mixed-conducting electrodes and application
 to the system Li<sub>3</sub>Sb, <i>J. Electrochem. Soc.</i> 124 (1977) 1569.<br>
 [2] C. J. Wen, B. A. Boukamp, R. A. Huggins, W. Weppner, Thermodynamic and mass transport properties of “LiAl”,
-<i>J. Electrochem. Soc.</i> 126 (1979) 2258.</p>
+<i>J. Electrochem. Soc.</i> 126 (1979) 2258.<br>
+[3] J. Crank, <i>The Mathematics of Diffusion</i>, 2nd ed., Clarendon Press, Oxford, 1975, ch. 6 (sphere).<br>
+[4] J. S. Horner, G. Whang, D. S. Ashby, I. V. Kolesnichenko, T. N. Lambert, B. S. Dunn, A. A. Talin, S. A. Roberts,
+Electrochemical modeling of GITT measurements for improved solid-state diffusion coefficient evaluation, <i>ACS Appl.
+Energy Mater.</i> 4 (2021) 11460, doi:10.1021/acsaem.1c02218.</p>
 <p class="see">What each source is used for: <a href="references.html#transients">References</a>.</p>

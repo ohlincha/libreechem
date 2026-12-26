@@ -272,7 +272,7 @@ Page::Page(QWidget *parent) : QWidget(parent) {
 
 // the step's label names its controls for libreechem-cli; several fields in one step: a name for each
 static void nameStep(QWidget *field, const QString &label, const QStringList &names) {
-    const QString own = WindowCommands::slug(label);
+    const QString own = names.size() == 1 ? names.first() : WindowCommands::slug(label);   // one name: kept when the label changed
     QList<QWidget *> parts;
     const QList<QWidget *> all = QList<QWidget *>{field} + field->findChildren<QWidget *>();
     for (QWidget *w : all) {
