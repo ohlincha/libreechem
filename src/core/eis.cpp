@@ -1339,20 +1339,26 @@ KkResult linKKused(const Spectrum &s, const Spectrum &all, const QVector<int> &s
     // loop (a second sharp time constant, with a negative weight) measured with 5-6 points per decade otherwise fails by
     // up to 4 % without any error in it; moving the grid adds no element that could follow drift.
     // Last, 2.5 elements per decade even where that is more than one per three points (never more than one per two).
+    double plain = 0;   // the mean residual with the grid in its usual place
     const int mLast = std::max(mStop, std::min(mMax, int(std::ceil(2.5 * decades))));
     for (const auto &[shift, mTop] : {std::pair<double, int>{0.0, mStop}, {1.0 / 3, mStop}, {-1.0 / 3, mStop}, {0.5, mStop}, {0.0, mLast}}) {
+        const bool first = !have;
         for (int m = std::min(mStart, mStop); m <= mTop; ++m) {
             QVector<double> x;
             double mu = 1;
             if (!fitM(m, shift, &x, &mu)) break;
             KkResult r = residuals(m, shift, x);
             r.mu = mu;
+            // a moved grid counts only when it settles the matter: no point fails and the mean residual falls to less than
+            // half. Drift and noise fall by little, whatever the grid
+            if (!first && !(r.bad == int(strays.size()) && r.meanAbs < 0.5 * plain)) continue;
             if (r.ok && (!have || r.bad < out.bad || (r.bad == out.bad && r.meanAbs < out.meanAbs))) {
                 out = r;
                 have = true;
             }
         }
-        if (have && out.bad == int(strays.size())) break;
+        if (!have || out.bad == int(strays.size())) break;
+        if (first) plain = out.meanAbs;
     }
     if (!std::isfinite(out.meanAbs)) out.ok = false;
     return out;
