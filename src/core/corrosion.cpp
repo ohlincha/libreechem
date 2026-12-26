@@ -735,7 +735,7 @@ Result tafel(const TafelInput &in, TafelDetail *detail) {
             auto close = [&]() {
                 if (!count) return;
                 const double mean = sum / count;
-                worst = std::max(worst, std::abs(mean) / std::max(0.03, 3 * noise / std::sqrt(count)));
+                worst = std::max(worst, std::abs(mean) / std::max(0.03, 3 * (1 + 2 / std::sqrt(m)) * noise / std::sqrt(count)));
                 between += count * mean * mean, ++nb;
             };
             QVector<int> o;
@@ -827,7 +827,7 @@ Result tafel(const TafelInput &in, TafelDetail *detail) {
                            d.rho > 0 ? QStringLiteral("The cathodic current levels off at %1: diffusion limits it (often oxygen reduction). %2; "
                                                       "B and Rp include the diffusion.")
                                            .arg(withUnit(d.icorr * (1 + d.rho) / d.rho, QStringLiteral("A/cm²")),
-                                                d.bcErr < 0.4 * d.bc && !noSlope(d.bc) ? QStringLiteral("βc is that of the reaction before the limit")
+                                                d.bcErr < 0.3 * d.bc && !noSlope(d.bc) ? QStringLiteral("βc is that of the reaction before the limit")
                                                                                        : QStringLiteral("this curve does not fix βc"))
                            : fit.kind == CorrFit::Plain
                                ? QStringLiteral("The cathodic current hardly rises with the potential: diffusion limits it (often oxygen reduction). "
@@ -903,7 +903,7 @@ Result tafel(const TafelInput &in, TafelDetail *detail) {
                            QStringLiteral("The curve is not simple Butler–Volmer kinetics (diffusion, passivation or iR). Treat "
                                           "icorr as an estimate within a factor of a few."));
     // a slope is given only when the curve fixes it
-    const bool baFlat = useBv && fit.p[2] + 2 * fit.err(2) < 1 / 0.4, baKnown = baErr < 0.4 * ba && !baFlat, bcFlat = useBv && noSlope(bc), bcKnown = bcErr < 0.4 * bc && !bcFlat;
+    const bool baFlat = useBv && fit.p[2] + 2 * fit.err(2) < 1 / 0.4, baKnown = baErr < 0.3 * ba && !baFlat, bcFlat = useBv && noSlope(bc), bcKnown = bcErr < 0.3 * bc && !bcFlat;
     if (baFlat)
         r.findings << make(Finding::Warning, QStringLiteral("The anodic current hardly rises with the potential: the metal is passive at Ecorr. icorr is the "
                                                             "passive current; there is no anodic Tafel slope."),
