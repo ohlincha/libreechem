@@ -478,7 +478,7 @@ Result chronoamperometry(const CaInput &in, CaDetail *detail) {
     if (area > 0)
         r.values << scaled(QStringLiteral("Current density at the end"), d.iss / area, d.issErr / area, QStringLiteral("A/cm²"));
     r.values << scaled(QStringLiteral("Charge passed"), d.charge, 0, QStringLiteral("C"));
-    if (std::isfinite(d.driftPerHour) && !tiny) r.values << Quantity{QStringLiteral("Drift at the end"), QStringLiteral("%/h"), d.driftPerHour * 100, 0};
+    if (std::isfinite(d.driftPerHour) && !tiny) r.values << Quantity{QStringLiteral("Current drift at the end of the hold"), QStringLiteral("%/h"), d.driftPerHour * 100, 0};
     if (std::isfinite(d.tau)) r.values << Quantity{QStringLiteral("Decay time constant τ"), QStringLiteral("s"), d.tau, d.tauErr};
     if (std::isfinite(d.d)) r.values << Quantity{QStringLiteral("Diffusion coefficient (Cottrell)"), QStringLiteral("cm²/s"), d.d, d.dErr};
     return done();
@@ -655,7 +655,7 @@ Result galvanostatic(const CpInput &in, CpDetail *detail) {
                                    QStringLiteral("Read the resistance from an impedance spectrum instead."));
         }
         r.values << Quantity{QStringLiteral("Resistance"), QStringLiteral("Ω"), d.r, d.rErr};
-        if (area > 0) r.values << Quantity{QStringLiteral("Area-specific resistance"), QStringLiteral("Ω·cm²"), d.r * area, d.rErr * area};
+        if (area > 0) r.values << Quantity{QStringLiteral("Resistance × geometric area"), QStringLiteral("Ω·cm²"), d.r * area, d.rErr * area};
         r.values << scaled(QStringLiteral("Voltage offset"), d.offset, 0, QStringLiteral("V"));
         return done();
     }
@@ -1104,7 +1104,7 @@ Result chargeDischarge(const GcdInput &in, GcdDetail *detail) {
             for (int k : good) caps << d.cycles[k].cap;
             const double cap = last.cap;
             d.retention = good.size() > 1 ? last.cap / first.cap : kNaN;
-            r.values << Quantity{QStringLiteral("Capacitance (last cycle)"), QStringLiteral("F"), cap, last.capErr};
+            r.values << Quantity{QStringLiteral("Cell capacitance (last cycle)"), QStringLiteral("F"), cap, last.capErr};
             if (mass > 0)
                 r.values << Quantity{QStringLiteral("Specific capacitance (cell)"), QStringLiteral("F/g"), cap / mass, last.capErr / mass};
             r.findings << make(Finding::Note,
@@ -1122,7 +1122,7 @@ Result chargeDischarge(const GcdInput &in, GcdDetail *detail) {
             d.retention = good.size() > 1 ? last.qDischarge / first.qDischarge : kNaN;
             r.values << Quantity{QStringLiteral("Discharge capacity (last cycle)"), QStringLiteral("mAh"), last.qDischarge / 3.6, 0};
             if (mass > 0)
-                r.values << Quantity{QStringLiteral("Specific capacity"), QStringLiteral("mAh/g"), last.qDischarge / 3.6 / mass, 0};
+                r.values << Quantity{QStringLiteral("Specific discharge capacity (last cycle)"), QStringLiteral("mAh/g"), last.qDischarge / 3.6 / mass, 0};
             r.findings << make(Finding::Note,
                                QStringLiteral("The discharge is not a straight line (r² = %1): battery-like or pseudocapacitive. "
                                               "The capacity is given; a capacitance from such a curve means little.")
@@ -1176,7 +1176,7 @@ Result chargeDischarge(const GcdInput &in, GcdDetail *detail) {
         const bool main = r.values.isEmpty();
         r.values << Quantity{QStringLiteral("Voltage retention"), QStringLiteral("%"), d.vRetention * 100, 0};
         r.values << Quantity{QStringLiteral("Voltage after the rest"), QStringLiteral("V"), d.vEnd, 0};
-        r.values << Quantity{QStringLiteral("Rest time"), QStringLiteral("h"), d.restS / 3600, 0};
+        r.values << Quantity{QStringLiteral("Length of the rest"), QStringLiteral("h"), d.restS / 3600, 0};
         if (std::isfinite(d.dropPerHour)) r.values << Quantity{QStringLiteral("Voltage drop, first hour"), QStringLiteral("mV/h"), d.dropPerHour * 1e3, 0};
         if (std::isfinite(d.leakage)) r.values << scaled(QStringLiteral("Leakage current (end of hold)"), d.leakage, 0, QStringLiteral("A"));
         if (d.restS < 3600)

@@ -268,6 +268,8 @@ MainWindow::MainWindow() {
     logo->setPixmap(QPixmap(QStringLiteral(":/icon.png")).scaled(28, 28, Qt::KeepAspectRatio, Qt::SmoothTransformation));
     auto *brand = new QLabel(QStringLiteral("LibreEchem"), bar);
     brand->setProperty("role", "brand");
+    brand->setObjectName(QStringLiteral("brand"));
+    brand->setMinimumWidth(1);   // hidden on a narrow window (resizeEvent)
     instrumentBox_ = new InstrumentMenu({{k1010, QStringLiteral("Gamry 1010E")}}, bar);
     instrumentBox_->chosen = [this](const QString &, const QString &) {
         if (runner_ && runner_->running()) return false;
@@ -291,7 +293,6 @@ MainWindow::MainWindow() {
     sim_->setObjectName(QStringLiteral("simBanner"));
     hl->addWidget(logo);
     hl->addWidget(brand);
-    hl->addSpacing(10);
     // the instrument and Connect at the top left, in view on every page; Connect only for an instrument
     hl->addWidget(instrumentBox_);
     hl->addWidget(connect_);
@@ -623,8 +624,13 @@ void MainWindow::connectSimulator() {
     if (!setPractice(true).isEmpty()) return;
     // the cell follows the method (set when the run starts)
     inst_ = std::make_shared<echem::SimInstrument>(echem::SimInstrument::TestCell, speed_);
-    echem::traffic('.', QStringLiteral("connected to the simulator (%1× speed)").arg(speed_));
+    echem::traffic('.', QStringLiteral("practice run connected (%1× speed)").arg(speed_));
     updateHeader();
+}
+
+void MainWindow::resizeEvent(QResizeEvent *e) {
+    if (auto *b = findChild<QLabel *>(QStringLiteral("brand"))) b->setVisible(e->size().width() >= 1070);
+    QMainWindow::resizeEvent(e);
 }
 
 void MainWindow::changeEvent(QEvent *e) {
@@ -874,6 +880,7 @@ void MainWindow::refresh() {
         if (!v.tableHeaders.isEmpty()) {
             if (nt == tables_.size()) {
                 auto *t = new QTableWidget(tabs_);
+                nameCommand(t, QStringLiteral("results-values-%1").arg(nt + 1).toUtf8().constData());
                 t->verticalHeader()->hide();
                 t->setEditTriggers(QAbstractItemView::NoEditTriggers);
                 t->setSelectionMode(QAbstractItemView::ContiguousSelection);

@@ -206,7 +206,7 @@ Result doubleLayerCapacitance(const CdlInput &in, CdlDetail *detail) {
     }
     r.values << scaled(QStringLiteral("Anodic slope"), d.slopeA, la.slopeErr, QStringLiteral("F"));
     r.values << scaled(QStringLiteral("Cathodic slope"), d.slopeC, lc.slopeErr, QStringLiteral("F"));
-    r.values << Quantity{QStringLiteral("Read at"), QStringLiteral("V"), d.eMid, 0};
+    r.values << Quantity{QStringLiteral("Current read at potential"), QStringLiteral("V"), d.eMid, 0};
     return done();
 }
 

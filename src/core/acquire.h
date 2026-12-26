@@ -121,7 +121,7 @@ SettleState settleState(const QVector<Point> &pts, double limitMvPerMin);
 class Instrument {
 public:
     virtual ~Instrument() = default;
-    virtual QString name() const = 0;          // shown in the window, e.g. "Simulator: sodium symmetric cell"
+    virtual QString name() const = 0;          // shown in the window, e.g. "Practice run: sodium cell"
     virtual bool simulated() const = 0;
     // runs one step; potentials with vsOcp are against ocp (V). Calls onPoint for every point; returns false with
     // *error set on a fault, or when stopped (then *error is empty).

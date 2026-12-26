@@ -82,6 +82,7 @@ private slots:
     void initTestCase() {
         QStandardPaths::setTestModeEnabled(true);
         QCoreApplication::setOrganizationName("libreechem-test-commands");
+        QSettings().clear();
         qputenv("LIBRE_SIMULATED_THERMOMETER", "1");   // no device is opened
         qputenv("LIBREECHEM_DATA", dir_.path().toUtf8());
         socket_ = QStringLiteral("libreechem-commands-%1").arg(QCoreApplication::applicationPid());

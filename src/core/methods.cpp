@@ -970,7 +970,7 @@ Result bruceVincent(const BruceVincentInput &in, BruceVincentDetail *detail) {
     {
         const QDateTime b = startOf(in.before.meta), c = startOf(ca.meta), a = startOf(in.after.meta);
         // a simulated run is written faster than its own time: its clock times say nothing about the gaps
-        const bool clockKnown = !ca.meta.settings.value(QStringLiteral("PSTAT")).contains(QLatin1String("Simulator"));
+        const bool clockKnown = !ca.meta.settings.value(QStringLiteral("PSTAT")).contains(QRegularExpression(QStringLiteral("Simulator|Practice run")));
         if (clockKnown && b.isValid() && c.isValid() && a.isValid() && !ca.t.isEmpty()) {
             const double runS = ca.t.last() - ca.t.first();
             // the spectrum before takes its own time: the gap is from its end
@@ -1340,7 +1340,7 @@ Result bruceVincent(const BruceVincentInput &in, BruceVincentDetail *detail) {
                        QStringLiteral("The Bruce–Vincent value assumes an ideal (dilute) electrolyte. For liquid electrolytes "
                                       "near 1 M it is a 'current fraction', comparable only with values measured the same way."));
     r.values << Quantity{QStringLiteral("Transference number t₊"), QString(), t, tErr};
-    r.values << Quantity{QStringLiteral("ΔV"), QStringLiteral("mV"), d.dV * 1e3, 0};
+    r.values << Quantity{QStringLiteral("Polarisation voltage ΔV"), QStringLiteral("mV"), d.dV * 1e3, 0};
     r.values << Quantity{QStringLiteral("Initial current I₀"), QStringLiteral("µA"), d.i0 * 1e6, 0};
     r.values << Quantity{QStringLiteral("Steady current Iₛₛ"), QStringLiteral("µA"), d.iss * 1e6, 0};
     r.values << Quantity{QStringLiteral("Interface resistance Rᵢ, before"), QStringLiteral("Ω"), d.ri0, ri0Err};
@@ -1614,7 +1614,7 @@ Result resistorCheckDc(const Curve &c, double R, double tol, QVector<RangeCheck>
                                QStringLiteral("The line misses zero by %1 mV (offset).").arg(-all.intercept * rMeas * 1e3, 0, 'f', 1));
     }
     r.values << Quantity{QStringLiteral("Measured resistance"), QStringLiteral("Ω"), rMeas, 0};
-    r.values << Quantity{QStringLiteral("Deviation"), QStringLiteral("%"), (rMeas / R - 1) * 100, 0};
+    r.values << Quantity{QStringLiteral("Deviation from the resistor's nominal value"), QStringLiteral("%"), (rMeas / R - 1) * 100, 0};
     return r;
 }
 
@@ -1689,7 +1689,7 @@ Result dummyCellCheckAc(const EisData &e, double r0, double r1, double c1, doubl
     }
     const double apex = 1 / (2 * M_PI * f.params[1].value * f.params[2].value);
     r.values << Quantity{QStringLiteral("Arc top frequency"), QStringLiteral("Hz"), apex, 0}
-             << Quantity{QStringLiteral("Fit mean deviation"), QStringLiteral("%"), f.meanError * 100, 0};
+             << Quantity{QStringLiteral("Mean deviation of the fit from the data"), QStringLiteral("%"), f.meanError * 100, 0};
     if (pass)
         r.findings << make(Finding::Note,
                            QStringLiteral("Pass: R0, R1 within %1 %, C1 within %2 % of the dummy cell's values; the fit is within %3 % "

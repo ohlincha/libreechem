@@ -78,7 +78,7 @@ libreechem-cli --remote COMMAND      # drives the open LibreEchem window (Settin
 | | Tried | Not yet |
 |---|---|---|
 | Interface 1010E | First runs on the instrument | Linear sweep and pulse methods are not available on it |
-| Analysis | Gamry files, public sample files, the simulator | |
+| Analysis | Gamry files, public sample files, a practice run | |
 | USB thermometer | A real sensor on Linux | Windows, macOS |
 | Thermocouple reader (7403) | | Against known temperatures: compare it first |
 

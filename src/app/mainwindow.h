@@ -87,6 +87,7 @@ private:
     QPushButton *compare_, *copy_, *save_, *clear_;
 
     // acquisition
+    void resizeEvent(QResizeEvent *e) override;
     void changeEvent(QEvent *e) override;   // the theme changed: the drawn dot of the button
     void updateHeader();
     void runFinished(bool completed, const QString &error);

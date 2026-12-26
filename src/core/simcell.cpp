@@ -60,17 +60,17 @@ SimInstrument::SimInstrument(Cell cell, double speed) : m_cell(cell), m_speed(sp
 
 QString SimInstrument::name() const {
     switch (m_cell) {
-    case TestCell: return QStringLiteral("Simulator: test cell");
-    case BlockingCell: return QStringLiteral("Simulator: blocking cell");
-    case SodiumCell: return QStringLiteral("Simulator: sodium cell");
-    case RedoxCell: return QStringLiteral("Simulator: redox couple (1 mM, 3 mm disc)");
-    case CapacitorCell: return QStringLiteral("Simulator: capacitor (0.5 F)");
-    case ResistorCell: return QStringLiteral("Simulator: resistor (1 kΩ)");
-    case CorrodingCell: return QStringLiteral("Simulator: corroding steel (1 cm²)");
-    case PassiveCell: return QStringLiteral("Simulator: stainless steel in chloride (1 cm²)");
-    case RdeCell: return QStringLiteral("Simulator: rotating disc (1 mM, 5 mm disc)");
-    case SemiconductorCell: return QStringLiteral("Simulator: n-type oxide electrode (1 cm²)");
-    case IntercalationCell: return QStringLiteral("Simulator: insertion electrode (10 µm film)");
+    case TestCell: return QStringLiteral("Practice run: test cell");
+    case BlockingCell: return QStringLiteral("Practice run: blocking cell");
+    case SodiumCell: return QStringLiteral("Practice run: sodium cell");
+    case RedoxCell: return QStringLiteral("Practice run: redox couple (1 mM, 3 mm disc)");
+    case CapacitorCell: return QStringLiteral("Practice run: capacitor (0.5 F)");
+    case ResistorCell: return QStringLiteral("Practice run: resistor (1 kΩ)");
+    case CorrodingCell: return QStringLiteral("Practice run: corroding steel (1 cm²)");
+    case PassiveCell: return QStringLiteral("Practice run: stainless steel in chloride (1 cm²)");
+    case RdeCell: return QStringLiteral("Practice run: rotating disc (1 mM, 5 mm disc)");
+    case SemiconductorCell: return QStringLiteral("Practice run: n-type oxide electrode (1 cm²)");
+    case IntercalationCell: return QStringLiteral("Practice run: insertion electrode (10 µm film)");
     }
     return {};
 }

@@ -1029,12 +1029,12 @@ Result openCircuit(const Curve &c0, OcpDetail *detail) {
         r.findings << make(Finding::Warning, QStringLiteral("The potential scatters by %1 about its trend.").arg(mv(d.noise)),
                            QStringLiteral("Check the reference electrode (air bubble, blocked frit) and shield the cell."));
     r.values << Quantity{QStringLiteral("Open-circuit potential (end)"), QStringLiteral("V"), d.eFinal, d.eFinalErr};
-    r.values << Quantity{QStringLiteral("Drift at the end"), QStringLiteral("mV/min"), d.drift * 60e3, d.driftErr * 60e3};
+    r.values << Quantity{QStringLiteral("Potential drift at the end"), QStringLiteral("mV/min"), d.drift * 60e3, d.driftErr * 60e3};
     if (std::isfinite(d.einf)) {
         r.values << Quantity{QStringLiteral("Extrapolated final potential E∞"), QStringLiteral("V"), d.einf, d.einfErr};
         r.values << Quantity{QStringLiteral("Settling time constant τ"), QStringLiteral("min"), d.tau / 60, d.tauErr / 60};
     }
-    r.values << Quantity{QStringLiteral("Record length"), QStringLiteral("min"), d.span / 60, 0};
+    r.values << Quantity{QStringLiteral("Length of the open-circuit record"), QStringLiteral("min"), d.span / 60, 0};
     return done();
 }
 
@@ -1267,8 +1267,8 @@ Result rotatingDisc(const RdeInput &in, RdeDetail *detail) {
         return done();
     }
     if (std::isfinite(d.nKl)) r.values << Quantity{QStringLiteral("Electrons n (Koutecký–Levich)"), QString(), d.nKl, d.nKlErr};
-    r.values << Quantity{QStringLiteral("Limiting current read at"), QStringLiteral("V"), eLim, 0};
-    if (std::isfinite(d.ik)) r.values << Quantity{QStringLiteral("ik read at"), QStringLiteral("V"), eKl, 0};
+    r.values << Quantity{QStringLiteral("Limiting current read at potential"), QStringLiteral("V"), eLim, 0};
+    if (std::isfinite(d.ik)) r.values << Quantity{QStringLiteral("Kinetic current ik read at potential"), QStringLiteral("V"), eKl, 0};
     if (std::isfinite(d.nLev) && std::isfinite(d.d)) r.values << Quantity{QStringLiteral("Electrons n (Levich)"), QString(), d.nLev, d.nLevErr};
     return done();
 }
@@ -1443,7 +1443,7 @@ Result mottSchottky(const MsInput &in, MsDetail *detail) {
     else
         r.findings << make(Finding::Note, QStringLiteral("No carrier density: the relative permittivity is not given."),
                            QStringLiteral("Enter it (e.g. TiO₂ anatase ≈ 30–55, ZnO ≈ 8.5, α-Fe₂O₃ ≈ 30–80: take your material's)."));
-    r.values << Quantity{QStringLiteral("Frequency used"), QStringLiteral("Hz"), s.f, 0};
+    r.values << Quantity{QStringLiteral("Capacitance taken at frequency"), QStringLiteral("Hz"), s.f, 0};
     if (std::isfinite(d.efbSpread)) r.values << Quantity{QStringLiteral("Efb spread over frequencies"), QStringLiteral("mV"), d.efbSpread * 1e3, 0};
     return done();
 }

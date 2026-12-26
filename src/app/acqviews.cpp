@@ -1081,7 +1081,7 @@ MeasureView::MeasureView(QWidget *parent) : QWidget(parent) {
     stepList_->viewport()->installEventFilter(this);
     rv->addWidget(stepList_, 1);
     // the run block, as in Set up: Start, then Finish step now | Stop; Show results under it
-    measureStart_ = new QPushButton(QStringLiteral("Start potential"), right);
+    measureStart_ = new QPushButton(QStringLiteral("Start"), right);
     measureStart_->setObjectName(QStringLiteral("measure"));
     measureStart_->setEnabled(false);
     rv->insertWidget(rv->indexOf(cellInfo_) + 1, measureStart_);
@@ -1244,7 +1244,7 @@ void MeasureView::showSettle() {
     lines << QStringLiteral("<b style='color:%1'>%2</b>").arg(colour, head);
     lines << QStringLiteral("Drift %1 mV/min, needs &lt; %2").arg(mv(ss.drift, ss.drift < 10 ? 2 : 1), QString::number(st.settleMvPerMin));
     lines << QStringLiteral("Spread %1 mV over the last minute").arg(mv(ss.spread, ss.spread < 10 ? 2 : 1));
-    lines << QStringLiteral("%1 of at most %2").arg(clock(ss.elapsed), clock(st.duration));
+    lines << QStringLiteral("%1 of at most %2").arg(duration(ss.elapsed), duration(st.duration));
     settle_->setText(lines.join(QStringLiteral("<br>")));
 }
 
