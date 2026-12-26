@@ -3,6 +3,7 @@
 #include <QFileInfo>
 #include <algorithm>
 #include <cmath>
+#include <functional>
 
 namespace echem {
 Curve readableRows(const Curve &c);
@@ -53,6 +54,69 @@ double spanOf(const Curve &c, int a, int b) {
 // a local maximum in the sweep's direction that stands out (prominence: the fall on either side before the current
 // rises past it again) by 3 % of the sweep's current range and five times the noise, and is wide. Its baseline is a
 // tangent from below: the edge of the lower convex hull of the current before the peak that is closest to level,
+// The line under a sweep's first peak from i = a + b·E + c·exp(κ·E) up to the potential where the wave has a tenth of the
+// peak's height. κ (F/RT for a reversible couple, less for a slow one) is not known: every κ counts by how well it
+// fits, and its spread goes into the uncertainty of the peak current. False: too short, or the start is not of this form.
+bool footLine(const Curve &c, const CvSweep &sw, int k, double ipk, double noise, const std::function<double(int)> &base, CvPeak *p) {
+    const double s = sw.anodic ? 1 : -1, ep = c.v[sw.first + k];
+    const int n = sw.last - sw.first + 1;
+    int to = k;
+    while (to > 0 && !(s * c.i[sw.first + to] - base(to) < 0.10 * ipk)) --to;
+    QVector<double> x, y;   // x: potential to the peak, positive before it; y in units of the peak
+    for (int j = std::max(2, int(n * 0.03)); j <= to; ++j)
+        if (std::isfinite(c.i[sw.first + j]) && !c.overloadedAt(sw.first + j))
+            x << s * (ep - c.v[sw.first + j]), y << s * c.i[sw.first + j] / ipk;
+    const int m = int(x.size());
+    if (m < 15 || x.first() - x.last() < 0.06) return false;
+    struct Try { double rss, a, b, var; };
+    QVector<Try> all;
+    double best = INFINITY;
+    for (double kap = 12; kap < 90; kap *= 1.12) {
+        double M[3][4] = {}, I[3][3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
+        for (int j = 0; j < m; ++j) {
+            const double b[3] = {1, x[j], std::exp(-kap * (x[j] - x.last()))};
+            for (int q = 0; q < 3; ++q) {
+                for (int z = 0; z < 3; ++z) M[q][z] += b[q] * b[z];
+                M[q][3] += b[q] * y[j];
+            }
+        }
+        for (int q = 0; q < 3; ++q) {   // positive definite: no exchange of rows needed
+            const double d = M[q][q];
+            if (!(d > 1e-12)) return false;
+            for (int z = 0; z < 4; ++z) M[q][z] /= d;
+            for (int z = 0; z < 3; ++z) I[q][z] /= d;
+            for (int r = 0; r < 3; ++r) {
+                if (r == q) continue;
+                const double w = M[r][q];
+                for (int z = 0; z < 4; ++z) M[r][z] -= w * M[q][z];
+                for (int z = 0; z < 3; ++z) I[r][z] -= w * I[q][z];
+            }
+        }
+        if (M[2][3] < 0) continue;   // the wave adds to the current
+        double rss = 0;
+        for (int j = 0; j < m; ++j) rss += std::pow(y[j] - M[0][3] - M[1][3] * x[j] - M[2][3] * std::exp(-kap * (x[j] - x.last())), 2);
+        all << Try{rss, M[0][3], M[1][3], I[0][0]};
+        best = std::min(best, rss);
+    }
+    if (all.isEmpty()) return false;
+    const double s2 = std::max(best / (m - 4), 1e-8);   // at least 0.01 % of the peak: the form itself is no better
+    if (std::sqrt(s2) > std::max(0.01, 1.5 * noise / ipk)) return false;
+    double w = 0, a = 0, b = 0, aa = 0, var = 0;
+    for (const Try &t : all) {
+        const double g = std::exp(-(t.rss - best) / (2 * s2));
+        w += g, a += g * t.a, b += g * t.b, aa += g * t.a * t.a, var += g * t.var * s2;
+    }
+    a /= w, b /= w;
+    const double sd = std::sqrt(var / w + std::max(0.0, aa / w - a * a));   // of the line at the peak
+    if (sd > 0.15) return false;
+    // back to i = baseA + baseB·E
+    p->baseB = -b * ipk;
+    p->baseA = s * a * ipk - p->baseB * ep;
+    p->eBase0 = std::min(c.v[sw.first], ep - s * x.last()), p->eBase1 = std::max(c.v[sw.first], ep - s * x.last());
+    p->ipErr = std::hypot(sd, 0.01) * ipk;
+    return true;
+}
+
 // so it lies below the curve up to the peak (never through the peak's own shoulder).
 QVector<CvPeak> findPeaks(const Curve &c, const CvSweep &sw) {
     const int n = sw.last - sw.first + 1;
@@ -155,8 +219,11 @@ QVector<CvPeak> findPeaks(const Curve &c, const CvSweep &sw) {
             p.flatBaseline = true;
         }
         auto base = [&](int j) { return s * (p.baseA + p.baseB * e[j]); };
-        const double ipk = y[k] - base(k);
+        double ipk = y[k] - base(k);
         if (!(ipk > 0)) continue;
+        p.ipErr = (p.flatBaseline ? 0.15 : 0.07) * ipk;
+        // the line and the foot of the wave fitted together: the flattest edge of a noisy or sloping start lies too low
+        if (out.isEmpty() && ea >= 0 && footLine(c, sw, k, ipk, noise, base, &p)) ipk = y[k] - base(k);
         // wide: half its height held over several points (not a spike)
         int wide = 1;
         for (int j = k - 1; j >= 0 && std::isfinite(y[j]) && y[j] - base(j) > ipk / 2; --j) ++wide;
@@ -359,6 +426,7 @@ void baselinesAfterPeaks(const Curve &c, const QVector<CvSweep> &sw, QVector<QVe
                 const double under = value(u, p.ep, path(q, p.ep)), ip = dir * (p.iRaw - under);
                 if (ip > 0) {
                     p.ip = ip;
+                    p.ipErr = 0.03 * ip;
                     p.flatBaseline = false;
                     p.eBase0 = std::min(e0, p.ep), p.eBase1 = std::max(e0, p.ep);
                     p.baseE.clear(), p.baseI.clear();
@@ -886,6 +954,9 @@ Result cyclicVoltammetry(const CvInput &in, CvDetail *detail) {
         if (!cd.anodic.found && !cd.cathodic.found)
             r.findings << make(Finding::Note, tag(c, QStringLiteral("No peak: the current has no maximum that stands out from the "
                                                                    "curve (by 3 % of its current range) before the vertex.")));
+        // from the second cycle on, the sweep starts from what the one before left at the electrode
+        if (cd.cycles > 1)
+            for (CvPeak *p : {&cd.anodic, &cd.cathodic}) p->ipErr = std::hypot(p->ipErr, 0.03 * p->ip);
         d.curves[f] = cd;
     }
 
@@ -962,10 +1033,10 @@ Result cyclicVoltammetry(const CvInput &in, CvDetail *detail) {
 
     // ---- b-value: log ip against log v
     auto bfit = [&](bool anodic, double *b, double *bErr, double *loga) {
-        QVector<double> x, y;
+        QVector<double> x, y, w;   // w: 1/variance of log ip
         for (const CvCurveDetail &cd : d.curves) {
             const CvPeak &p = anodic ? cd.anodic : cd.cathodic;
-            if (p.found && cd.rate > 0) x << std::log10(cd.rate), y << std::log10(p.ip);
+            if (p.found && cd.rate > 0) w << 1 / std::pow(std::max(0.01, p.ipErr / p.ip) / 2.3026, 2), x << std::log10(cd.rate), y << std::log10(p.ip);
         }
         // the rates that have this peak must themselves span the range (a rate without the peak does not count)
         QVector<double> xs = x;
@@ -980,8 +1051,16 @@ Result cyclicVoltammetry(const CvInput &in, CvDetail *detail) {
                                                       .arg(anodic ? QStringLiteral("anodic") : QStringLiteral("cathodic")));
             return;
         }
-        const Fit1 l = line(x, y);
-        *b = l.slope, *bErr = l.slopeErr, *loga = l.intercept;
+        Fit1 l = line(x, y);
+        // each rate counts by the uncertainty of its baseline; b's own from these and from the scatter about the line
+        double sw = 0, mx = 0, my = 0, sxx = 0, sxy = 0, ss = 0;
+        for (int j = 0; j < x.size(); ++j) sw += w[j], mx += w[j] * x[j], my += w[j] * y[j];
+        mx /= sw, my /= sw;
+        for (int j = 0; j < x.size(); ++j) sxx += w[j] * (x[j] - mx) * (x[j] - mx), sxy += w[j] * (x[j] - mx) * (y[j] - my);
+        l.slope = sxy / sxx, l.intercept = my - l.slope * mx;
+        for (int j = 0; j < x.size(); ++j) ss += w[j] * std::pow(y[j] - l.intercept - l.slope * x[j], 2);
+        *b = l.slope, *loga = l.intercept;
+        *bErr = std::sqrt((1 + ss / std::max(1, int(x.size()) - 2)) / sxx);
         const QString which = anodic ? QStringLiteral("anodic") : QStringLiteral("cathodic");
         if (l.r2 < 0.98)
             r.findings << make(Finding::Warning,
@@ -1176,15 +1255,16 @@ Result cyclicVoltammetry(const CvInput &in, CvDetail *detail) {
                     return;
                 }
                 QVector<double> x, y;
-                double lowest = 1;
+                double lowest = 1, under = 0;
                 for (const CvCurveDetail &cd : d.curves) {
                     const CvPeak &p = anodic ? cd.anodic : cd.cathodic;
                     if (!p.found) continue;
                     double h = 1;   // the peak of a slower couple is lower than the equation's: from the separation
                     if (slower && std::isfinite(separation(cd))) h = heightRatio(separation(cd), anodic);
                     lowest = std::min(lowest, h);
-                    x << std::sqrt(cd.rate), y << p.ip / h;
+                    x << std::sqrt(cd.rate), y << p.ip / h, under += p.ipErr / p.ip;
                 }
+                under /= std::max(1, int(x.size()));
                 {   // two different rates or more that have this peak
                     double xmin = INFINITY, xmax = 0;
                     for (double q : x) xmin = std::min(xmin, q), xmax = std::max(xmax, q);
@@ -1193,8 +1273,8 @@ Result cyclicVoltammetry(const CvInput &in, CvDetail *detail) {
                 const Fit1 l = line(x, y);
                 if (!(l.slope > 0)) return;
                 *D = std::pow(l.slope / k, 2);
-                // with the correction's own uncertainty (α between 0.4 and 0.6), and 2 % for the baseline
-                *DErr = 2 * *D * std::hypot(std::isfinite(l.slopeErr) ? l.slopeErr / l.slope : 0.0, 0.4 * (1 - lowest), 0.02);
+                // with the correction's own uncertainty (α between 0.4 and 0.6), and the baselines
+                *DErr = 2 * *D * std::hypot(std::isfinite(l.slopeErr) ? l.slopeErr / l.slope : 0.0, 0.4 * (1 - lowest), under);
                 if (!std::isfinite(b))
                     r.findings << make(Finding::Warning,
                                        QStringLiteral("Diffusion control of the %1 peak is not confirmed (b needs three scan rates).").arg(which));

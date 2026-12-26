@@ -11,6 +11,7 @@ struct CvPeak {
     bool anodic = true;
     double ep = kNaN;          // V
     double ip = kNaN;          // A above the baseline (positive for both directions)
+    double ipErr = kNaN;       // A, 1 sigma: the baseline under the peak
     double iRaw = kNaN;        // A, the measured current at the peak
     double baseA = kNaN, baseB = kNaN;   // baseline: i = baseA + baseB·E (a decaying one: its tangent at the peak)
     QVector<double> baseE, baseI;        // the baseline as drawn, where it is not straight (V, A)

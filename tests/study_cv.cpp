@@ -77,35 +77,36 @@ int main(int argc, char **argv) {
         if (x.ru > 0) in.ruOhm = x.ru;
         CvDetail d;
         const Result r = cyclicVoltammetry(in, &d);
+        const bool one = q % 5 != 4;   // the peaks of a later cycle are not those of the first: not compared
         for (int k = 0; k < rates.size(); ++k) {
             const CvCurveDetail &w = d.curves[k];
             const bool fl = warns(r, {QStringLiteral("anodic peak"), QStringLiteral("cathodic peak")});
             add("Epa (mV)", w.anodic.found ? w.anodic.ep : kNaN, epa[k], false);
             add("Epc (mV)", w.cathodic.found ? w.cathodic.ep : kNaN, epc[k], false);
             add("E1/2 (mV)", w.anodic.found && w.cathodic.found ? (w.anodic.ep + w.cathodic.ep) / 2 : kNaN, (epa[k] + epc[k]) / 2, false);
-            add("ipa (%)", w.anodic.found ? w.anodic.ip : kNaN, ipa[k], true, fl);
-            add("ipc (%)", w.cathodic.found ? w.cathodic.ip : kNaN, ipc[k], true, fl);
+            if (one) add("ipa (%)", w.anodic.found ? w.anodic.ip : kNaN, ipa[k], true, fl, w.anodic.ipErr);
+            if (one) add("ipc (%)", w.cathodic.found ? w.cathodic.ip : kNaN, ipc[k], true, fl, w.cathodic.ipErr);
             if (std::getenv("SHOW") && std::abs(d.capShare[k] - share[k]) > 2 * d.capShareErr[k])
                 printf("%d kind %d rate %g share %.3f found %.3f +- %.3f\n", q, kind, rates[k], share[k], d.capShare[k], d.capShareErr[k]);
             if (!clean) add("cap. share (points)", k < d.capShare.size() ? d.capShare[k] * .1 : kNaN, share[k] * .1, false, true, k < d.capShareErr.size() ? d.capShareErr[k] * .1 : kNaN);
         }
         const bool dw = warns(r, {QStringLiteral("estimate of D"), QStringLiteral("D ")});
-        add("D anodic (%)", d.dA, c.D, true, dw, d.dAErr);
-        add("D cathodic (%)", d.dC, c.D, true, dw, d.dCErr);
+        add(one ? "D anodic (%)" : "D anodic, cycle 3", d.dA, c.D, true, dw, d.dAErr);
+        add(one ? "D cathodic (%)" : "D cathodic, cycle 3", d.dC, c.D, true, dw, d.dCErr);
         if (std::getenv("SHOWB")) {
             printf("%3d kind %d ru %4.0f b %.3f+-%.3f:", q, kind, x.ru, d.bA, d.bAErr);
-            for (int k = 0; k < 5; ++k) printf(" %6.1f", 100 * (d.curves[k].anodic.ip / ipa[k] - 1));
+            for (int k = 0; k < 5; ++k) printf(" %6.1f+-%.1f", 100 * (d.curves[k].anodic.ip / ipa[k] - 1), 100 * d.curves[k].anodic.ipErr / ipa[k]);
             printf("  noise %.4f g %.2f cdl %.2f flat %d\n", x.noise / ip1, x.g / ip1, x.cdl * .1 / ip1, d.curves[0].anodic.flatBaseline);
         }
         double sa = 0, sb = 0, sab = 0, saa = 0;   // the true b of the couple alone
         for (int k = 0; k < 5; ++k) { const double u = std::log(rates[k]), y = std::log(ipa[k]); sa += u, sb += y, sab += u * y, saa += u * u; }
-        add("b anodic (x1000)", d.bA, (5 * sab - sa * sb) / (5 * saa - sa * sa), false, true, d.bAErr);
+        if (one) add("b anodic (x1000)", d.bA, (5 * sab - sa * sb) / (5 * saa - sa * sa), false, true, d.bAErr);
         if (kind != 0) {
             EtInput e;
             e.curves = in.curves, e.concMolL = in.concMolL, e.areaCm2 = x.area, e.ruOhm = in.ruOhm;
             EtDetail ed;
             const Result er = electronTransfer(e, &ed);
-            add("k0 (%)", ed.k0Mean, c.k0, true, warns(er, {QStringLiteral("k₀"), QStringLiteral("resistance"), QStringLiteral("rate constant")}), ed.k0Err);
+            add(one ? "k0 (%)" : "k0, cycle 3", ed.k0Mean, c.k0, true, warns(er, {QStringLiteral("k₀"), QStringLiteral("resistance"), QStringLiteral("rate constant")}), ed.k0Err);
         }
         if (!clean) {   // the double layer alone
             CdlInput ci;
