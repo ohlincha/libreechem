@@ -304,6 +304,23 @@ private slots:
         const GittPulse &p = d.pulses[1];
         QVERIFY2(p.dErr / p.d > 1.4 * 2 * p.dEsErr / std::abs(p.dEs), qPrintable(dump(r)));
     }
+    // Dτ/R² = 0.04: the slope-derived D of a sphere is iterated, so it changes with ΔEs by about 2.6 times (not 2 as for
+    // a plane): its uncertainty from ΔEs must carry that (0.8.2: 24 % too small)
+    void sphereSlopeDUncertainty() {
+        const double D = 1e-11, R = 5e-4;
+        GittInput in;
+        in.curve = gittCurve(true, D, R, 1000, 40000, 10, 50, 0, 5e-5);
+        in.lengthCm = R;
+        in.geometry = PittGeometry::Sphere;
+        GittDetail d;
+        const Result r = titration(in, &d);
+        QVERIFY(d.pulses.size() > 1);
+        const GittPulse &p = d.pulses[1];
+        QVERIFY2(std::isfinite(p.dSqrt) && p.dSqrtErr > 0, qPrintable(dump(r)));
+        const double rel = p.dSqrtErr / p.dSqrt, slopeRel = 2 * p.slopeErr / std::abs(p.slope), esRel = 2 * p.dEsErr / std::abs(p.dEs);
+        const double fromEs = std::sqrt(std::max(0.0, rel * rel - slopeRel * slopeRel)) / esRel;
+        QVERIFY2(fromEs > 1.2 && fromEs < 1.45, qPrintable(QString::number(fromEs)));
+    }
     void slowRestBeforeDischarge() {   // a rest logged every 30 s before a discharge every 1 s
         for (double bend : {0.0, 0.3}) {
             GcdInput in;

@@ -300,8 +300,30 @@ Result titration(const GittInput &in, GittDetail *detail) {
                         startRel = std::abs(std::pow(p.slope / rg::fitLine(x, y, p.sqrtFirst, p.sqrtLast).slope, 2) - 1);
                         p.tStart -= startErr;
                     }
+                    // a sphere's abscissa is iterated with D, which comes from ΔEs: with ΔEs changed by ±0.1 % the
+                    // iteration and the fit are repeated (D then changes by more than as the square of ΔEs)
+                    double esSens = 1;
+                    if (sphere && radius > 0 && std::isfinite(shapeD)) {
+                        const double keep = shapeD;
+                        auto dWith = [&](double f) {
+                            shapeD = keep;
+                            setX();
+                            for (int pass = 0; pass < 15; ++pass) {
+                                const double next = f * f * fromSlope(rg::fitLine(x, y, s.first + std::min(2, (s.last - s.first) / 5), s.last).slope);
+                                if (!(next > 0) || !std::isfinite(next) || next * p.tau > radius * radius) break;
+                                shapeD = next;
+                                setX();
+                            }
+                            return f * f * fromSlope(rg::fitLine(x, y, p.sqrtFirst, p.sqrtLast).slope);
+                        };
+                        const double up = dWith(1.001), down = dWith(0.999);
+                        shapeD = keep;
+                        setX();
+                        const double sv = std::abs(std::log(up / down)) / 0.002 / 2;
+                        if (std::isfinite(sv) && sv > 0) esSens = sv;
+                    }
                     const double slopeRel = 2 * p.slopeErr / std::abs(p.slope);
-                    p.dSqrtErr = p.dSqrt * std::sqrt(slopeRel * slopeRel + esRel * esRel + startRel * startRel);
+                    p.dSqrtErr = p.dSqrt * std::sqrt(slopeRel * slopeRel + esSens * esSens * esRel * esRel + startRel * startRel);
                     const double etRel = 2 * std::hypot(l.interceptErr, p.noise) / std::abs(p.dEt);
                     p.dErr = p.d * std::sqrt(sens * sens * (etRel * etRel + esRel * esRel) + startRel * startRel);
                 }
