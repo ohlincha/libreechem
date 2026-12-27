@@ -1345,22 +1345,29 @@ Result cyclicPolarisation(const CycPolInput &in, CycPolDetail *detail) {
             if (b - a >= 2 && eb[b - 1] >= bottom) bins << Bin{a, b - 1, median(lb.mid(a, b - a))};
             a = b;
         }
+        auto topOf = [&](int a, int b) {   // two bins agree: not one outlying bin
+            double top = -INFINITY;
+            for (int k = a; k <= b; ++k) top = std::max(top, a == b ? bins[k].l : std::min(bins[k].l, bins[k < b ? k + 1 : k - 1].l));
+            return top;
+        };
+        // a run that looks like a pitting loop (factor above 2 over 50 mV) is preferred to a larger one that does not: a
+        // weak loop at high currents near the vertex must not hide a strong one below it
         int bestA = -1, bestB = -2;
         double most = 0;
+        bool bestPit = false;
         for (int k = 0, from = -1; k <= bins.size(); ++k) {
             const bool above = k < bins.size() && bins[k].l > tol;
             if (above && from < 0) from = k;
             if (!above && from >= 0) {
                 double size = 0;
                 for (int q = from; q < k; ++q) size += median(diff.mid(bins[q].a, bins[q].b - bins[q].a + 1));
-                if (size > most) most = size, bestA = from, bestB = k - 1;
+                const bool pit = topOf(from, k - 1) > std::log10(2.0) && eb[bins[from].a] - eb[bins[k - 1].b] >= 0.05;
+                if ((pit && !bestPit) || (pit == bestPit && size > most)) most = size, bestA = from, bestB = k - 1, bestPit = pit;
                 from = -1;
             }
         }
         if (bestA >= 0) {
-            double top = -INFINITY;
-            for (int k = bestA; k <= bestB; ++k)   // two bins agree: not one outlying bin
-                top = std::max(top, bestA == bestB ? bins[k].l : std::min(bins[k].l, bins[k < bestB ? k + 1 : k - 1].l));
+            const double top = topOf(bestA, bestB);
             d.loopFactor = std::pow(10, top);
             d.loopTop = eb[bins[bestA].a];
             int k = bins[bestB].a;   // down to where the running median meets the forward scan

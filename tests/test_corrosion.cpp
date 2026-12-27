@@ -421,6 +421,37 @@ private slots:
         }
     }
 
+    // a weak wide loop high up (factor 1.3, large currents) and a strong pitting loop below it (factor 20): the pitting
+    // loop decides, not the one with the larger current difference
+    void cyclicPittingLoopBelowWeakLoop() {
+        auto at = [](double e, bool back) {
+            double j = 2e-6 * (1 - std::pow(10, -(e + 0.22) / 0.12));
+            double p = 1e-4 * std::pow(10, (e - 0.5) / 0.03);
+            p /= 1 + p / 2e-3;
+            if (back && e >= 0.6) p *= 1.3;
+            if (back && e >= 0.2 && e < 0.45) j *= 20;
+            return j + p;
+        };
+        std::mt19937 rng(3);
+        Normal g(0, 1);
+        Curve c;
+        const double step = 0.001;
+        const int up = 1000, down = 1000;
+        for (int k = 0; k <= up + down; ++k) {
+            const bool back = k > up;
+            const double e = back ? 0.7 - (k - up) * step : -0.3 + k * step;
+            const double a = g(rng);
+            c.t << k * step / 5e-4;
+            c.v << e;
+            c.i << at(e, back) * (1 + 0.02 * a);
+        }
+        c.scanRate = 5e-4;
+        c.meta.areaCm2 = 1;
+        CycPolDetail d;
+        const Result r = cyclicPolarisation({c, 1.0, 1e-4}, &d);
+        QVERIFY2(d.pitting == Pitting::Likely && d.loopFactor > 10 && d.loopTop < 0.5 && d.loopBottom < 0.25, qPrintable(dump(r)));
+    }
+
     void openCircuitSettles() {
         Curve c;
         std::mt19937 rng(5);
