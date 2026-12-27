@@ -452,6 +452,39 @@ private slots:
         QVERIFY2(d.pitting == Pitting::Likely && d.loopFactor > 10 && d.loopTop < 0.5 && d.loopBottom < 0.25, qPrintable(dump(r)));
     }
 
+    // two loops that both pass the selection (factor above 2 over 50 mV): the upper one (1 -> 3 mA/cm², 0.60-0.75 V) has the
+    // larger current difference but ends above Eb - 30 mV; the lower one (5 -> 50 µA/cm², 0.25-0.45 V) meets the whole
+    // verdict and must be the one chosen
+    void cyclicFullVerdictLoopChosen() {
+        auto at = [](double e, bool back) {
+            double j = 5e-6 * (1 - std::pow(10, -(e + 0.22) / 0.12));
+            double p = 1e-4 * std::pow(10, (e - 0.5) / 0.03);
+            p /= 1 + p / 1e-3;
+            if (back && e >= 0.6 && e <= 0.75) p *= 3;
+            if (back && e >= 0.25 && e <= 0.45) j *= 10;
+            return j + p;
+        };
+        std::mt19937 rng(11);
+        Normal g(0, 1);
+        Curve c;
+        const double step = 0.001;
+        const int up = 1100, down = 1100;
+        for (int k = 0; k <= up + down; ++k) {
+            const bool back = k > up;
+            const double e = back ? 0.8 - (k - up) * step : -0.3 + k * step;
+            const double a = g(rng);
+            c.t << k * step / 5e-4;
+            c.v << e;
+            c.i << at(e, back) * (1 + 0.01 * a);
+        }
+        c.scanRate = 5e-4;
+        c.meta.areaCm2 = 1;
+        CycPolDetail d;
+        const Result r = cyclicPolarisation({c, 1.0, 1e-4}, &d);
+        QVERIFY2(d.pitting == Pitting::Likely && d.loopTop < 0.5 && d.loopBottom < 0.3,
+                 qPrintable(QString("top %1 bottom %2 factor %3 ").arg(d.loopTop).arg(d.loopBottom).arg(d.loopFactor) + dump(r)));
+    }
+
     void openCircuitSettles() {
         Curve c;
         std::mt19937 rng(5);
