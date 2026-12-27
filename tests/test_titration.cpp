@@ -375,6 +375,33 @@ private slots:
         const double fromEs = std::sqrt(std::max(0.0, rel * rel - slopeRel * slopeRel)) / esRel;
         QVERIFY2(fromEs > 1.2 && fromEs < 1.45, qPrintable(QString::number(fromEs)));
     }
+    // sphere, R = 10 µm, 100 s pulse every 1 s, D = 8e-10 cm²/s (Dτ/R² = 0.08): the relaxed rise drifts by 1 % over the
+    // rest's last fifth. The endpoint D changes with the rise also through the intercept of the iterated fit; its ± must
+    // carry the whole change (0.8.3 before: 2.86 % against 3.23 %)
+    void sphereEndpointDUncertainty() {
+        const double D = 8e-10, R = 1e-3, tau = 100, rest = 20000;
+        auto run = [&](double drift, GittPulse *out) {
+            GittInput in;
+            in.curve = gittCurve(true, D, R, tau, rest, 1, 50);
+            Curve &c = in.curve;
+            const double s = tau + rest, from = s + tau + 0.8 * rest;
+            for (int k = 0; k < c.t.size(); ++k)
+                if (c.t[k] > from && c.t[k] <= s + tau + rest + 1e-6) c.v[k] += drift * (c.t[k] - from) / (0.2 * rest);
+            in.lengthCm = R;
+            in.geometry = PittGeometry::Sphere;
+            GittDetail d;
+            const Result r = titration(in, &d);
+            if (d.pulses.size() > 1) *out = d.pulses[1];
+            return dump(r);
+        };
+        GittPulse up, down;
+        const QString ru = run(5e-5, &up), rd = run(-5e-5, &down);
+        QVERIFY2(std::isfinite(up.d) && std::isfinite(down.d) && up.dErr > 0, qPrintable(ru));
+        const double esRel = up.dEsErr / std::abs(up.dEs), real = std::abs(std::log(up.d / down.d)) / 2;   // the rises differ by 2·dEsErr
+        const double given = up.dErr / up.d;
+        QVERIFY2(std::abs(esRel - 0.01) < 0.002, qPrintable(QString::number(esRel)));
+        QVERIFY2(given > 0.95 * real && given < 1.2 * real, qPrintable(QStringLiteral("± %1 %, change %2 %").arg(100 * given).arg(100 * real)));
+    }
     void slowRestBeforeDischarge() {   // a rest logged every 30 s before a discharge every 1 s
         for (double bend : {0.0, 0.3}) {
             GcdInput in;

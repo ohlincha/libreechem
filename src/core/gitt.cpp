@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <utility>
 
 namespace echem {
 
@@ -302,7 +303,7 @@ Result titration(const GittInput &in, GittDetail *detail) {
                     }
                     // a sphere's abscissa is iterated with D, which comes from ΔEs: with ΔEs changed by ±0.1 % the
                     // iteration and the fit are repeated (D then changes by more than as the square of ΔEs)
-                    double esSens = 1;
+                    double esSens = 1, endSens = sens;   // the latter: of the endpoint D, through ΔEt/ΔEs and the intercept
                     if (sphere && radius > 0 && std::isfinite(shapeD)) {
                         const double keep = shapeD;
                         auto dWith = [&](double f) {
@@ -314,18 +315,22 @@ Result titration(const GittInput &in, GittDetail *detail) {
                                 shapeD = next;
                                 setX();
                             }
-                            return f * f * fromSlope(rg::fitLine(x, y, p.sqrtFirst, p.sqrtLast).slope);
+                            const rg::Line fit = rg::fitLine(x, y, p.sqrtFirst, p.sqrtLast);
+                            const double endD = sphereTheta((p.eEnd - fit.intercept) / (f * p.dEs)) * radius * radius / p.tau;
+                            return std::make_pair(f * f * fromSlope(fit.slope), endD);
                         };
-                        const double up = dWith(1.001), down = dWith(0.999);
+                        const auto up = dWith(1.001), down = dWith(0.999);
                         shapeD = keep;
                         setX();
-                        const double sv = std::abs(std::log(up / down)) / 0.002 / 2;
+                        const double sv = std::abs(std::log(up.first / down.first)) / 0.002 / 2;
                         if (std::isfinite(sv) && sv > 0) esSens = sv;
+                        const double se = std::abs(std::log(up.second / down.second)) / 0.002 / 2;
+                        if (std::isfinite(se) && se > 0) endSens = se;
                     }
                     const double slopeRel = 2 * p.slopeErr / std::abs(p.slope);
                     p.dSqrtErr = p.dSqrt * std::sqrt(slopeRel * slopeRel + esSens * esSens * esRel * esRel + startRel * startRel);
                     const double etRel = 2 * std::hypot(l.interceptErr, p.noise) / std::abs(p.dEt);
-                    p.dErr = p.d * std::sqrt(sens * sens * (etRel * etRel + esRel * esRel) + startRel * startRel);
+                    p.dErr = p.d * std::sqrt(sens * sens * etRel * etRel + endSens * endSens * esRel * esRel + startRel * startRel);
                 }
                 p.longPulse = !std::isfinite(p.d) || p.tau * p.d / (Ldiff * Ldiff) > 0.1;
                 longOnes += p.longPulse;
