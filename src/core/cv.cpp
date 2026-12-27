@@ -1248,10 +1248,11 @@ Result cyclicVoltammetry(const CvInput &in, CvDetail *detail) {
             }
             // the share is one of the anodic sweep without the steady background: the mean of the two sweeps has no
             // charging current, only the background and diffusion (√v), so the background is what is left at v = 0.
-            // A straight line over the potential, from that value at every potential.
+            // Taken off at every potential: a straight line through it left a curved background (a leak that grows with
+            // the potential) in the denominator and the share came out several times too small.
             QVector<double> whole = all;
             if (loop) {
-                double sg = 0, sx = 0, sxx = 0, sy = 0, sxy = 0;
+                QVector<double> bg(m, 0);
                 for (int g = 0; g < m; ++g) {
                     const double e = lo + W * g / (m - 1);
                     double w0 = 0, wx = 0, wxx = 0, wy = 0, wxy = 0;
@@ -1259,15 +1260,13 @@ Result cyclicVoltammetry(const CvInput &in, CvDetail *detail) {
                         const double w = 1 / (root[u] * root[u]), y = (up[u].at(e) + down[u].at(e)) / 2;
                         w0 += w, wx += w * root[u], wxx += w * root[u] * root[u], wy += w * y, wxy += w * root[u] * y;
                     }
-                    const double y = (wy * wxx - wxy * wx) / (w0 * wxx - wx * wx);
-                    sg += 1, sx += e, sxx += e * e, sy += y, sxy += e * y;
+                    bg[g] = (wy * wxx - wxy * wx) / (w0 * wxx - wx * wx);
                 }
-                const double slope = (sg * sxy - sx * sy) / (sg * sxx - sx * sx), at0 = (sy - slope * sx) / sg;
                 for (int u = 0; u < nu; ++u) {
                     all[u] = 0;
                     for (int g = 0; g < m; ++g) {
                         const double e = lo + W * g / (m - 1);
-                        all[u] += (g == 0 || g == m - 1 ? 0.5 : 1.0) / (m - 1) * std::abs(up[u].at(e) - at0 - slope * e);
+                        all[u] += (g == 0 || g == m - 1 ? 0.5 : 1.0) / (m - 1) * std::abs(up[u].at(e) - bg[g]);
                     }
                 }
             }

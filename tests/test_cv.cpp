@@ -72,6 +72,27 @@ private slots:
             NEAR(d.capShare[k], 850 * x.cdl * rates[k] / all, std::min(0.03, 2 * d.capShareErr[k]));
         }
     }
+    // a capacitor beside a leak whose steady current is a cubic in the potential: all the charge that grows with v is
+    // capacitive, so the share is 1 (0.8.2 took off only a straight-line background and gave 8–30 %)
+    void capacitiveShareCurvedBackground() {
+        CvInput in;
+        for (double v : {0.01, 0.02, 0.04}) {
+            Curve c;
+            for (int k = 0; k <= 2000; ++k) {
+                const bool back = k > 1000;
+                const double e = back ? 0.5 - (k - 1000) * 1e-3 : -0.5 + k * 1e-3, x = e / 0.5;
+                c.t << k * 1e-3 / v, c.v << e, c.i << 100e-6 * x * x * x + (back ? -1 : 1) * 100e-6 * v;
+            }
+            c.scanRate = v;
+            in.curves << c, in.rates << v;
+        }
+        CvDetail d;
+        const Result r = cyclicVoltammetry(in, &d);
+        QCOMPARE(d.capShare.size(), 3);
+        for (int k = 0; k < 3; ++k)
+            QVERIFY2(!std::isfinite(d.capShare[k]) || std::abs(d.capShare[k] - 1) < std::max(0.05, 2 * d.capShareErr[k]),
+                     qPrintable(QStringLiteral("%1 ± %2 (%3 findings)").arg(d.capShare[k]).arg(d.capShareErr[k]).arg(r.findings.size())));
+    }
     void otherSign() {   // 2: oxidation drawn negative
         Cell x;
         x.couples << Couple{};
