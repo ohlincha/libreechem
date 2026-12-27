@@ -957,6 +957,21 @@ Result chargeDischarge(const GcdInput &in, GcdDetail *detail) {
         const double restStep = x.first >= 2 && d.segs[si - 1].first <= x.first - 2 ? c.t[x.first - 1] - c.t[x.first - 2] : gap;
         return step1 > 0 && gap > 1.5 * step1 && restStep > 1.5 * step1;
     };
+    // the earliest and the latest time the segment can have started. After such a slow rest the times alone cannot tell a
+    // late switch (one interval before the first point) from lost readings (the switch at the last rest reading): a
+    // recorded switch time decides, else both ends are kept and carried into the ± of charge and ESR
+    bool startUnsure = false;
+    auto startRange = [&](int si) {
+        const GcdSegment &x = d.segs[si];
+        if (x.first == 0) return std::make_pair(x.last > x.first ? 2 * c.t[0] - c.t[1] : c.t[0], x.last > x.first ? 2 * c.t[0] - c.t[1] : c.t[0]);
+        const double prev = c.t[x.first - 1];
+        if (!slowRestBefore(si)) return std::make_pair(prev, prev);
+        const double late = c.t[x.first] - (c.t[x.first + 1] - c.t[x.first]);
+        for (double ts : in.switchTimes)
+            if (ts >= prev - 1e-9 && ts <= c.t[x.first]) return std::make_pair(ts, ts);
+        startUnsure = true;
+        return std::make_pair(prev, late);
+    };
     // cycles: each discharge with the charge (or hold) before it
     for (int s = 0; s < d.segs.size(); ++s) {
         const GcdSegment &g = d.segs[s];
@@ -969,27 +984,28 @@ Result chargeDischarge(const GcdInput &in, GcdDetail *detail) {
             break;
         }
         const int m = g.last - g.first + 1;
-        auto charge = [&](int si, bool energy) {
+        // the charge (or energy) from the segment's start, the middle of its possible starts; *spread: half their range
+        auto charge = [&](int si, bool energy, double *spread = nullptr) {
             const GcdSegment &x = d.segs[si];
             QVector<double> y;
             for (int k = 0; k < n; ++k) y << std::abs(c.i[k]) * (energy ? c.v[k] : 1.0);
-            double q = integrate(c.t, y, x.first, x.last);
+            const double q = integrate(c.t, y, x.first, x.last);
             // each point stands for one sample interval: the one before it, or for the file's first point the one after
             // (without that the file's first charge lacks an interval and the first cycle's efficiency is over 100 %)
-            if (slowRestBefore(si)) q += y[x.first] * (c.t[x.first + 1] - c.t[x.first]);
-            else if (x.first > 0) q += y[x.first] * (c.t[x.first] - c.t[x.first - 1]);
-            else if (x.last > x.first) q += y[x.first] * (c.t[x.first + 1] - c.t[x.first]);
-            return q;
+            const auto [early, late] = startRange(si);
+            if (spread) *spread = 0.5 * y[x.first] * (late - early);
+            return q + y[x.first] * (c.t[x.first] - 0.5 * (early + late));
         };
         auto endError = [&](const GcdSegment &x) {   // one interval, evenly distributed
             const int points = x.last - x.first;
             return points > 0 ? 1 / (points * std::sqrt(12.0)) : 1.0;
         };
-        cy.qErr = endError(g);
-        cy.qDischarge = charge(s, false);
+        double spreadD = 0, spreadC = 0;
+        cy.qDischarge = charge(s, false, &spreadD);
         cy.eDischarge = charge(s, true);
+        cy.qErr = std::hypot(endError(g), cy.qDischarge > 0 ? spreadD / cy.qDischarge : 0);
         if (cy.charge >= 0) {
-            cy.qCharge = charge(cy.charge, false);
+            cy.qCharge = charge(cy.charge, false, &spreadC);
             cy.eCharge = charge(cy.charge, true);
             cy.ce = cy.qDischarge / cy.qCharge;
             // against a reference electrode (potentials below 0 V) ∫VI dt is no stored energy
@@ -998,7 +1014,7 @@ Result chargeDischarge(const GcdInput &in, GcdDetail *detail) {
             for (const GcdSegment *x : {&ch, &g})
                 for (int k = x->first; k <= x->last; ++k) lo = std::min(lo, c.v[k]), hi = std::max(hi, c.v[k]);
             if (lo > -0.05 * (hi - lo) && cy.eCharge > 0) cy.ee = cy.eDischarge / cy.eCharge;
-            cy.ceErr = std::hypot(endError(ch), endError(g));
+            cy.ceErr = std::hypot(std::hypot(endError(ch), cy.qCharge > 0 ? spreadC / cy.qCharge : 0), cy.qErr);
         }
         Line l;
         if (m >= 5) {
@@ -1016,20 +1032,20 @@ Result chargeDischarge(const GcdInput &in, GcdDetail *detail) {
         // the IR drop: the voltage before the switch less the discharge line extrapolated back to the switch (the first
         // point alone would include the discharge during the first sample interval)
         if (g.first > 0) {
-            const double tPrev = c.t[g.first - 1], vPrev = c.v[g.first - 1], iPrev = c.i[g.first - 1];
+            const double vPrev = c.v[g.first - 1], iPrev = c.i[g.first - 1];
             // the longest stretch from the switch on that is straight: all of a capacitor's discharge, the first part of
             // a curved one
             double vAt = c.v[g.first], vErr = 0;
-            // a last rest point well before the discharge is not its start: one sample interval before the first point is
-            const double step1 = g.last > g.first ? c.t[g.first + 1] - c.t[g.first] : 0;
-            const bool early = slowRestBefore(s);
-            const double tSwitch = early ? c.t[g.first] - step1 : tPrev;
+            // after a slow rest the switch is somewhere from the last rest reading to one interval before the first point
+            const auto [early, late] = startRange(s);
+            const double tSwitch = 0.5 * (early + late);
             int end = g.last;
             const int from = m >= 8 ? g.first + 1 : g.first;
             while (end - from >= 8 && rg::curved(c.t, c.v, from, end)) end = from + (end - from) * 2 / 3;
             if (end - from >= 4) {
                 const rg::Line first = rg::fitLine(c.t, c.v, from, end);
                 vAt = first.at(tSwitch);
+                double spreadV = 0.5 * std::abs(first.at(late) - first.at(early));   // the two ends of the possible switch
                 // and what a bend hidden in the scatter could change: for a parabola the line over the whole stretch is off by
                 // 4/3 of its difference from the line over the first half
                 const rg::Line part = rg::fitLine(c.t, c.v, from, from + (end - from) / 2);
@@ -1072,10 +1088,12 @@ Result chargeDischarge(const GcdInput &in, GcdDetail *detail) {
                     double var = 0;
                     for (int q = 0; q < 3; ++q)
                         for (int z = 0; z < 3; ++z) var += b[q] * I[q][z] * b[z] * s2;
-                    vAt = b[0] * A[0][3] + b[1] * A[1][3] + b[2] * A[2][3];
+                    auto fitAt = [&](double t) { double e[3]; basis(t, e); return e[0] * A[0][3] + e[1] * A[1][3] + e[2] * A[2][3]; };
+                    vAt = 0.5 * (fitAt(early) + fitAt(late));
+                    spreadV = 0.5 * std::abs(fitAt(late) - fitAt(early));
                     vErr = std::sqrt(var + s2 + (line - vAt) * (line - vAt) / 9);   // a third of the step: the next term
                 }
-                if (early) vErr = std::hypot(vErr, 0.5 * step1 * first.slope);
+                vErr = std::hypot(vErr, spreadV);
                 cy.esrFit = true;
             }
             cy.irDrop = vPrev - vAt;
@@ -1085,6 +1103,12 @@ Result chargeDischarge(const GcdInput &in, GcdDetail *detail) {
         }
         d.cycles << cy;
     }
+    if (startUnsure)
+        r.findings << make(Finding::Note,
+                           QStringLiteral("After a rest read less often than the step, the step started between the last rest "
+                                          "reading and one interval before its first reading: lost readings and a late switch look "
+                                          "the same. Charge and ESR are for the middle of that time, both ends in their ±."),
+                           QStringLiteral("Read the rest as often as the steps."));
     // self-discharge: the first rest after a charge or hold
     for (int s = 1; s < d.segs.size(); ++s) {
         const GcdSegment &g = d.segs[s];

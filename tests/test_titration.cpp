@@ -387,14 +387,46 @@ private slots:
                 const double x = I * k / Q;
                 c.t << t0 + k, c.v << 1 - x - bend * x * (1.5 - x) - I * R, c.i << -I;
             }
+            // the file's step table gives the switch: the discharge is 75 s, not the 29 s before it as well (0.8.2: 104 s,
+            // 39 % too much charge)
+            in.switchTimes << 0 << 100 << t0;
             GcdDetail d;
-            const Result r = chargeDischarge(in, &d);
+            Result r = chargeDischarge(in, &d);
             QVERIFY(!d.cycles.isEmpty());
-            const GcdCycle &k = d.cycles.last();
+            GcdCycle k = d.cycles.last();
             QVERIFY2(std::abs(k.esr - R) < std::max(0.1, 2 * k.esrErr) && k.esrErr < 0.5, qPrintable(QStringLiteral("%1 ± %2\n").arg(k.esr).arg(k.esrErr) + dump(r)));
-            // and the discharge is 75 s, not the 29 s before it as well (0.8.2: 104 s, 39 % too much charge)
             QVERIFY2(std::abs(k.qDischarge - I * 75) < 0.01 * I * 75, qPrintable(QStringLiteral("%1 C\n").arg(k.qDischarge) + dump(r)));
+            // without it a late switch and lost readings look alike: both ends are in the ±
+            in.switchTimes.clear();
+            r = chargeDischarge(in, &d);
+            k = d.cycles.last();
+            QVERIFY2(std::abs(k.esr - R) <= 1.01 * k.esrErr && std::abs(k.qDischarge - I * 75) <= 1.01 * k.qErr * k.qDischarge &&
+                         dump(r).contains("look the same"),
+                     qPrintable(QStringLiteral("%1 ± %2 Ω, %3 C\n").arg(k.esr).arg(k.esrErr).arg(k.qDischarge) + dump(r)));
         }
+    }
+    // 1 F, 5 Ω, resting at 1.000 V (read every 10 s), 10 mA discharge from 100 to 120 s every 1 s, the first four readings
+    // lost: from the times alone the switch was at 100 s or at 104 s. 0.8.3 before: taken as 104 s, 160 mC and 9 Ω
+    void lostReadingsAfterSlowRest() {
+        GcdInput in;
+        Curve &c = in.curve;
+        const double I = 0.01, R = 5;
+        for (int k = 0; k <= 10; ++k) c.t << 10 * k, c.v << 1.0, c.i << 0;
+        for (int k = 105; k <= 120; ++k) c.t << k, c.v << 1 - I * (k - 100) - I * R, c.i << -I;
+        for (int k = 1; k <= 5; ++k) c.t << 120 + 10 * k, c.v << 0.8, c.i << 0;
+        GcdDetail d;
+        Result r = chargeDischarge(in, &d);
+        QVERIFY(!d.cycles.isEmpty());
+        GcdCycle k = d.cycles.last();
+        const QString got = QStringLiteral("%1 ± %2 Ω, %3 ± %4 mC\n").arg(k.esr).arg(k.esrErr).arg(k.qDischarge * 1e3).arg(k.qErr * k.qDischarge * 1e3);
+        QVERIFY2(std::abs(k.esr - R) <= 1.01 * k.esrErr && k.esrErr < 2.5, qPrintable(got + dump(r)));
+        QVERIFY2(std::abs(k.qDischarge - 0.2) <= 1.01 * k.qErr * k.qDischarge && k.qErr * k.qDischarge < 0.025, qPrintable(got + dump(r)));
+        QVERIFY2(dump(r).contains("look the same"), qPrintable(dump(r)));
+        in.switchTimes << 100;
+        r = chargeDischarge(in, &d);
+        k = d.cycles.last();
+        QVERIFY2(std::abs(k.esr - R) < 0.1 && std::abs(k.qDischarge - 0.2) < 0.002 && !dump(r).contains("look the same"),
+                 qPrintable(QStringLiteral("%1 Ω, %2 C\n").arg(k.esr).arg(k.qDischarge) + dump(r)));
     }
     void firstDischargeReadingMissing() {   // 1 F, 0.1 Ω, ±10 mA, every 1 s; the reading 1 s after the switch is lost
         GcdInput in;

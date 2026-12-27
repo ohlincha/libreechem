@@ -80,6 +80,7 @@ Result galvanostatic(const CpInput &in, CpDetail *detail = nullptr);
 struct GcdInput {
     Curve curve;
     double massMg = kNaN;     // active mass (both electrodes of a two-electrode cell), optional
+    QVector<double> switchTimes;   // s, the steps' recorded start times (a file's step table), optional
 };
 struct GcdCycle {
     int charge = -1, discharge = -1;     // segment indices (−1: missing)
