@@ -175,6 +175,17 @@ private slots:
             QVERIFY2(ratio > 0.75 && ratio < 1.35, qPrintable(QStringLiteral("%1: %2").arg(QLatin1String(x.circuit)).arg(ratio)));
         }
     }
+    // a broad Havriliak-Negami relaxation (αβ = 0.1) still adds 4 Ω at 1e13 Hz: Rp is R_H = 100 Ω, not 95.9 Ω
+    void polarisationResistanceBroadRelaxation() {
+        const Circuit c(QStringLiteral("R0-H1"));
+        FitResult f;
+        f.ok = true;
+        f.params = c.parameters();
+        const double v[] = {10, 100, 1, 0.5, 0.2};
+        for (int k = 0; k < f.params.size(); ++k) f.params[k].value = v[k], f.params[k].error = 0;
+        const Quantity q = polarisationResistanceOf(c, f, 1e-3, 1e4);
+        QVERIFY2(std::abs(q.value - 100) < 0.01, qPrintable(QString::number(q.value)));
+    }
     // the last point of a blocking tail with few slow points is good
     void sparseBlockingEnd() {
         Spectrum s;

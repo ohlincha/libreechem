@@ -125,7 +125,17 @@ Quantity polarisationResistanceOf(const Circuit &c, const FitResult &f, double f
     Quantity q{QStringLiteral("Polarisation resistance Rp"), QStringLiteral("Ω"), kNaN, 0};
     QVector<double> v;
     for (const Parameter &p : f.params) v << p.value;
-    const double hi = 1e9 * fmax;
+    // the high-frequency limit: far enough up that the real part no longer changes (a broad relaxation such as
+    // Havriliak-Negami with a small αβ still adds several per cent at 1e9 × fmax); not reached: no Rp
+    double hi = 1e9 * fmax;
+    {
+        const double span = std::abs(c.impedance(1e-12 * fmin, v).real() - c.impedance(hi, v).real());
+        int tries = 0;
+        while (tries < 40 && hi < 1e250 &&
+               !(std::abs(c.impedance(hi, v).real() - c.impedance(1e6 * hi, v).real()) <= 1e-5 * span))
+            hi *= 1e6, ++tries;
+        if (!(std::abs(c.impedance(hi, v).real() - c.impedance(1e6 * hi, v).real()) <= 1e-5 * span)) return q;
+    }
     auto at = [&](double lo) { return c.impedance(lo, v).real() - c.impedance(hi, v).real(); };
     const double r = at(1e-12 * fmin), before = at(1e-9 * fmin);
     if (!std::isfinite(r) || !(r > 1e-6 * std::abs(c.impedance(hi, v).real())) || std::abs(r - before) > 1e-3 * r ||
