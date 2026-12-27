@@ -131,6 +131,8 @@ Result chronocoulometry(const AnsonInput &in, AnsonDetail *detail) {
         if (t > 0) d.x[k] = std::sqrt(t), d.y[k] = d.q[k];
     }
     // the blank: Qdl and a residual current (linear in t), or a trace of reactant (linear in t^½), whichever fits better
+    bool blankLate = false;
+    double blankDelay = 0;
     if (in.blank.curve.t.size() >= 10 && !in.blank.curve.meta.aborted) {
         const Curve &bc = in.blank.curve;
         const QVector<int> bs = segments(bc);
@@ -138,6 +140,10 @@ Result chronocoulometry(const AnsonInput &in, AnsonDetail *detail) {
         const double bt0 = stepStart(bc, ba);
         bool integ = false;
         const QVector<double> bq = chargeFrom(in.blank, ba, bt0, &integ);
+        // integrated current whose first sample comes well after the step: the blank's double-layer charge has passed
+        // before it and its intercept is near 0, which would count the sample's whole double layer as adsorbed
+        blankLate = integ && bc.t[ba] - bt0 > 0.002;
+        blankDelay = bc.t[ba] - bt0;
         QVector<double> bt(bc.t.size(), kNaN), bx(bc.t.size(), kNaN);
         for (int k = ba; k <= bb; ++k)
             if (bc.t[k] > bt0) bt[k] = bc.t[k] - bt0, bx[k] = std::sqrt(bt[k]);
@@ -211,7 +217,7 @@ Result chronocoulometry(const AnsonInput &in, AnsonDetail *detail) {
     if (std::isfinite(in.qdl)) {
         d.qdl = sgn * std::abs(in.qdl);
         d.qdlFrom = QStringLiteral("the value entered");
-    } else if (d.blankFit.first >= 0) {
+    } else if (d.blankFit.first >= 0 && !blankLate) {
         d.qdl = d.blankFit.intercept, d.qdlErr = d.blankFit.interceptErr;
         d.qdlFrom = QStringLiteral("the blank's intercept");
     } else if (mismatch <= 0.1) {
@@ -219,6 +225,11 @@ Result chronocoulometry(const AnsonInput &in, AnsonDetail *detail) {
         d.qdlErr = d.reverse.interceptErr;
         d.qdlFrom = QStringLiteral("the reverse step's intercept");
     }
+    if (blankLate && !std::isfinite(in.qdl))
+        r.findings << make(Finding::Warning,
+                           QStringLiteral("The blank is integrated current whose first sample comes %1 ms after the step: its "
+                                          "double-layer charge is missed, so its intercept is not used as Qdl.").arg(blankDelay * 1e3, 0, 'f', 1),
+                           QStringLiteral("Measure the blank with the chronocoulometry technique (it integrates in the instrument), or enter Qdl."));
     if (d.residual != 0)
         r.findings << make(Finding::Note, QStringLiteral("The blank carries a residual current of %1 µA; its charge is subtracted.")
                                               .arg(d.residual * 1e6, 0, 'g', 3));

@@ -219,6 +219,27 @@ private slots:
         QVERIFY2(near(d.qAds, 8e-6, 0.02), qPrintable(dump(r)));
         QVERIFY2(near(d.forward.slope, 20e-6, 0.02), qPrintable(dump(r)));
     }
+    // a blank of sampled current every 5 ms misses its double-layer charge (RC = 0.1 ms): its intercept is about 0, and
+    // Qdl = 0 would turn the sample's whole 10 µC double layer into an adsorbed layer of 1e-10 mol/cm²
+    void blankMissingChargingTransient() {
+        AnsonInput in;
+        CoulometryData &s = in.data, &bl = in.blank;
+        s.curve.meta.areaCm2 = bl.curve.meta.areaCm2 = 1;
+        for (int k = 1; k <= 1000; ++k) {
+            const double t = 1e-3 * k;
+            s.curve.t << t, s.curve.v << 0.7, s.curve.i << 0;
+            s.q << 10e-6 + 20e-6 * std::sqrt(t) + 1e-7 * t;
+        }
+        for (int k = 1; k <= 200; ++k) {
+            const double t = 5e-3 * k;
+            bl.curve.t << t, bl.curve.v << 0.7, bl.curve.i << 1e-7 + 10e-6 / 1e-4 * std::exp(-t / 1e-4);
+        }
+        in.electrons = 1, in.concMolL = 1e-3;
+        AnsonDetail d;
+        const Result r = chronocoulometry(in, &d);
+        QVERIFY2(!std::isfinite(d.gamma) || std::abs(d.gamma) < 2 * d.gammaErr, qPrintable(dump(r)));
+        QVERIFY2(dump(r).contains("blank"), qPrintable(dump(r)));
+    }
     void integratedStepBack() {
         AnsonInput in;
         in.data = cc(20e-6, 10e-6, 5e-6, 0, false, true, false);
