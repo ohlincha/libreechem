@@ -18,6 +18,12 @@ if(MSVC)
   add_compile_definitions(NOMINMAX)
 else()
   add_compile_options(-Wall -Wextra)
+  # a value read and changed in one expression gives different results on gcc, clang and MSVC: refuse it
+  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    add_compile_options(-Werror=unsequenced)
+  else()
+    add_compile_options(-Werror=sequence-point)
+  endif()
 endif()
 
 file(GLOB CORE_SOURCES CONFIGURE_DEPENDS src/core/*.cpp src/core/*.h)
