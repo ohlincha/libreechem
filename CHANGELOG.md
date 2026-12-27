@@ -19,6 +19,7 @@ Corrosion:
 - All values have an uncertainty, also when only the Tafel lines are used (icorr, Ecorr and the corrosion rate showed ± 0); it includes what the values change by over a shorter part of the curve.
 - Cyclic polarisation: pitting is judged from both scan directions over the whole reverse scan on a logarithmic scale: likely, not seen or not decided, with the reason. Before, the current 50 mV below the vertex decided, so real pitting could be reported as "not pitting" and transpassive dissolution as pitting. Erp has an uncertainty.
 - Cyclic polarisation with cathodic current positive: also recognised when the scan starts above Ecorr and turns back soon after the breakdown.
+- Cyclic polarisation: the loop with the largest area decides. A wide stretch lower down where the reverse current is only a little higher no longer turns a clear pitting loop into "pitting not seen".
 
 Impedance:
 
@@ -31,6 +32,8 @@ Impedance:
 - Kramers–Kronig check: the limit follows the noise of the spectrum (2 % for a quiet one, more for a noisy one), so noise alone seldom fails a valid spectrum. Points that are off together fail also below the limit. The result and the plot show the limit used.
 - Kramers–Kronig check: one bad point no longer hides a drift, and valid spectra with noise near 1 % are rejected about a third as often (3 % instead of 8 % of calculated ones).
 - Relaxation times: the ± of the polarisation resistance and of the peaks was about a tenth of the real error (it came only from λ); now from parts of the spectrum and other λ, it covers the true value. A peak counts only when it is stable; others are called possible, with a warning (false peaks on calculated spectra: from 0.43 to 0.03 per spectrum).
+- Polarisation resistance from a circuit fit: its ± uses how the fitted values depend on each other. For two overlapping arcs it was about 5 times too large.
+- Circuit fit: 100 random starting points instead of 40 (two strongly overlapping arcs could stop at another assignment of the arcs), and the same fit on Windows, macOS and Linux.
 
 Voltammetry:
 
@@ -50,6 +53,10 @@ Voltammetry:
 - Return peak of a slow couple: up to 18 % too small, now within 6 %.
 - D and k0 with a large cell resistance: each scan rate counts by the uncertainty of its peak, and a peak that falls from cycle to cycle is left out, with a note. D came out 30–85 % too low, k0 accordingly.
 - Pulse voltammetry: the baseline goes past noise to the foot of the peak.
+- Reduction only, several cycles: a cathodic peak that falls from cycle to cycle is now noticed and left out of D, with a note (D came out up to 5 times too low).
+- D from two or three scan rates: the ± includes the uncertainty of the peak currents (it was up to 4 times too small).
+- k0 near the ends of Nicholson's table: the ± and the weight of that rate are right (the uncertainty there was too small).
+- Electron transfer: a separation that scatters by a few millivolts without growing with the scan rate counts as reversible (k0 only a lower limit); before, one rate just over 63 mV gave a k0.
 
 GITT, PITT, chronocoulometry, charge-discharge:
 
@@ -70,6 +77,11 @@ Window:
 - A note that applies to several files is given once, with the files named.
 - Electron transfer and double-layer capacitance: files with oxidation negative are drawn turned round, as the note says.
 - Long names in the value table wrap instead of ending in "…"; units are no longer broken over two lines.
+- Practice run: the instrument menu reads "Simulated 1010E" (the longer name was cut with the fonts of macOS and Windows).
+
+Conductivity against temperature:
+
+- VTF is preferred over Arrhenius only when the bend matters (the apparent activation energy changes by more than 5 % over the range); a straight Arrhenius series could be called curved, with T0 of a few kelvin.
 
 ## 0.8.1
 

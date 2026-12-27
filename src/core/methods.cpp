@@ -131,15 +131,24 @@ Quantity polarisationResistanceOf(const Circuit &c, const FitResult &f, double f
     if (!std::isfinite(r) || !(r > 1e-6 * std::abs(c.impedance(hi, v).real())) || std::abs(r - before) > 1e-3 * r ||
         std::abs(c.impedance(1e-12 * fmin, v).imag()) > 0.01 * r)
         return q;
-    double s2 = 0;
-    for (int k = 0; k < v.size(); ++k) {
+    const int n = int(v.size());
+    QVector<double> g(n, 0.0);   // dRp/dp
+    for (int k = 0; k < n; ++k) {
         const double x = v[k], dx = std::max(1e-4 * std::abs(x), 1e-300);
         if (!(f.params[k].error > 0)) continue;
         v[k] = x + dx;
-        s2 += std::pow((at(1e-12 * fmin) - r) / dx * f.params[k].error, 2);
+        g[k] = (at(1e-12 * fmin) - r) / dx;
         v[k] = x;
     }
-    q.value = r, q.error = std::sqrt(s2);
+    double s2 = 0;   // the errors of the parameters depend on each other: two overlapping arcs share one sum
+    if (f.covariance.size() == n * n) {
+        for (int a = 0; a < n; ++a)
+            for (int b = 0; b < n; ++b) s2 += g[a] * g[b] * f.covariance[a * n + b];
+    } else {
+        for (int k = 0; k < n; ++k)
+            if (f.params[k].error > 0) s2 += std::pow(g[k] * f.params[k].error, 2);
+    }
+    q.value = r, q.error = std::sqrt(std::max(0.0, s2));
     return q;
 }
 

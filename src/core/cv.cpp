@@ -1369,6 +1369,7 @@ Result cyclicVoltammetry(const CvInput &in, CvDetail *detail) {
                     if (std::isfinite(e)) return e < (d.curves[f].anodic.ep + d.curves[f].cathodic.ep) / 2;
                 return true;
             };
+            bool fellSaid = false;   // once, not for either peak
             auto rs = [&](bool anodic, double *D, double *DErr) {
                 const double b = anodic ? d.bA : d.bC;
                 const QString which = anodic ? QStringLiteral("anodic") : QStringLiteral("cathodic");
@@ -1389,7 +1390,7 @@ Result cyclicVoltammetry(const CvInput &in, CvDetail *detail) {
                     if (!p.found) continue;
                     // a peak that falls from cycle to cycle: the solution at the electrode does not recover in between
                     double first = kNaN;
-                    const bool ox = !cd.anodic.found || !cd.cathodic.found || oxidisedFirst(f);
+                    const bool ox = cd.anodic.found && (!cd.cathodic.found || oxidisedFirst(f));
                     const CvPeak &fp = ox ? cd.anodic : cd.cathodic;   // the forward peak
                     for (double v : ox ? cd.cycleIpa : cd.cycleIpc)
                         if (!std::isfinite(first)) first = std::abs(v);
@@ -1411,14 +1412,16 @@ Result cyclicVoltammetry(const CvInput &in, CvDetail *detail) {
                     double xmin = INFINITY, xmax = 0;
                     for (double q : x) xmin = std::min(xmin, q), xmax = std::max(xmax, q);
                     if (x.size() < 2 || !(xmax > 1.01 * xmin)) {
-                        if (!out.isEmpty() && anodic)
+                        if (!out.isEmpty() && !fellSaid)
                             r.findings << make(Finding::Warning, fell + QStringLiteral(" No diffusion coefficient."),
                                                QStringLiteral("Record one cycle at each scan rate, after a rest with stirring."));
+                        fellSaid = fellSaid || !out.isEmpty();
                         return;
                     }
                 }
-                if (!out.isEmpty() && anodic)
+                if (!out.isEmpty() && !fellSaid)
                     r.findings << make(Finding::Note, fell + QStringLiteral(" Left out of D."), QStringLiteral("Record one cycle at each scan rate, after a rest with stirring."));
+                fellSaid = fellSaid || !out.isEmpty();
                 // each rate counts by the uncertainty of its peak
                 double sw = 0, mx = 0, my = 0, sxx = 0, sxy = 0, ss = 0;
                 for (int j = 0; j < x.size(); ++j) sw += w[j], mx += w[j] * x[j], my += w[j] * y[j];
@@ -1428,8 +1431,9 @@ Result cyclicVoltammetry(const CvInput &in, CvDetail *detail) {
                 if (!(slope > 0)) return;
                 for (int j = 0; j < x.size(); ++j) ss += w[j] * std::pow(y[j] - my - slope * (x[j] - mx), 2);
                 *D = std::pow(slope / k, 2);
-                // with the correction's own uncertainty (α between 0.4 and 0.6), and the baselines
-                *DErr = 2 * *D * std::sqrt((x.size() > 2 ? ss / (x.size() - 2) : 0.0) / sxx / (slope * slope) + std::pow(0.4 * (1 - lowest), 2) + under * under);
+                // from the uncertainties of the peaks, more when they scatter more than that (few rates can lie on a line by
+                // chance); with the correction's own uncertainty (α between 0.4 and 0.6), and the baselines
+                *DErr = 2 * *D * std::sqrt(std::max(1.0, x.size() > 2 ? ss / (x.size() - 2) : 1.0) / sxx / (slope * slope) + std::pow(0.4 * (1 - lowest), 2) + under * under);
                 if (!std::isfinite(b))
                     r.findings << make(Finding::Warning,
                                        QStringLiteral("Diffusion control of the %1 peak is not confirmed (b needs three scan rates).").arg(which));

@@ -9,6 +9,7 @@
 #include <cmath>
 #include <functional>
 #include <random>
+#include "core/samerandom.h"
 
 #include "core/methods.h"
 
@@ -48,7 +49,7 @@ inline Trace run(const Cell &x, const QVector<double> &path, double rate, double
     QVector<double> th;
     for (const Couple &c : x.couples) th << (c.startOx ? 1.0 : 0.0);
     std::mt19937 rng(x.seed);
-    std::normal_distribution<double> g(0, 1);
+    echem::Normal g(0, 1);
     double eOld = e[0];
     for (int k = 0; k < n; ++k) {
         QVector<double> conv(x.couples.size(), 0.0);

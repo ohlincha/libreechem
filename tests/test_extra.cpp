@@ -17,6 +17,7 @@
 #include <QTest>
 #include <cmath>
 #include <random>
+#include "core/samerandom.h"
 
 using namespace echem;
 
@@ -39,7 +40,7 @@ static bool near(double a, double b, double rel) { return std::isfinite(a) && st
 static EisData spectrumFile(const QString &path, const std::function<cplx(double)> &z, double f0, double f1, int perDecade,
                             double tempC = kNaN, double noise = 0.001, unsigned seed = 1) {
     std::mt19937 rng(seed);
-    std::normal_distribution<double> nz(0, 1);
+    echem::Normal nz(0, 1);
     Step s;
     s.kind = Technique::Eis;
     s.fStart = f0, s.fEnd = f1, s.perDecade = perDecade;
@@ -181,7 +182,7 @@ private slots:
         // a box of 10 µF with a 1 ms charging time, rates 10-200 mV/s, window −0.1…0.1 V, two cycles
         const double cdl = 10e-6, rc = 1e-3;
         std::mt19937 rng(5);
-        std::normal_distribution<double> nz(0, 1e-9);
+        echem::Normal nz(0, 1e-9);
         auto make = [&](double rate, double peak) {
             Curve c;
             c.scanRate = rate;
@@ -267,7 +268,7 @@ private slots:
         QTemporaryDir dir;
         const double sens = 0.04e-6;   // A per µM
         std::mt19937 rng(9);
-        std::normal_distribution<double> nz(0, 1e-9);
+        echem::Normal nz(0, 1e-9);
         PulseInput in;
         for (double c : {0.0, 2.0, 4.0, 6.0, 8.0, 10.0}) {
             Step s;
@@ -371,7 +372,7 @@ private slots:
         c.meta.areaCm2 = S;
         double e0 = 3.80, t = 0;
         std::mt19937 rng(2);
-        std::normal_distribution<double> nz(0, 2e-5);
+        echem::Normal nz(0, 2e-5);
         c.t << 0, c.v << e0, c.i << 0;
         for (int k = 0; k < 10; ++k) {
             const double dEs = 0.004 + 0.0005 * k, dEt = dEs * 2 * L / std::sqrt(PI * tau * D);
@@ -491,7 +492,7 @@ private slots:
         Result r = conductivityTemperature(in, &d);
         QVERIFY2(r.reportable(), qPrintable(dump(r)));
         QVERIFY2(near(d.ea, ea / 1e3, 0.03), qPrintable(dump(r)));
-        QVERIFY(!d.vtfBetter);
+        QVERIFY2(!d.vtfBetter, qPrintable(dump(r)));
         // VTF data: curved, VTF preferred, T0 found
         in.spectra.clear();
         for (double tc : {0.0, 10.0, 20.0, 30.0, 40.0, 50.0, 60.0, 70.0, 80.0, 90.0}) {

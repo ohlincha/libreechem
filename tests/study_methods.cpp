@@ -2,6 +2,7 @@
 #include <QCoreApplication>
 #include <cstdio>
 
+#include "core/samerandom.h"
 #include "core/corrosion.h"
 #include "core/cv.h"
 #include "core/drt.h"
@@ -39,6 +40,14 @@ static void cyclic() {
     add("transpassive, roughened 1.3x", "not seen", [](M &m) { m.kind = M::Rough; });
     add("active dissolution", "not seen", [](M &m) { m.kind = M::Active; m.top = 0.02; });
     add("active, roughened 1.5x", "undecided", [](M &m) { m.kind = M::Active; m.top = 0.02; m.film = 0.5; });
+    // a short loop (Erp 50 mV), and lower down a reverse current a little above the forward one
+    const QVector<const char *> tails{"loop, no tail", "loop + tail 1.1x", "loop + tail 1.3x", "loop + tail 1.6x", "loop + tail 2x", "loop + tail 3x"};
+    const double by[] = {1, 1.1, 1.3, 1.6, 2, 3};
+    for (double j : {1.6e-3, 1e-4, 2.5e-5})
+        for (int k = 0; k < 6; ++k)
+            add(tails[k], j > 1e-3 ? "likely" : j > 5e-5 ? "likely, 1/16" : "likely, 1/64", [&](M &m) { m.erp = 0.05, m.eb = 0.12, m.top = 0.17, m.jpit = j, m.tail = by[k], m.tailTop = 0.02; });
+    for (int k = 2; k < 6; ++k)
+        add(tails[k], "likely, joined", [&](M &m) { m.erp = 0.05, m.eb = 0.12, m.top = 0.17, m.tail = by[k], m.tailTop = 0.06; });
     printf("%-33s %-17s likely / not seen / undecided   Erp error mV (rms, median +-)\n", "case", "truth");
     for (const Case &c : cases) {
         int n[3] = {0, 0, 0}, ne = 0;
@@ -79,7 +88,7 @@ static void peaks(int N) {
         int s1[2] = {0, 0}, s2[2] = {0, 0}, none[2] = {0, 0};
         for (int z = 0; z < N; ++z) {
             std::mt19937 g(1000 * q + z + 7);
-            auto U = [&](double a, double b) { return std::uniform_real_distribution<double>(a, b)(g); };
+            auto U = [&](double a, double b) { return echem::UniformReal(a, b)(g); };
             auto L = [&](double a, double b) { return std::exp(U(std::log(a), std::log(b))); };
             cvsim::Cell x;
             cvsim::Couple c;
@@ -151,8 +160,8 @@ static void drt(int N) {
                 QVector<double> er, sd;
                 for (int z = 0; z < N; ++z) {
                     std::mt19937 g(unsigned(arcs * 1000 + cpe * 500 + noise * 1e4 + z * 7919));
-                    auto U = [&](double a, double b) { return std::uniform_real_distribution<double>(a, b)(g); };
-                    std::normal_distribution<double> nd(0, 1);
+                    auto U = [&](double a, double b) { return echem::UniformReal(a, b)(g); };
+                    echem::Normal nd(0, 1);
                     const double r0 = U(3, 30);
                     QVector<double> R, T, P;
                     double lt = U(-4.2, -3.6), rp = 0;

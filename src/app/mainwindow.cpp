@@ -623,7 +623,8 @@ QString MainWindow::setPractice(bool on) {
         }
         disconnectInstrument();
         practice_ = on;
-        instrumentBox_->setItemText(instrumentBox_->findData(k1010), on ? QStringLiteral("Gamry 1010E, simulated") : QStringLiteral("Gamry 1010E"));
+        // short: within the menu's 170 px also in the wider fonts of macOS and Windows
+        instrumentBox_->setItemText(instrumentBox_->findData(k1010), on ? QStringLiteral("Simulated 1010E") : QStringLiteral("Gamry 1010E"));
     }
     practiceAction_->setChecked(practice_);
     updateHeader();

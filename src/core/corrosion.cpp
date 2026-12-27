@@ -1334,7 +1334,8 @@ Result cyclicPolarisation(const CycPolInput &in, CycPolDetail *detail) {
         if (scatter / std::sqrt(width / stepE) > 0.05) width = std::max(width, 0.030);
         binErr = 1.25 * scatter / std::sqrt(std::max(1.0, width / stepE));
         const double tol = std::max(0.08, 2.5 * binErr);
-        // the widest run of bins with the reverse current above, over Ecorr
+        // the run of bins with the reverse current above, over Ecorr, that has the largest area: a pitting loop, not a wide
+        // stretch lower down where the passive current is a little higher than before
         const double bottom = (std::isfinite(d.ecorr) ? d.ecorr + 0.02 : -INFINITY);
         struct Bin { int a, b; double l; };
         QVector<Bin> bins;
@@ -1345,11 +1346,14 @@ Result cyclicPolarisation(const CycPolInput &in, CycPolDetail *detail) {
             a = b;
         }
         int bestA = -1, bestB = -2;
+        double most = 0;
         for (int k = 0, from = -1; k <= bins.size(); ++k) {
             const bool above = k < bins.size() && bins[k].l > tol;
             if (above && from < 0) from = k;
             if (!above && from >= 0) {
-                if (k - 1 - from > bestB - bestA) bestA = from, bestB = k - 1;
+                double size = 0;
+                for (int q = from; q < k; ++q) size += median(diff.mid(bins[q].a, bins[q].b - bins[q].a + 1));
+                if (size > most) most = size, bestA = from, bestB = k - 1;
                 from = -1;
             }
         }

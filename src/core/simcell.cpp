@@ -1,4 +1,5 @@
 #include "core/simcell.h"
+#include "core/samerandom.h"
 
 #include <QThread>
 #include <algorithm>
@@ -141,7 +142,7 @@ cd SimInstrument::impedance(double f) const {
 }
 
 double SimInstrument::noise(double scale) {
-    std::normal_distribution<double> n(0, 1);
+    echem::Normal n(0, 1);
     return scale * n(m_rng);
 }
 
@@ -557,7 +558,7 @@ bool SimInstrument::runKinetics(const Step &s, double ocp, const std::function<v
     switch (s.kind) {
     case Technique::Ocp: {
         double t = 0, transient = 0;
-        std::uniform_real_distribution<double> u(0, 1);
+        echem::UniformReal u(0, 1);
         QVector<double> hist;
         while (t <= s.duration && !stop) {
             if (m_cell == PassiveCell && u(m_rng) < 0.004) transient = -0.004;   // a metastable pit

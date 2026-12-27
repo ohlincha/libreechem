@@ -109,6 +109,7 @@ struct FitResult {
     bool ok = false;
     QString message;            // why it failed, or a note
     QVector<Parameter> params;  // fitted values and standard errors
+    QVector<double> covariance; // of params, row-major; 0 for a fixed one or one at its limit; empty when not determined
     double chi2 = 0;            // sum of weighted squared residuals
     double chi2nu = 0;          // per degree of freedom
     double meanError = 0;       // mean |Z_fit - Z| / |Z| over the points (fraction)

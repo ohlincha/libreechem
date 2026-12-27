@@ -2,6 +2,7 @@
 // peaks, D, k0, the capacitive share, pulse voltammetry.
 #include <QtTest>
 
+#include "core/samerandom.h"
 #include "core/cv.h"
 #include "core/voltammetry.h"
 #include "cvsim.h"
@@ -215,6 +216,56 @@ private slots:
         QVERIFY(one.curves[0].cycles == 2);
         NEAR(b.ipErr / b.ip, a.ipErr / a.ip, 1e-6);
     }
+    void cathodicOnlyFalling() {   // no anodic peak at all: the cathodic one is checked from cycle to cycle, too
+        Cell x;
+        x.couples << Couple{};
+        x.couples[0].k0 = 1e-6, x.couples[0].startOx = true;
+        auto dOf = [&](const QVector<double> &p, QString *text) {
+            CvInput in = series(x, p, {0.02, 0.05, 0.1, 0.2});
+            in.electrons = 1, in.concMolL = 1e-3, in.ruOhm = 1;
+            CvDetail d;
+            const Result r = cyclicVoltammetry(in, &d);
+            for (const CvCurveDetail &c : d.curves) if (c.anodic.found || !c.cathodic.found) return -1.0;
+            for (const Finding &f : r.findings) *text += f.text + QLatin1Char('\n');
+            return std::isfinite(d.dC) ? d.dC / 7e-6 : 0.0;
+        };
+        QString one, more;
+        const double a = dOf({0.45, -0.6, 0.45}, &one), b = dOf({0.45, -0.6, 0.45, -0.6, 0.45}, &more);
+        QVERIFY2(a > 0.3 && !one.contains("falls from cycle"), qPrintable(QString::number(a) + one));
+        QVERIFY2(b == 0 && more.count("the cathodic peak falls from cycle") >= 1 && more.contains("No diffusion coefficient"), qPrintable(QString::number(b) + more));
+    }
+    void diffusionFromTwoRates() {   // two rates lie on a line by construction: the uncertainty of D comes from the peaks'
+        Cell x;
+        x.couples << Couple{};
+        x.noise = 2e-7;
+        CvInput in = series(x, {-0.15, 0.6, -0.15}, {0.05, 0.1});
+        in.electrons = 1, in.concMolL = 1e-3, in.ruOhm = 1;
+        CvDetail d;
+        const Result r = cyclicVoltammetry(in, &d);
+        QVERIFY2(r.reportable() && std::isfinite(d.dA) && d.curves.size() == 2, qPrintable(QString::number(d.dA)));
+        const CvPeak &a = d.curves[0].anodic, &b = d.curves[1].anodic;
+        const double slopeRel = std::hypot(a.ipErr, b.ipErr) / (b.ip - a.ip);   // of (ip2 − ip1)/(√v2 − √v1)
+        QVERIFY2(d.dAErr / d.dA > 0.9 * 2 * slopeRel, qPrintable(QStringLiteral("%1 against %2").arg(d.dAErr / d.dA).arg(2 * slopeRel)));
+    }
+    void rateConstantAtTheTablesEnd() {   // near 212/n mV the 2 mV reach past the table: the uncertainty stays that of 2 mV
+        const int n = 2;
+        Cell x;
+        x.couples << Couple{};
+        x.couples[0].n = n;
+        for (double k0 = 1.7e-3; k0 > 9e-4; k0 *= 0.985) {
+            x.couples[0].k0 = k0;
+            EtInput e;
+            e.curves = series(x, {-0.15, 0.6, -0.15}, {0.1, 2}).curves;   // the faster one lies beyond the table
+            e.electrons = n, e.dCm2s = 7e-6, e.ruOhm = 1, e.areaCm2 = x.area;
+            EtDetail d;
+            electronTransfer(e, &d);
+            const double sep = n * d.dEp.first() * 1e3;
+            if (sep < 210 || !std::isfinite(d.k0Mean)) continue;
+            NEAR(d.k0Err / d.k0Mean, std::hypot(0.1, 2 * n * std::log(0.25 / 0.1) / (212 - 141)), 0.002);
+            return;
+        }
+        QFAIL("no separation near the table's end");
+    }
     void rateConstantTwoElectrons() {   // 2 mV in the separation are 4 mV on the scale of Nicholson's table
         auto run1 = [&](int n, double k0) {
             Cell x;
@@ -270,7 +321,7 @@ private slots:
     void pulseNoise() {   // 7: a pulse peak in noise
         double sum = 0, worst = 0;
         std::mt19937 g(5);
-        std::normal_distribution<double> nd(0, 1);
+        echem::Normal nd(0, 1);
         for (int q = 0; q < 40; ++q) {
             PulseInput in;
             PulseData p;

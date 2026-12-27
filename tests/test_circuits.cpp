@@ -4,6 +4,7 @@
 #include <QTest>
 #include <cmath>
 #include <random>
+#include "core/samerandom.h"
 
 using namespace echem;
 
@@ -21,7 +22,7 @@ Spectrum synth(const Circuit &c, const QVector<double> &v, double hi, double lo,
     Spectrum s;
     s.freq = logFreqs(hi, lo, 10);
     std::mt19937 rng(11);
-    std::normal_distribution<double> g(0, noise);
+    echem::Normal g(0, noise);
     for (double f : s.freq) {
         cplx z = c.impedance(f, v);
         if (noise > 0) z = cplx(z.real() + g(rng) * std::abs(z), z.imag() + g(rng) * std::abs(z));

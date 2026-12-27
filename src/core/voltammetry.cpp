@@ -365,7 +365,8 @@ Result electronTransfer(const EtInput &in, EtDetail *detail) {
                 psi = nicholsonPsi(x);
                 k0 = psi * std::sqrt(kPi * d.dUsed * f * d.rate[k]);
                 ks << k0;
-                rel << 0.5 * std::log(nicholsonPsi(std::max(61.0, x - dx)) / nicholsonPsi(std::min(212.0, x + dx)));
+                const double x1 = std::max(61.0, x - dx), x2 = std::min(212.0, x + dx);   // the table ends there: scaled to the full 2 mV
+                rel << dx / (x2 - x1) * std::log(nicholsonPsi(x1) / nicholsonPsi(x2));
             }
             d.psi << psi;
             d.k0 << k0;
@@ -374,7 +375,15 @@ Result electronTransfer(const EtInput &in, EtDetail *detail) {
         // (a reversible couple: the excess over 59/n mV is an uncorrected iR drop or the switching potential)
         double depLo = INFINITY, depHi = -INFINITY;
         for (double x : d.dEp) depLo = std::min(depLo, x), depHi = std::max(depHi, x);
-        const bool flat = m >= 3 && n * (depHi - depLo) < 0.003 && d.rate.last() >= 10 * d.rate.first() && !ks.isEmpty();
+        // judged by the rise of the fitted line of ΔEp against log v, not by the spread: the peak positions scatter by a
+        // millivolt or two
+        double sx = 0, sy = 0, sxx = 0, sxy = 0;
+        for (int k = 0; k < m; ++k) {
+            const double lx = std::log10(d.rate[k]);
+            sx += lx, sy += d.dEp[k], sxx += lx * lx, sxy += lx * d.dEp[k];
+        }
+        const double rise = m >= 2 ? (m * sxy - sx * sy) / (m * sxx - sx * sx) * std::log10(d.rate.last() / d.rate.first()) : kNaN;
+        const bool flat = m >= 3 && n * rise < 0.003 && d.rate.last() >= 10 * d.rate.first() && !ks.isEmpty();
         if (flat) {
             d.k0Lower = nicholsonPsi(std::clamp(n * depHi * 1e3 * 298.15 / T, 63.0, 212.0)) * std::sqrt(kPi * d.dUsed * f * vmax);
             r.findings << make(Finding::Warning,

@@ -5,6 +5,7 @@
 #include <QTest>
 #include <cmath>
 #include <random>
+#include "core/samerandom.h"
 
 using namespace echem;
 
@@ -26,7 +27,7 @@ private slots:
         // n = 1, A = 0.07 cm², c = 1 mM, D = 1e-5 cm²/s, sampled every ms for 2 s after a step at t = 0
         const double n = 1, F = 96485.33212, A = 0.07, c = 1e-6, D = 1e-5;   // c in mol/cm³
         std::mt19937 rng(3);
-        std::normal_distribution<double> noise(0, 2e-9);
+        echem::Normal noise(0, 2e-9);
         Curve cv;
         for (int k = 1; k <= 2000; ++k) {
             const double t = k * 1e-3;
@@ -177,7 +178,7 @@ private slots:
     void resistor() {
         // 100 Ω with a 1 mV offset, steps 10, 20, -10, -20 µA (cycled), noise 1 µV
         std::mt19937 rng(5);
-        std::normal_distribution<double> noise(0, 1e-6);
+        echem::Normal noise(0, 1e-6);
         Curve c;
         const double is[4] = {10e-6, 20e-6, -10e-6, -20e-6};
         for (int s = 0; s < 12; ++s)

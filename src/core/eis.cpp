@@ -1,4 +1,5 @@
 #include <random>
+#include "core/samerandom.h"
 #include <QRegularExpression>
 #include "core/eis.h"
 
@@ -65,7 +66,14 @@ struct Circuit::Node {
             return std::sqrt(rion * zs) / std::tanh(x);
         }
         case H:   // Havriliak–Negami: R/(1 + (jωτ)^α)^β
-            return p[first] / std::pow(1.0 + std::pow(jw * p[first + 1], p[first + 2]), p[first + 3]);
+        {   // a value run to 0 or ∞ during a fit: NaN, not std::pow's std::polar with NaN (an assertion in libstdc++)
+            auto power = [](cplx x, double y) {
+                const double r = std::abs(x);
+                if (r > 0 && std::isfinite(r) && std::isfinite(y)) return std::pow(x, y);
+                return r == 0 && y > 0 ? cplx(0.0) : cplx(std::numeric_limits<double>::quiet_NaN(), 0.0);
+            };
+            return p[first] / power(1.0 + power(jw * p[first + 1], p[first + 2]), p[first + 3]);
+        }
         }
         return 0;
     }
@@ -965,11 +973,12 @@ FitResult fit(const Circuit &c, const Spectrum &s, const QVector<Parameter> &sta
     }
     // random starting points (a fixed seed: the same file always gives the same fit): resistances over 10^-2..10^3,
     // capacitances over 10^-2..10^2 times the start, exponents 0.4..1; several values must change at once to reach
-    // another assignment of the arcs, which the restarts above cannot do
+    // another assignment of the arcs, which the restarts above cannot do; 100 of them: with 40, two strongly overlapping
+    // arcs fitted from a far start stopped at another assignment (chi2 1.7x) for 4 of 10 seeds
     {
         std::mt19937 rng(20261217u);
-        std::uniform_real_distribution<double> uni(0.0, 1.0);
-        for (int trial = 0; trial < 40; ++trial) {
+        echem::UniformReal uni(0.0, 1.0);
+        for (int trial = 0; trial < 100; ++trial) {
             QVector<double> u;
             for (int a = 0; a < n; ++a) {
                 const Parameter &pa = start[P.free[a]];
@@ -1189,6 +1198,15 @@ FitResult fit(const Circuit &c, const Spectrum &s, const QVector<Parameter> &sta
         out.params[idx].error = var >= 0 && std::isfinite(var) ? std::sqrt(var) * std::abs(dVdU(start[idx], v[idx]))
                                                                 : std::numeric_limits<double>::quiet_NaN();
         if (!posDef || !(var >= 0) || !std::isfinite(var)) good = false;
+    }
+    if (good) {
+        const int np = int(out.params.size());
+        out.covariance.fill(0, np * np);
+        for (int a = 0; a < na; ++a)
+            for (int b = 0; b < na; ++b) {
+                const int i = P.free[act[a]], j = P.free[act[b]];
+                out.covariance[i * np + j] = cs[a * na + b] / (d[act[a]] * d[act[b]]) * out.chi2nu * dVdU(start[i], v[i]) * dVdU(start[j], v[j]);
+            }
     }
     for (int k = 0; k < n; ++k)
         if (out.params[P.free[k]].atLimit) out.params[P.free[k]].error = std::numeric_limits<double>::quiet_NaN();

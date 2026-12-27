@@ -15,6 +15,7 @@
 #include <cmath>
 #include <functional>
 #include <random>
+#include "core/samerandom.h"
 
 using namespace echem;
 
@@ -32,7 +33,7 @@ EisData synth(const QString &circuit, const QVector<double> &values, double hi =
     const Circuit c(circuit);
     e.s.freq = logFreqs(hi, lo, 10);
     std::mt19937 rng(7);
-    std::normal_distribution<double> g(0, noise);
+    echem::Normal g(0, noise);
     for (double f : e.s.freq) {
         cplx z = c.impedance(f, values);
         if (noise > 0) z = cplx(z.real() + g(rng) * std::abs(z), z.imag() + g(rng) * std::abs(z));
@@ -119,7 +120,7 @@ private slots:
         int failing = 0;
         for (int seed = 1; seed <= 40; ++seed) {
             std::mt19937 g(seed);
-            std::normal_distribution<double> N(0, 1);
+            echem::Normal N(0, 1);
             Spectrum s;
             for (int k = 0; k <= 30; ++k) {
                 const double f = 1e4 * std::pow(10.0, -k / 6.0), w = 2 * M_PI * f;
@@ -147,6 +148,32 @@ private slots:
         QCOMPARE(f.strays.size(), 1);
         const Choice ch = chooseCircuit(s, 10, 1e5);
         QCOMPARE(ch.fit.strays.size(), 1);
+    }
+    // the uncertainty of Rp is the scatter of Rp over noisy spectra: the errors of the parameters are not independent
+    void polarisationResistanceUncertainty() {
+        const struct { const char *circuit; QVector<double> v; double fmin; } cases[] = {
+            {"R0-p(R1,Q1,R2-L2)", {10, 200, 2e-5, 0.9, 400, 200}, 0.01}, {"R0-p(R1,C1)-p(R2,C2)", {10, 100, 1e-4, 150, 3e-4}, 0.1}};
+        std::mt19937 rng(7);
+        echem::Normal g(0, 0.01);
+        for (const auto &x : cases) {
+            const Circuit c(QString::fromLatin1(x.circuit));
+            double s1 = 0, s2 = 0, e2 = 0;
+            const int N = 60;
+            for (int t = 0; t < N; ++t) {
+                Spectrum s;
+                for (double f = 1e4; f > x.fmin; f /= std::pow(10.0, 0.125)) {
+                    const cplx z = c.impedance(f, x.v);
+                    s.freq << f, s.z << z + std::abs(z) * cplx(g(rng), g(rng));
+                }
+                QVector<Parameter> st = c.parameters();
+                for (int k = 0; k < st.size(); ++k) st[k].value = x.v[k];
+                const Quantity q = polarisationResistanceOf(c, fit(c, s, st), x.fmin, 1e4);
+                s1 += q.value, s2 += q.value * q.value, e2 += q.error * q.error;
+            }
+            const double sd = std::sqrt((s2 - s1 * s1 / N) / (N - 1)), ratio = std::sqrt(e2 / N) / sd;
+            qInfo("%s: Rp %.1f, scatter %.2f, mean uncertainty %.2f", x.circuit, s1 / N, sd, std::sqrt(e2 / N));
+            QVERIFY2(ratio > 0.75 && ratio < 1.35, qPrintable(QStringLiteral("%1: %2").arg(QLatin1String(x.circuit)).arg(ratio)));
+        }
     }
     // the last point of a blocking tail with few slow points is good
     void sparseBlockingEnd() {
@@ -206,7 +233,7 @@ private slots:
         int both = 0, bothOf = 0, failing = 0;
         for (int seed = 1; seed <= 100; ++seed) {
             std::mt19937 g(seed);
-            std::normal_distribution<double> N(0, 1);
+            echem::Normal N(0, 1);
             Spectrum s, valid;
             for (int k = 0; k <= 60; ++k) {
                 const double f = 1e5 * std::pow(10.0, -k / 10.0);
@@ -235,7 +262,7 @@ private slots:
                 int failing = 0;
                 for (int seed = 1; seed <= 20; ++seed) {
                     std::mt19937 g(seed);
-                    std::normal_distribution<double> N(0, 1);
+                    echem::Normal N(0, 1);
                     Spectrum s;
                     for (int k = 0; k <= 48; ++k) {
                         const double f = 1e5 * std::pow(10.0, -k / 8.0);
@@ -341,8 +368,11 @@ private slots:
         for (int k = 0; k < start.size(); ++k) start[k].value = g[k];
         const FitResult r = fit(c, s, start);
         QVERIFY2(r.ok, qPrintable(r.message));
+        QVector<Parameter> p = r.params;   // the two arcs in series may come out with their labels swapped: the same fit
+        if (p[1].value > p[4].value)
+            for (int k = 1; k < 4; ++k) std::swap(p[k].value, p[k + 3].value);
         for (int k = 0; k < truth.size(); ++k)
-            QVERIFY2(std::abs(r.params[k].value / truth[k] - 1) < 1e-3, qPrintable(r.params[k].name + " " + QString::number(r.params[k].value)));
+            QVERIFY2(std::abs(p[k].value / truth[k] - 1) < 1e-3, qPrintable(p[k].name + " " + QString::number(p[k].value)));
     }
 
     void shapes() {

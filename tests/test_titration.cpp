@@ -8,6 +8,7 @@
 
 #include <QTest>
 #include <random>
+#include "core/samerandom.h"
 
 using namespace echem;
 static constexpr double PI = 3.14159265358979323846, F = 96485.33212;
@@ -36,7 +37,7 @@ static Curve gittCurve(bool sphere, double D, double L, double tau, double rest,
     const DiffusionTable u = diffusionTable(sphere, true);
     const double k = D / (L * L), dEs = 0.005, scale = dEs / ((sphere ? 3 : 1) * tau * k);
     std::mt19937 rng(3);
-    std::normal_distribution<double> nz(0, 1);
+    echem::Normal nz(0, 1);
     Curve c;
     c.meta.areaCm2 = 1;
     auto add = [&](double t, bool on) {
@@ -133,7 +134,7 @@ private slots:
         const DiffusionTable m = diffusionTable(sphere, false);
         const double i0 = 1e-4;
         std::mt19937 rng(4);
-        std::normal_distribution<double> nz(0, 1e-8);
+        echem::Normal nz(0, 1e-8);
         Curve c;
         c.meta.areaCm2 = 1;
         c.t << 0, c.v << 3.8, c.i << 0;
@@ -158,7 +159,7 @@ private slots:
         const DiffusionTable m = diffusionTable(true, false);
         for (const double ratio : {1.05, 1.13, 1.6}) {
             std::mt19937 rng(4);
-            std::normal_distribution<double> nz(0, 1e-8);
+            echem::Normal nz(0, 1e-8);
             Curve c;
             c.meta.areaCm2 = 1;
             c.t << 0, c.v << 3.8, c.i << 0;
@@ -179,7 +180,7 @@ private slots:
     // chronocoulometry: K t^½ + Qdl + Qads + residual current, after a quiet pre-step
     static CoulometryData cc(double K, double qdl, double qads, double ires, bool pre, bool back, bool charge, double dt = 1e-3, unsigned seed = 5) {
         std::mt19937 rng(seed);
-        std::normal_distribution<double> nz(0, 1);
+        echem::Normal nz(0, 1);
         CoulometryData x;
         Curve &c = x.curve;
         c.meta.areaCm2 = 0.07;
@@ -251,7 +252,7 @@ private slots:
         in.data = cc(20e-6, 5e-6, 0, 5e-6, false, false, true);
         in.blank = cc(0, 5e-6, 0, 5e-6, false, false, true, 1e-3, 6);
         std::mt19937 rng(9);
-        std::normal_distribution<double> nz(0, 1);
+        echem::Normal nz(0, 1);
         for (double &q : in.blank.q) q += 3e-7 * nz(rng);
         in.electrons = 1, in.concMolL = 1e-3;
         AnsonDetail d;
@@ -303,7 +304,7 @@ private slots:
     }
     void selfDischargeSteppedSampling() {   // every second, then every minute: ± is the noise of a reading
         std::mt19937 rng(4);
-        std::normal_distribution<double> nz(0, 1);
+        echem::Normal nz(0, 1);
         GcdInput in;
         Curve &c = in.curve;
         for (int k = 0; k <= 60; ++k) c.t << 10 * k, c.v << std::min(1.0, 0.02 * k), c.i << (k < 50 ? 1e-2 : 1e-4);

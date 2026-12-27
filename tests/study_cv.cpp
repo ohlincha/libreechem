@@ -3,6 +3,7 @@
 #include <cstdio>
 #include <map>
 
+#include "core/samerandom.h"
 #include "core/cv.h"
 #include "core/voltammetry.h"
 #include "cvsim.h"
@@ -31,7 +32,7 @@ int main(int argc, char **argv) {
     const bool clean = argc > 3;
     for (int q = 0; q < N; ++q) {
         std::mt19937 g(seed * 100003 + q);
-        auto U = [&](double a, double b) { return std::uniform_real_distribution<double>(a, b)(g); };
+        auto U = [&](double a, double b) { return echem::UniformReal(a, b)(g); };
         auto L = [&](double a, double b) { return std::exp(U(std::log(a), std::log(b))); };
         cvsim::Cell x;
         cvsim::Couple c;

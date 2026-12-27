@@ -7,6 +7,7 @@
 #include <QtTest>
 #include <cmath>
 #include <random>
+#include "core/samerandom.h"
 
 using namespace echem;
 
@@ -15,7 +16,7 @@ Spectrum calculated(const char *circuit, const QVector<double> &v, double fmax, 
     const Circuit c{QString::fromLatin1(circuit)};
     const int n = int(std::round(std::log10(fmax / fmin) * perDecade)) + 1;
     std::mt19937 rng(1);
-    std::normal_distribution<double> g(0, 1);
+    echem::Normal g(0, 1);
     Spectrum s;
     for (int i = 0; i < n; ++i) {
         const double f = fmax * std::pow(fmin / fmax, double(i) / (n - 1));
@@ -105,7 +106,7 @@ private slots:
         for (int seed = 1; seed <= 12; ++seed) {
             Spectrum s = calculated("R0-p(R1,Q1)-p(R2,Q2)", {10, 40, 5e-6, 0.92, 100, 8e-4, 0.88}, 1e5, 0.02, 8, 0);
             std::mt19937 g{unsigned(seed)};
-            std::normal_distribution<double> nd(0, 0.003);
+            echem::Normal nd(0, 0.003);
             for (cplx &z : s.z) z += std::abs(z) * cplx(nd(g), nd(g));
             if (seed % 2) s.z[26] *= 2.4;
             DrtInput in;

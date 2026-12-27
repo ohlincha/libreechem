@@ -6,6 +6,7 @@
 
 #include <cmath>
 #include <random>
+#include "core/samerandom.h"
 
 struct PolModel {
     double ea = -0.45, i0 = 10e-6;     // V, A/cm²: the activation-controlled branches cross here
@@ -40,7 +41,7 @@ struct PolModel {
 
     echem::Curve curve() const {
         std::mt19937 rng(seed);
-        std::normal_distribution<double> g(0, 1);
+        echem::Normal g(0, 1);
         echem::Curve c;
         const double e0 = ecorr(), ic = icorr();
         const int n = int(std::round((to - from) / step));

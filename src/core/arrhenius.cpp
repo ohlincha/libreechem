@@ -181,7 +181,11 @@ Result conductivityTemperature(const ArrheniusInput &in, ArrheniusDetail *detail
             for (int k = 0; k < x.size(); ++k) arr.ssr += std::pow(y[k] - l.at(x[k]), 2);
             d.aicArr = arr.aic();
             d.aicVtf = bestFit.aic();
-            d.vtfBetter = std::isfinite(d.aicVtf) && d.aicVtf < d.aicArr - 2 && d.vT0Err < 0.5 * d.vT0 && d.vT0 > 0;
+            // and only when the curvature matters: the apparent activation energy of the VTF line, R·(B·T²/(T − T0)² − T/2),
+            // changes by more than 5 % over the range (T0 a few kelvin is a straight line with a tiny bend)
+            auto eaAt = [&](double t) { return d.vB * t * t / ((t - d.vT0) * (t - d.vT0)) - t / 2; };
+            const bool bends = std::abs(eaAt(tmin) / eaAt(tmax) - 1) > 0.05;
+            d.vtfBetter = std::isfinite(d.aicVtf) && d.aicVtf < d.aicArr - 2 && d.vT0Err < 0.5 * d.vT0 && d.vT0 > 0 && bends;
         }
     }
     if (d.curved || d.r2 < 0.995) {

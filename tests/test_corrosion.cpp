@@ -11,6 +11,7 @@
 #include <QTextStream>
 #include <cmath>
 #include <random>
+#include "core/samerandom.h"
 
 using namespace echem;
 
@@ -31,7 +32,7 @@ static constexpr double kPi = 3.14159265358979323846;
 static Curve bvSweep(double from, double to, double step, double ecorr, double icorr, double ba, double bc, double ru, double rate,
                      unsigned seed = 1) {
     std::mt19937 rng(seed);
-    std::normal_distribution<double> noise(0, 1);
+    echem::Normal noise(0, 1);
     Curve c;
     const int n = int(std::round((to - from) / step));
     for (int k = 0; k <= n; ++k) {
@@ -296,7 +297,7 @@ private slots:
             m.seed = 100 + k, m.noise = 0;
             Curve c = m.curve();
             std::mt19937 g(k);
-            std::normal_distribution<double> n(0, 30e-9);
+            echem::Normal n(0, 30e-9);
             for (double &i : c.i) i += n(g);
             LprDetail d;
             polarisationResistance({c, 1.0}, &d);
@@ -410,12 +411,20 @@ private slots:
                 else
                     QVERIFY2(!std::isfinite(d.erp), qPrintable(dump(r)));
             }
+        // a short loop, and over a wider range below it a reverse current a little above the forward one
+        for (double tail : {1.1, 1.3, 1.6, 2.0, 3.0}) {
+            M m;
+            m.erp = 0.05, m.top = 0.17, m.tail = tail, m.tailTop = 0.02;
+            CycPolDetail d;
+            const Result r = cyclicPolarisation({m.curve(), 1.0, 1e-4}, &d);
+            QVERIFY2(d.pitting == Pitting::Likely && d.loopFactor > 10 && std::abs(d.erp - m.erp) < 0.01, qPrintable(QString::number(tail) + dump(r)));
+        }
     }
 
     void openCircuitSettles() {
         Curve c;
         std::mt19937 rng(5);
-        std::normal_distribution<double> noise(0, 2e-5);
+        echem::Normal noise(0, 2e-5);
         for (int k = 0; k <= 720; ++k) {
             const double t = 5.0 * k;
             c.t << t, c.v << -0.45 + 0.03 * std::exp(-t / 900) + noise(rng), c.i << 0;
@@ -523,7 +532,7 @@ private slots:
         const Circuit c(QStringLiteral("R0-p(R1,Q1)"));
         EisData e;
         std::mt19937 rng(2);
-        std::normal_distribution<double> noise(0, 0.002);
+        echem::Normal noise(0, 0.002);
         for (int k = 0; k <= 60; ++k) {
             const double fr = 1e5 * std::pow(10, -k / 10.0);
             const cplx z = c.impedance(fr, {10, 100, 1e-5, 0.9});

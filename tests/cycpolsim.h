@@ -6,12 +6,14 @@
 
 #include <cmath>
 #include <random>
+#include "core/samerandom.h"
 
 struct CycPolModel {
     enum Kind { Pit, PitOpen, Crevice, Passive, Transpassive, Rough, Active } kind = Pit;
     double ecorr = -0.22, ipass = 1.2e-6;   // V, A/cm²
     double eb = 0.12, erp = -0.05;          // V: breakdown; the pits stop growing
     double film = 0;                        // the passive current on the way back is lower by this share (thicker film)
+    double tail = 1, tailTop = 0;           // on the way back the passive current is this many times higher below tailTop (V)
     double top = 0.25, bottom = -0.30, step = 0.001;   // V
     double jpit = 1.6e-3;                   // A/cm²: growth of open pits (limited by transport)
     double ru = 0, noise = 0.02, noiseAbs = 0;   // Ω·cm², relative, A/cm²
@@ -21,7 +23,7 @@ struct CycPolModel {
         const double x = e - ecorr;
         if (kind == Active) return 5e-6 * (std::pow(10, x / 0.07) - std::pow(10, -x / 0.12)) * (back ? 1 + film : 1);
         double j = ipass * (1 - std::pow(10, -x / 0.12));
-        if (back && j > 0) j *= 1 - film;
+        if (back && j > 0) j *= (1 - film) * (e < tailTop ? tail : 1);
         double p = 0;
         if (kind == Transpassive || kind == Rough) p = 1e-4 * std::pow(10, (e - eb) / 0.06) * (back && kind == Rough ? 1.3 : 1);
         else if (kind != Passive) {
@@ -34,7 +36,7 @@ struct CycPolModel {
     }
     echem::Curve curve() const {
         std::mt19937 rng(seed);
-        std::normal_distribution<double> g(0, 1);
+        echem::Normal g(0, 1);
         echem::Curve c;
         const int up = int(std::lround((top + 0.30) / step)), down = int(std::lround((top - bottom) / step));
         for (int k = 0; k <= up + down; ++k) {
