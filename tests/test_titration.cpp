@@ -281,6 +281,27 @@ private slots:
         QVERIFY2(d.residualErr > 0 && d.forward.slopeErr > 1.1 * d.residualErr && d.forward.slopeErr < 1.5 * d.residualErr + 1e-7, qPrintable(dump(r)));
         QVERIFY(d.forward.interceptErr > 0.25 * d.residualErr);
     }
+    // the blank's residual current and its Qdl come from one line: their errors are correlated (the intercept against the
+    // slope), and since Qdl is subtracted the correlation adds to the uncertainty of the adsorbed charge (0.8.2: 1/1.33)
+    void adsorbedChargeBlankCovariance() {
+        AnsonInput in;
+        in.data = cc(20e-6, 5e-6, 0, 5e-6, false, false, true);
+        in.electrons = 1, in.concMolL = 1e-3;
+        const CoulometryData clean = cc(0, 5e-6, 0, 5e-6, false, false, true, 1e-3, 6);
+        std::mt19937 rng(11);
+        echem::Normal nz(0, 1);
+        double s1 = 0, s2 = 0, e2 = 0;
+        const int N = 150;
+        for (int t = 0; t < N; ++t) {
+            in.blank = clean;
+            for (double &q : in.blank.q) q += 3e-7 * nz(rng);
+            AnsonDetail d;
+            chronocoulometry(in, &d);
+            s1 += d.qAds, s2 += d.qAds * d.qAds, e2 += d.qAdsErr * d.qAdsErr;
+        }
+        const double sd = std::sqrt((s2 - s1 * s1 / N) / (N - 1)), ratio = std::sqrt(e2 / N) / sd;
+        QVERIFY2(ratio > 0.85 && ratio < 1.3, qPrintable(QStringLiteral("uncertainty/scatter %1 (scatter %2 µC)").arg(ratio).arg(sd * 1e6)));
+    }
     void sampledCurrentIntercept() {   // instantaneous samples of S/(2√t): the intercept is 0 within its ±
         for (int first : {1, 0}) {     // and in a file that starts at t = 0
             AnsonInput in;

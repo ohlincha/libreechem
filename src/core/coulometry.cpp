@@ -132,6 +132,7 @@ Result chronocoulometry(const AnsonInput &in, AnsonDetail *detail) {
     }
     // the blank: Qdl and a residual current (linear in t), or a trace of reactant (linear in t^½), whichever fits better
     bool blankLate = false;
+    double blankCov = 0, perResidual = 0;   // the blank's cov(Qdl, residual); the forward intercept per ampere of residual
     double blankDelay = 0;
     if (in.blank.curve.t.size() >= 10 && !in.blank.curve.meta.aborted) {
         const Curve &bc = in.blank.curve;
@@ -157,7 +158,12 @@ Result chronocoulometry(const AnsonInput &in, AnsonDetail *detail) {
             // where the two cannot be told apart their difference is part of the uncertainty
             const bool alike = std::min(lt.sd, lx.sd) > 0.97 * std::max(lt.sd, lx.sd);
             d.blankFit.interceptErr = std::hypot(std::hypot(l.interceptErr, ba > 0 && !integ ? l.sd : 0), alike ? 0.5 * (lt.intercept - lx.intercept) : 0);
-            if (linear && std::abs(l.slope) > 3 * l.slopeErr) d.residual = l.slope, d.residualErr = l.slopeErr;
+            if (linear && std::abs(l.slope) > 3 * l.slopeErr) {
+                d.residual = l.slope, d.residualErr = l.slopeErr;
+                double mt = 0;   // one line: cov(intercept, slope) = −mean(t)·σ²(slope)
+                for (int k = from; k <= bb; ++k) mt += bt[k];
+                blankCov = -mt / (bb - from + 1) * l.slopeErr * l.slopeErr;
+            }
         }
         if (d.residual != 0)   // the same current flows with the reactant present
             for (int k = a; k <= b; ++k) d.y[k] -= d.residual * (c.t[k] - d.t0);
@@ -191,6 +197,7 @@ Result chronocoulometry(const AnsonInput &in, AnsonDetail *detail) {
         const rg::Line l = rg::fitLine(d.x, ys, d.forward.first, d.forward.last), own = rg::fitLine(d.x, d.y, d.forward.first, d.forward.last);
         d.forward.slopeErr = std::hypot(d.forward.slopeErr, l.slope - own.slope);
         d.forward.interceptErr = std::hypot(d.forward.interceptErr, l.intercept - own.intercept);
+        perResidual = (l.intercept - own.intercept) / d.residualErr;
     }
     // charges are read against one point, the last before the step: its scatter shifts the whole line
     if (!d.integrated && d.fwd > 0) d.forward.interceptErr = std::hypot(d.forward.interceptErr, d.forward.sd);
@@ -267,6 +274,9 @@ Result chronocoulometry(const AnsonInput &in, AnsonDetail *detail) {
     if (std::isfinite(d.qdl)) {
         d.qAds = d.forward.intercept - d.qdl;
         d.qAdsErr = std::hypot(d.forward.interceptErr, d.qdlErr);
+        // the residual and Qdl from the same blank line: Qads = I(residual) − Qdl carries −2·∂I/∂res·cov(res, Qdl)
+        if (d.qdlFrom == QStringLiteral("the blank's intercept") && blankCov != 0)
+            d.qAdsErr = std::sqrt(std::max(0.0, d.qAdsErr * d.qAdsErr - 2 * perResidual * blankCov));
         if (in.electrons > 0 && area > 0) {
             d.gamma = sgn * d.qAds / (in.electrons * kFaraday * area);
             d.gammaErr = d.qAdsErr / (in.electrons * kFaraday * area);
