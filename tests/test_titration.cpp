@@ -240,6 +240,39 @@ private slots:
         QVERIFY2(!std::isfinite(d.gamma) || std::abs(d.gamma) < 2 * d.gammaErr, qPrintable(dump(r)));
         QVERIFY2(dump(r).contains("blank"), qPrintable(dump(r)));
     }
+    // 10 µF through 10 Ω, a 100 mV step: Qdl = 1 µC, RC = 100 µs. A current-only blank every 1 ms from 1 ms sees only
+    // 0.454 µA of it (0.000454 µC); taking its intercept as Qdl turned the sample's whole 1 µC into Γ ≈ 1e-11 mol/cm².
+    // The same blank sampled every 50 µs resolves the transient and gives Qdl
+    static CoulometryData rcBlank(double dt) {
+        CoulometryData bl;
+        bl.curve.meta.areaCm2 = 1;
+        const int n = int(std::lround(1.0 / dt));
+        for (int k = 1; k <= n; ++k) {
+            const double t = dt * k;
+            bl.curve.t << t, bl.curve.v << 0.1, bl.curve.i << 1e-6 / 1e-4 * std::exp(-t / 1e-4);
+        }
+        return bl;
+    }
+    void blankFastDoubleLayer() {
+        AnsonInput in;
+        CoulometryData &s = in.data;
+        s.curve.meta.areaCm2 = 1;
+        for (int k = 1; k <= 1000; ++k) {
+            const double t = 1e-3 * k;
+            s.curve.t << t, s.curve.v << 0.1, s.curve.i << 0;
+            s.q << 1e-6 + 20e-6 * std::sqrt(t);
+        }
+        in.electrons = 1, in.concMolL = 1e-3;
+        in.blank = rcBlank(1e-3);
+        AnsonDetail d;
+        Result r = chronocoulometry(in, &d);
+        QVERIFY2(!std::isfinite(d.gamma) || std::abs(d.gamma) < 2 * d.gammaErr, qPrintable(dump(r)));
+        QVERIFY2(dump(r).contains("blank"), qPrintable(dump(r)));
+        in.blank = rcBlank(5e-5);
+        r = chronocoulometry(in, &d);
+        QVERIFY2(std::abs(d.qdl - 1e-6) < std::max(0.05e-6, 3 * d.qdlErr) && d.qdlErr < 0.3e-6 && std::abs(d.qAds) < 3 * d.qAdsErr + 1e-9,
+                 qPrintable(QString("qdl %1 ± %2 ").arg(d.qdl).arg(d.qdlErr) + dump(r)));
+    }
     void integratedStepBack() {
         AnsonInput in;
         in.data = cc(20e-6, 10e-6, 5e-6, 0, false, true, false);

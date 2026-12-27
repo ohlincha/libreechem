@@ -141,10 +141,33 @@ Result chronocoulometry(const AnsonInput &in, AnsonDetail *detail) {
         const double bt0 = stepStart(bc, ba);
         bool integ = false;
         const QVector<double> bq = chargeFrom(in.blank, ba, bt0, &integ);
-        // integrated current whose first sample comes well after the step: the blank's double-layer charge has passed
-        // before it and its intercept is near 0, which would count the sample's whole double layer as adsorbed
-        blankLate = integ && bc.t[ba] - bt0 > 0.002;
+        // integrated current: its intercept is Qdl only if the samples resolve the charging transient. Otherwise the
+        // double-layer charge passed before the first sample and the intercept is near 0, which would count the sample's
+        // whole double layer as adsorbed. Resolved: the first two samples stand clearly above the steady current and
+        // decay, the second still with ≥ 5 % of the first (a time constant of at least a third of the interval), and the
+        // first comes within three time constants of the step; the charge missed before it counts in the uncertainty.
         blankDelay = bc.t[ba] - bt0;
+        double blankMissed = 0;
+        if (integ) {
+            blankLate = true;
+            const int half = (ba + bb) / 2;
+            if (bb - half >= 4 && ba + 1 <= bb) {
+                QVector<double> late, step;
+                for (int k = half; k <= bb; ++k) late << bc.i[k];
+                for (int k = half + 1; k <= bb; ++k) step << bc.i[k] - bc.i[k - 1];
+                const double steady = rg::median(late);
+                for (double &v : step) v = std::abs(v - rg::median(step));
+                const double sd = 1.48 * rg::median(step) / std::sqrt(2.0);
+                const double e0 = bc.i[ba] - steady, e1 = bc.i[ba + 1] - steady, r01 = e0 != 0 ? e1 / e0 : 0;
+                if (std::abs(e1) > 3 * sd && r01 >= 0.05 && r01 < 1) {
+                    const double tc = (bc.t[ba + 1] - bc.t[ba]) / std::log(1 / r01);
+                    if (blankDelay <= 3 * tc) {
+                        blankLate = false;
+                        blankMissed = std::abs(e0) * (tc * std::expm1(blankDelay / tc) - 0.5 * blankDelay);
+                    }
+                }
+            }
+        }
         QVector<double> bt(bc.t.size(), kNaN), bx(bc.t.size(), kNaN);
         for (int k = ba; k <= bb; ++k)
             if (bc.t[k] > bt0) bt[k] = bc.t[k] - bt0, bx[k] = std::sqrt(bt[k]);
@@ -157,7 +180,8 @@ Result chronocoulometry(const AnsonInput &in, AnsonDetail *detail) {
             d.blankFit.slope = l.slope, d.blankFit.slopeErr = l.slopeErr, d.blankFit.intercept = l.intercept;
             // where the two cannot be told apart their difference is part of the uncertainty
             const bool alike = std::min(lt.sd, lx.sd) > 0.97 * std::max(lt.sd, lx.sd);
-            d.blankFit.interceptErr = std::hypot(std::hypot(l.interceptErr, ba > 0 && !integ ? l.sd : 0), alike ? 0.5 * (lt.intercept - lx.intercept) : 0);
+            d.blankFit.interceptErr = std::hypot(std::hypot(l.interceptErr, ba > 0 && !integ ? l.sd : 0),
+                                                 std::hypot(alike ? 0.5 * (lt.intercept - lx.intercept) : 0, blankMissed));
             if (linear && std::abs(l.slope) > 3 * l.slopeErr) {
                 d.residual = l.slope, d.residualErr = l.slopeErr;
                 double mt = 0;   // one line: cov(intercept, slope) = −mean(t)·σ²(slope)
@@ -234,8 +258,9 @@ Result chronocoulometry(const AnsonInput &in, AnsonDetail *detail) {
     }
     if (blankLate && !std::isfinite(in.qdl))
         r.findings << make(Finding::Warning,
-                           QStringLiteral("The blank is integrated current whose first sample comes %1 ms after the step: its "
-                                          "double-layer charge is missed, so its intercept is not used as Qdl.").arg(blankDelay * 1e3, 0, 'f', 1),
+                           QStringLiteral("The blank is sampled current whose first sample comes %1 ms after the step, too late "
+                                          "or too sparse to resolve the charging: its double-layer charge is missed, so its "
+                                          "intercept is not used as Qdl.").arg(blankDelay * 1e3, 0, 'f', 1),
                            QStringLiteral("Measure the blank with the chronocoulometry technique (it integrates in the instrument), or enter Qdl."));
     if (d.residual != 0)
         r.findings << make(Finding::Note, QStringLiteral("The blank carries a residual current of %1 µA; its charge is subtracted.")
