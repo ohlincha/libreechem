@@ -321,7 +321,22 @@ private slots:
             QVERIFY(!d.cycles.isEmpty());
             const GcdCycle &k = d.cycles.last();
             QVERIFY2(std::abs(k.esr - R) < std::max(0.1, 2 * k.esrErr) && k.esrErr < 0.5, qPrintable(QStringLiteral("%1 ± %2\n").arg(k.esr).arg(k.esrErr) + dump(r)));
+            // and the discharge is 75 s, not the 29 s before it as well (0.8.2: 104 s, 39 % too much charge)
+            QVERIFY2(std::abs(k.qDischarge - I * 75) < 0.01 * I * 75, qPrintable(QStringLiteral("%1 C\n").arg(k.qDischarge) + dump(r)));
         }
+    }
+    void firstDischargeReadingMissing() {   // 1 F, 0.1 Ω, ±10 mA, every 1 s; the reading 1 s after the switch is lost
+        GcdInput in;
+        Curve &c = in.curve;
+        const double I = 0.01, R = 0.1;
+        for (int k = 0; k <= 100; ++k) c.t << k, c.v << I * k + I * R, c.i << I;
+        for (int k = 2; k <= 60; ++k) c.t << 100 + k, c.v << 1 - I * k - I * R, c.i << -I;
+        GcdDetail d;
+        const Result r = chargeDischarge(in, &d);
+        QVERIFY(!d.cycles.isEmpty());
+        const GcdCycle &k = d.cycles.last();
+        QVERIFY2(std::abs(k.esr - R) < std::max(0.02, 2 * k.esrErr), qPrintable(QStringLiteral("%1 ± %2\n").arg(k.esr).arg(k.esrErr) + dump(r)));
+        QVERIFY2(std::abs(k.qDischarge - I * 60) < 0.01 * I * 60, qPrintable(QStringLiteral("%1 C\n").arg(k.qDischarge) + dump(r)));
     }
     void selfDischargeSteppedSampling() {   // every second, then every minute: ± is the noise of a reading
         std::mt19937 rng(4);

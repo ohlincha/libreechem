@@ -947,6 +947,16 @@ Result chargeDischarge(const GcdInput &in, GcdDetail *detail) {
             first = k;
         }
     }
+    // where a segment starts: one interval before its first point. That interval is the gap to the point before, except
+    // after a rest logged more slowly than the segment (its own spacing as long as the gap): then the segment began one
+    // of its own intervals before its first point, not at the last rest reading. A gap after a charge is a lost reading.
+    auto slowRestBefore = [&](int si) {
+        const GcdSegment &x = d.segs[si];
+        if (si == 0 || x.first < 1 || x.last <= x.first || d.segs[si - 1].kind != GcdSegment::Rest) return false;
+        const double step1 = c.t[x.first + 1] - c.t[x.first], gap = c.t[x.first] - c.t[x.first - 1];
+        const double restStep = x.first >= 2 && d.segs[si - 1].first <= x.first - 2 ? c.t[x.first - 1] - c.t[x.first - 2] : gap;
+        return step1 > 0 && gap > 1.5 * step1 && restStep > 1.5 * step1;
+    };
     // cycles: each discharge with the charge (or hold) before it
     for (int s = 0; s < d.segs.size(); ++s) {
         const GcdSegment &g = d.segs[s];
@@ -959,13 +969,15 @@ Result chargeDischarge(const GcdInput &in, GcdDetail *detail) {
             break;
         }
         const int m = g.last - g.first + 1;
-        auto charge = [&](const GcdSegment &x, bool energy) {
+        auto charge = [&](int si, bool energy) {
+            const GcdSegment &x = d.segs[si];
             QVector<double> y;
             for (int k = 0; k < n; ++k) y << std::abs(c.i[k]) * (energy ? c.v[k] : 1.0);
             double q = integrate(c.t, y, x.first, x.last);
             // each point stands for one sample interval: the one before it, or for the file's first point the one after
             // (without that the file's first charge lacks an interval and the first cycle's efficiency is over 100 %)
-            if (x.first > 0) q += y[x.first] * (c.t[x.first] - c.t[x.first - 1]);
+            if (slowRestBefore(si)) q += y[x.first] * (c.t[x.first + 1] - c.t[x.first]);
+            else if (x.first > 0) q += y[x.first] * (c.t[x.first] - c.t[x.first - 1]);
             else if (x.last > x.first) q += y[x.first] * (c.t[x.first + 1] - c.t[x.first]);
             return q;
         };
@@ -974,11 +986,11 @@ Result chargeDischarge(const GcdInput &in, GcdDetail *detail) {
             return points > 0 ? 1 / (points * std::sqrt(12.0)) : 1.0;
         };
         cy.qErr = endError(g);
-        cy.qDischarge = charge(g, false);
-        cy.eDischarge = charge(g, true);
+        cy.qDischarge = charge(s, false);
+        cy.eDischarge = charge(s, true);
         if (cy.charge >= 0) {
-            cy.qCharge = charge(d.segs[cy.charge], false);
-            cy.eCharge = charge(d.segs[cy.charge], true);
+            cy.qCharge = charge(cy.charge, false);
+            cy.eCharge = charge(cy.charge, true);
             cy.ce = cy.qDischarge / cy.qCharge;
             // against a reference electrode (potentials below 0 V) ∫VI dt is no stored energy
             const GcdSegment &ch = d.segs[cy.charge];
@@ -1010,7 +1022,7 @@ Result chargeDischarge(const GcdInput &in, GcdDetail *detail) {
             double vAt = c.v[g.first], vErr = 0;
             // a last rest point well before the discharge is not its start: one sample interval before the first point is
             const double step1 = g.last > g.first ? c.t[g.first + 1] - c.t[g.first] : 0;
-            const bool early = step1 > 0 && c.t[g.first] - tPrev > 1.5 * step1;
+            const bool early = slowRestBefore(s);
             const double tSwitch = early ? c.t[g.first] - step1 : tPrev;
             int end = g.last;
             const int from = m >= 8 ? g.first + 1 : g.first;
