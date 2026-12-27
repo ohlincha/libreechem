@@ -82,7 +82,11 @@ inline Trace run(const Cell &x, const QVector<double> &path, double rate, double
         double E = e[k];
         if (x.ru > 0) {   // E + i(E)·Ru rises with E
             double lo = e[k] - 1, hi = e[k] + 1;
-            for (int it = 0; it < 36; ++it) (((E = (lo + hi) / 2) + current(E) * x.ru > e[k]) ? hi : lo) = E;
+            for (int it = 0; it < 36; ++it) {   // one statement per step: the order of evaluation is fixed
+                E = (lo + hi) / 2;
+                if (E + current(E) * x.ru > e[k]) hi = E;
+                else lo = E;
+            }
         }
         const double i = current(E);
         for (int q = 0; q < x.couples.size(); ++q) J[q][k] = j[q];
