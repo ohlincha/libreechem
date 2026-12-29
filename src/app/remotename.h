@@ -34,7 +34,7 @@ inline bool remotePrivateDir(const QString &dir) {
 // this user's private folder for the sockets; empty (and why) if it is missing or not private
 inline QString remoteDir(const QString &program, bool create, QString *error = nullptr) {
     QString base = qEnvironmentVariable("XDG_RUNTIME_DIR");
-    if (base.isEmpty() || !QFileInfo(base).isDir()) base = QDir::tempPath();
+    if (base.isEmpty() || !base.startsWith(QLatin1Char('/')) || !QFileInfo(base).isDir()) base = QDir::tempPath();   // a relative one would put the socket elsewhere
     const QString dir = QDir::cleanPath(base) + QLatin1Char('/') + program.toLower() + QLatin1Char('-') + QString::number(::getuid());
     const QByteArray d = QFile::encodeName(dir);
     if (create) ::mkdir(d.constData(), 0700);   // (fails when it is there: checked below)

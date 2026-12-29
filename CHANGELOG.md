@@ -2,6 +2,10 @@
 
 LibreEchem and DTA Converter share one version number.
 
+## 0.8.5
+
+- Remote control: a relative XDG_RUNTIME_DIR is not used (the socket stays in the private folder); on Windows a pipe that is busy or refuses also counts as another window listening.
+
 ## 0.8.4
 
 - Remote control is always on, as in LibreCycler: the window listens from the start, Settings > Remote control is gone, Take over ends the session only, and `LibreEchem --remote COMMAND` drives the open window (`--remote` alone still opens it).

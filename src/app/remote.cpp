@@ -308,6 +308,8 @@ bool RemoteControl::listen(QString *error) {
         QLocalSocket probe;
         probe.connectToServer(name);
         if (probe.waitForConnected(300)) return refuse(another);
+        // busy or refused: something is there all the same
+        if (probe.error() != QLocalSocket::ServerNotFoundError) return refuse(QStringLiteral("%1: %2").arg(name, probe.errorString()));
     }
 #endif
     if (!server_->listen(name)) return refuse(server_->errorString());

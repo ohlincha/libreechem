@@ -34,7 +34,7 @@ def socket_name(program):
         return env if private(os.path.dirname(env)) else None
     # this user's private folder: $XDG_RUNTIME_DIR or the temporary folder, /<program>-<uid>, mode 0700
     base = os.environ.get("XDG_RUNTIME_DIR")
-    if not base or not os.path.isdir(base):
+    if not base or not os.path.isabs(base) or not os.path.isdir(base):
         base = os.environ.get("TMPDIR") or temp_dir()
     folder = os.path.join(os.path.normpath(base), program.lower() + "-" + str(os.getuid()))
     if not private(folder):
