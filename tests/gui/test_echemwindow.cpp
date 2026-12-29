@@ -304,7 +304,7 @@ private slots:
         w.show();
         w.connectSimulator();
         QString err;
-        QVERIFY2(w.remote()->setEnabled(true, &err), qPrintable(err));
+        QVERIFY2(w.remote()->listen(&err), qPrintable(err));
         QLocalSocket s;
         s.connectToServer(w.remote()->socketName());
         const auto ask = [&](const QJsonObject &o) {

@@ -105,7 +105,7 @@ private slots:
         w_ = new MainWindow;
         w_->show();
         w_->setPractice(true);   // never looks for a device
-        QVERIFY(w_->remote()->setEnabled(true));
+        QVERIFY(w_->remote()->listen());
     }
     void cleanup() {
         while (auto *d = qobject_cast<QDialog *>(QApplication::activeModalWidget())) {   // left by a failure
@@ -144,7 +144,7 @@ private slots:
             for (const QJsonValue &p : run("page").value("pages").toArray()) check(good("page", {p.toString()}), p.toString());
             check(run("no.such").value("code").toInt() == 2, "unknown command");
             check(run("open", {"missing.dta"}).value("code").toInt() == 1, "missing file");
-            check(!run("settings.remote-control", {"off"}).value("ok").toBool(), "remote control only at the window");
+            check(!run("settings.remote-control", {"off"}).value("ok").toBool(), "no switch for remote control");
             check(ask({{"cmd", "status"}}).value("ok").toBool(), "status");   // the older commands
             check(ask({{"cmd", "connect"}, {"instrument", "Simulator"}}).value("ok").toBool(), "older connect");
             check(until([this] { return w_->findChild<QPushButton *>("connectBtn")->text() == "Disconnect"; }), "connected");
@@ -435,8 +435,8 @@ private slots:
             };
             check(until([take] { return take() != nullptr; }), "Take over beside the dialog");
             gui([take] { if (take()) take()->click(); return 0; });
-            check(run("state").value("code").toInt() == 2, "nobody gets in");
-            check(gui([this] { return w_->remote()->setEnabled(true); }), "allowed again");   // the dialog is the person's now
+            check(gui([this] { return w_->remote()->listening(); }), "still listening");   // the session ended, not remote control
+            check(good("state"), "a new session");   // the dialog is the person's now
             check(!run("calibrate-current-ranges.calibrate").value("ok").toBool(), "the person's dialog");
             check(until([] {
                       auto *b = QApplication::activeModalWidget() ? QApplication::activeModalWidget()->findChild<QPushButton *>("calibrationStop") : nullptr;

@@ -190,21 +190,20 @@ QString RemoteControl::socketName() const {
     return remoteSocketName(program_);
 }
 
-bool RemoteControl::enabled() const { return server_ && server_->isListening(); }
+bool RemoteControl::listening() const { return server_ && server_->isListening(); }
 
-bool RemoteControl::setEnabled(bool on, QString *error) {
-    if (on != enabled()) commands_->forget();
-    if (!on) {
-        for (QLocalSocket *s : std::as_const(clients_)) s->disconnectFromServer();
-        clients_.clear();
-        if (server_) server_->close();
-        lastCommand_ = 0;
-        idle_->stop();
-        if (menuAction_) menuAction_->setChecked(false);
-        updateBadge();
-        return true;
-    }
-    if (enabled()) return true;
+// Take over: the client connected now is cut off and open dialogs become the person's; the window goes on listening
+void RemoteControl::endSession() {
+    for (QLocalSocket *s : std::as_const(clients_)) s->disconnectFromServer();
+    clients_.clear();
+    lastCommand_ = 0;
+    commands_->forget();
+    updateBadge();
+    if (window_->statusBar()) window_->statusBar()->showMessage(QStringLiteral("Remote session ended."), 5000);
+}
+
+bool RemoteControl::listen(QString *error) {
+    if (listening()) return true;
     if (!server_) {
         server_ = new QLocalServer(this);
         server_->setSocketOptions(QLocalServer::UserAccessOption);   // this user only
@@ -245,22 +244,21 @@ bool RemoteControl::setEnabled(bool on, QString *error) {
         });
     }
     const QString name = socketName();
-    bool listening = server_->listen(name);
-    if (!listening) {
+    bool ok = server_->listen(name);
+    if (!ok) {
         QLocalSocket probe;
         probe.connectToServer(name);
         if (probe.waitForConnected(300)) {
-            if (error) *error = QStringLiteral("Another %1 already listens for remote control.").arg(program_);
+            if (error) *error = QStringLiteral("Another %1 window takes the remote commands.").arg(program_);
         } else {
             QLocalServer::removeServer(name);   // left by a crash
-            listening = server_->listen(name);
-            if (!listening && error) *error = server_->errorString();
+            ok = server_->listen(name);
+            if (!ok && error) *error = server_->errorString();
         }
     }
-    if (menuAction_) menuAction_->setChecked(listening);
-    if (listening) idle_->start();
+    if (ok) idle_->start();
     updateBadge();
-    return listening;
+    return ok;
 }
 
 QWidget *RemoteControl::badge(QWidget *parent) {
@@ -273,31 +271,13 @@ QWidget *RemoteControl::badge(QWidget *parent) {
     text->setToolTip(QStringLiteral("Another program on this computer is operating this window."));
     auto *take = new QPushButton(QStringLiteral("Take over"), b);
     take->setObjectName(QStringLiteral("remoteTakeOver"));
-    connect(take, &QPushButton::clicked, this, [this] {
-        setEnabled(false);
-        if (window_->statusBar()) window_->statusBar()->showMessage(QStringLiteral("Remote control off."), 5000);
-    });
+    take->setToolTip(QStringLiteral("Ends the session of the program operating this window."));
+    connect(take, &QPushButton::clicked, this, &RemoteControl::endSession);
     l->addWidget(text);
     l->addWidget(take);
     b->hide();
     badge_ = b;
     return b;
-}
-
-void RemoteControl::addMenu(QMenuBar *bar) {
-    QMenu *settings = nullptr;
-    for (QAction *a : bar->actions())
-        if (a->menu() && plain(a->text()) == QLatin1String("settings")) settings = a->menu();
-    if (!settings) settings = bar->addMenu(QStringLiteral("&Settings"));
-    menuAction_ = settings->addAction(QStringLiteral("&Remote control"));
-    menuAction_->setCheckable(true);
-    menuAction_->setChecked(enabled());
-    menuAction_->setToolTip(QStringLiteral("Lets a program on this computer operate this window while you watch."));
-    connect(menuAction_, &QAction::triggered, this, [this](bool on) {
-        QString e;
-        if (!setEnabled(on, &e) && on && window_->statusBar())
-            window_->statusBar()->showMessage(QStringLiteral("Remote control not started: %1").arg(e), 8000);
-    });
 }
 
 void RemoteControl::touch() {
@@ -306,7 +286,7 @@ void RemoteControl::touch() {
 }
 
 void RemoteControl::updateBadge() {
-    const bool driving = enabled() && (!clients_.isEmpty() ||
+    const bool driving = listening() && (!clients_.isEmpty() ||
                                        QDateTime::currentMSecsSinceEpoch() - lastCommand_ < kDrivingMs);
     if (badge_ && badge_->isVisible() != driving) badge_->setVisible(driving);
     const QString mark = QStringLiteral(" — Claude is driving");
@@ -333,7 +313,7 @@ void RemoteControl::dialogBadge(bool driving) {
     text->setObjectName(QStringLiteral("simBanner"));
     auto *take = new QPushButton(QStringLiteral("Take over"), b);
     take->setObjectName(QStringLiteral("remoteTakeOverDialog"));
-    connect(take, &QPushButton::clicked, this, [this] { setEnabled(false); });
+    connect(take, &QPushButton::clicked, this, &RemoteControl::endSession);
     l->addWidget(text);
     l->addWidget(take);
     b->adjustSize();
@@ -650,7 +630,6 @@ QJsonObject RemoteControl::handle(const QJsonObject &req, QWidget *target) {
         if (!a) return fail(QStringLiteral("no such menu item"));
         if (!a->isEnabled()) return fail(QStringLiteral("that menu item is disabled"));
         if (a->menu()) return fail(QStringLiteral("that is a menu; name an item in it"));
-        if (a == menuAction_) return fail(QStringLiteral("remote control is switched off from the window only"));
         QPointer<QAction> pa = a;
         QTimer::singleShot(0, this, [pa] {
             if (pa) pa->trigger();

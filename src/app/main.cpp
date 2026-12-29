@@ -1,6 +1,8 @@
 // LibreEchem: the window.
-//   LibreEchem [--method N] [--remote] [FILE...]   files into the method's inputs (in its order); --remote: remote
-//                                                  control on (app/remote.h); --help, --version print and quit
+//   LibreEchem [--method N] [FILE...]   files into the method's inputs (in its order); --help, --version print and quit.
+//                                       The window takes commands from outside from the start (app/remote.h); --remote
+//                                       alone is accepted and does nothing more.
+//   LibreEchem --remote COMMAND [arguments]   drives the window that is open (on Windows: libreechem-cli, with a console)
 //   LIBREECHEM_SHOT=out.png,SECONDS[,TAB]   save a screenshot (of plot tab TAB) and quit
 //   LIBREECHEM_REPORT=out.pdf               also write the report (pdf or txt) before quitting
 //   LIBREECHEM_HELP=topic                   open that help page; the screenshot is of the help
@@ -11,6 +13,7 @@
 #include "app/helpwindow.h"
 #include "app/mainwindow.h"
 #include "app/remote.h"
+#include "app/remoteclient.h"
 #include "app/theme.h"
 
 #include <QSessionManager>
@@ -20,6 +23,7 @@
 #include <QCheckBox>
 #include <QIcon>
 #include <QScreen>
+#include <QStatusBar>
 #include <QTimer>
 
 #include <cstdio>
@@ -45,13 +49,16 @@ void print(const QString &text, FILE *to = stdout) {
 }
 
 const char *kUsage =
-    "Usage: LibreEchem [--method N] [--remote] [FILE...]\n"
+    "Usage: LibreEchem [--method N] [FILE...]\n"
+    "       LibreEchem --remote COMMAND [arguments]\n"
     "\n"
-    "Opens the window; FILEs go into method N's inputs, or are opened as File > Open does.\n"
+    "Opens the window; FILEs go into method N's inputs, or are opened as File > Open does. The window takes\n"
+    "commands from other programs on this computer while you watch (local socket libreechem-<user>).\n"
     "\n"
     "  --method N   the analysis method to put the files into (its place in the list, from 0)\n"
-    "  --remote     remote control on: another program on this computer may operate the window while you watch\n"
-    "               (Settings > Remote control; local socket libreechem-<user>; tools/libreremote.py is a client)\n"
+    "  --remote COMMAND [arguments]\n"
+    "               drives the open window instead of opening one; answers in JSON (libreechem-cli --help\n"
+    "               lists the commands; on Windows use libreechem-cli)\n"
     "  --help       this text\n"
     "  --version    the version\n";
 }  // namespace
@@ -61,6 +68,12 @@ static int endPipe[2] = {-1, -1};   // a signal handler may only write: the wind
 #endif
 
 int main(int argc, char **argv) {
+    // --remote COMMAND: the client of the window that is open, no window of its own
+    if (argc > 2 && !qstrcmp(argv[1], "--remote") && qstrncmp(argv[2], "--", 2)) {
+        QCoreApplication client(argc, argv);
+        print(QString());   // Windows: the console it was started from, if any
+        return echemRemote(client.arguments().mid(2));
+    }
     // before the window: --help and --version print and quit, an unknown option is refused (not opened as a file)
     for (int k = 1; k < argc; ++k) {
         const QString a = QString::fromLocal8Bit(argv[k]);
@@ -114,9 +127,11 @@ int main(int argc, char **argv) {
     }
 #endif
     QStringList args = app.arguments().mid(1);
-    if (args.removeAll(QStringLiteral("--remote")) > 0) {
-        QString e;
-        if (!w.remote()->setEnabled(true, &e)) print(QStringLiteral("LibreEchem: remote control not started: %1\n").arg(e), stderr);
+    args.removeAll(QStringLiteral("--remote"));   // older calls: the window listens anyway
+    // commands from outside from the start (not for screenshots, which quit on their own)
+    if (QString e; !qEnvironmentVariableIsSet("LIBREECHEM_SHOT") && !w.remote()->listen(&e)) {
+        print(QStringLiteral("LibreEchem: no commands from outside: %1\n").arg(e), stderr);
+        w.statusBar()->showMessage(QStringLiteral("No commands from outside: %1").arg(e), 10000);
     }
     int method = 0;
     const int m = int(args.indexOf(QStringLiteral("--method")));

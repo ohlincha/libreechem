@@ -57,8 +57,8 @@ only the first counts for conductivity and activation energy. Details: [docs/tem
 ### From the command line
 
 - `echemcheck` analyses files without a window; alone, it lists its options.
-- `LibreEchem --remote` lets a script or an AI assistant operate the open window while you watch. **Take over** ends it.
-  Client: `tools/libreremote.py` (`list`, `click Connect`, `set Duration 10`, `shot out.png`).
+- A script or an AI assistant can operate the open window while you watch: `LibreEchem --remote COMMAND` (on Windows
+  `libreechem-cli --remote COMMAND`). The window listens from the start; **Take over** ends the session. Also: `tools/libreremote.py` (`list`, `click Connect`, `set Duration 10`, `shot out.png`).
 
 ## DTA Converter
 
@@ -70,7 +70,7 @@ sheet per table with units. Every digit is kept. Existing files are replaced onl
 ```
 dtaconvert convert [--xlsx] [--csv | --csv-semicolon] [--out FOLDER] [--overwrite] FILE|FOLDER ...
 dtaconvert info FILE
-libreechem-cli --remote COMMAND      # drives the open LibreEchem window (Settings > Remote control); --help lists the commands
+libreechem-cli --remote COMMAND      # drives the open LibreEchem window; --help lists the commands
 ```
 
 ## What has been tried

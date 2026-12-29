@@ -47,7 +47,7 @@ public:
     void startRun();
     void selectSetup(int entry);       // the Set up view's method (methodEntries() order)
     void showResultsWhenDone() { resultsWhenDone_ = true; }
-    class RemoteControl *remote() const { return remote_; }   // --remote, Settings ▸ Remote control
+    class RemoteControl *remote() const { return remote_; }   // commands from outside (listens from the start)
 
 protected:
     void closeEvent(QCloseEvent *e) override;

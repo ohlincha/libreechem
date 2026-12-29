@@ -1,6 +1,6 @@
 #pragma once
 // Remote driving: a program's window driven from outside (a Claude session on the same computer) while the user
-// watches. Off unless the program is started with --remote or Settings ▸ Remote control is ticked. The program
+// watches. Always on: the window listens from the start (main.cpp; not for screenshots). The program
 // listens on a local socket (Unix socket / Windows named pipe) named <program>-<user>, or $<PROGRAM>_REMOTE; one JSON
 // object per line each way, answered in order:
 //   → {"cmd":"list"}                          ← {"ok":true,"window":"LibreEchem","controls":[{"type":"button",...},...]}
@@ -14,7 +14,8 @@
 // of a field). Everything goes through the window's own controls, so the user sees each step happen and every check
 // and question of the program applies; clicks run after the answer, so a dialog they open never blocks the socket
 // (list then shows the dialog's controls). While a client is connected or has sent a command in the last 30 s, the
-// header shows "CLAUDE IS DRIVING" with Take over, which ends remote control until it is ticked again.
+// header shows "CLAUDE IS DRIVING" with Take over, which cuts off that client and gives open dialogs to the person;
+// the window goes on listening.
 // tools/libreremote.py is a client; libreechem-cli names every control ("cmd":"do", windowcommands.h).
 #include <QJsonObject>
 #include <QObject>
@@ -28,7 +29,6 @@
 class QLocalServer;
 class QLocalSocket;
 class QMainWindow;
-class QMenuBar;
 class QLabel;
 class QFrame;
 class QTimer;
@@ -42,10 +42,9 @@ public:
     RemoteControl(QMainWindow *window, const QString &program);
     // the header badge (hidden until driven): add it to the header's layout
     QWidget *badge(QWidget *parent);
-    // Settings ▸ Remote control (ticked = listening); the Settings menu is made if the bar has none
-    void addMenu(QMenuBar *bar);
-    bool setEnabled(bool on, QString *error = nullptr);
-    bool enabled() const;
+    bool listen(QString *error = nullptr);   // from the start; false (and why) if another window has the socket
+    bool listening() const;
+    void endSession();                        // Take over: the connected client is cut off, the window still listens
     QString socketName() const;
 
     WindowCommands *commands() const { return commands_; }   // every control by name
@@ -74,6 +73,5 @@ private:
     QPointer<QWidget> badge_;
     QPointer<QFrame> flash_;
     QTimer *idle_ = nullptr;
-    QAction *menuAction_ = nullptr;
     qint64 lastCommand_ = 0;
 };

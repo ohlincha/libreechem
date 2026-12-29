@@ -503,7 +503,6 @@ MainWindow::MainWindow() {
         d.exec();
     });
     Theme::addAppearanceMenu(menuBar(), this);
-    remote_->addMenu(menuBar());
     remote_->openHook = [this](const QStringList &files) {
         openAny(files);
         return true;

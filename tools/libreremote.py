@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Drive a running LibreEchem (or another Libre* program) window over its remote-control socket.
 
-The program must run with --remote (or Settings > Remote control ticked). The window shows
-"CLAUDE IS DRIVING" while it is driven; Take over there ends remote control.
+LibreEchem listens from the start. The window shows "CLAUDE IS DRIVING" while it is driven;
+Take over there ends the session.
 
   libreremote.py [--program LibreEchem] '{"cmd":"status"}'
   libreremote.py status | list
@@ -42,14 +42,13 @@ class Conn:
                 s.connect(path)
                 self.f = s.makefile("rwb", buffering=0)
         except OSError:
-            sys.exit(f"{program} is not listening for remote control: start it with --remote "
-                     "or tick Settings > Remote control")
+            sys.exit(f"No {program} window is open.")
 
     def ask(self, req):
         self.f.write((json.dumps(req) + "\n").encode())
         line = self.f.readline()
         if not line:
-            sys.exit("no answer (remote control was switched off in the window?)")
+            sys.exit("no answer (Take over in the window?)")
         return json.loads(line)
 
 

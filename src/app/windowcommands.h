@@ -5,7 +5,7 @@
 // dialog's title. General commands (state, page, answer, stop, ...) come on top. RemoteControl carries the commands and
 // does the setting and clicking, through the window's own controls: every limit and question of the program applies.
 //
-// A real instrument: remote control is switched on by a person, shown while it is used, and ended by Take over (remote.h). In
+// A real instrument: remote control is shown while it is used, and a person ends the session with Take over (remote.h). In
 // addition, a dialog that a person opened is only finished by a person; from outside it can be read, stopped or closed.
 #include <QJsonObject>
 #include <QObject>

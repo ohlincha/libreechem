@@ -107,4 +107,10 @@ if(LIBREECHEM_GUI)   # the windows themselves (without a screen)
     add_test(NAME ${name} COMMAND ${name})
     set_tests_properties(${name} PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QTEST_FUNCTION_TIMEOUT=1200000")   # ms; every width of the window on a slow computer
   endforeach()
+  # the program itself: listens from the start, libreechem-cli and LibreEchem --remote reach it
+  add_executable(test_remotestart tests/gui/test_remotestart.cpp)
+  target_link_libraries(test_remotestart PRIVATE Qt6::Core Qt6::Test)
+  target_compile_definitions(test_remotestart PRIVATE LIBREECHEM_EXE="$<TARGET_FILE:libreechem>" CLI_EXE="$<TARGET_FILE:libreechem-cli>")
+  add_dependencies(test_remotestart libreechem libreechem-cli)
+  add_test(NAME test_remotestart COMMAND test_remotestart)
 endif()

@@ -274,7 +274,6 @@ QJsonObject WindowCommands::state() const {
 QJsonObject WindowCommands::use(const Entry &e, const QStringList &args) {
     if (auto *a = qobject_cast<QAction *>(e.object)) {
         if (openDialog()) return fail(QStringLiteral("a dialog is open: answer it first"));
-        if (e.name == QLatin1String("settings.remote-control")) return fail(QStringLiteral("remote control is switched at the window only"));
         if (!a->isEnabled()) return fail(QStringLiteral("not available now"));
         if (a->isCheckable() && !args.isEmpty()) {
             const QString v = args.first().toLower();
