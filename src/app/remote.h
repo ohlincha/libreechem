@@ -1,7 +1,8 @@
 #pragma once
 // Remote driving: a program's window driven from outside (a Claude session on the same computer) while the user
 // watches. Always on: the window listens from the start (main.cpp; not for screenshots). The program
-// listens on a local socket (Unix socket / Windows named pipe) named <program>-<user>, or $<PROGRAM>_REMOTE; one JSON
+// listens on a local socket (Unix socket in a folder of the user's own / Windows named pipe; remotename.h), one window
+// per user (a lock); one JSON
 // object per line each way, answered in order:
 //   → {"cmd":"list"}                          ← {"ok":true,"window":"LibreEchem","controls":[{"type":"button",...},...]}
 //   → {"cmd":"set","label":"Scan rate","value":"50"}            ← {"ok":true}
@@ -15,7 +16,7 @@
 // and question of the program applies; clicks run after the answer, so a dialog they open never blocks the socket
 // (list then shows the dialog's controls). While a client is connected or has sent a command in the last 30 s, the
 // header shows "CLAUDE IS DRIVING" with Take over, which cuts off that client and gives open dialogs to the person;
-// the window goes on listening.
+// the window goes on listening, and what the old session asked for and has not happened yet does not happen.
 // tools/libreremote.py is a client; libreechem-cli names every control ("cmd":"do", windowcommands.h).
 #include <QJsonObject>
 #include <QObject>
@@ -24,9 +25,11 @@
 #include <QString>
 
 #include <functional>
+#include <memory>
 #include <optional>
 
 class QLocalServer;
+class QLockFile;
 class QLocalSocket;
 class QMainWindow;
 class QLabel;
@@ -40,9 +43,11 @@ class RemoteControl : public QObject {
     Q_OBJECT
 public:
     RemoteControl(QMainWindow *window, const QString &program);
+    ~RemoteControl() override;
     // the header badge (hidden until driven): add it to the header's layout
     QWidget *badge(QWidget *parent);
-    bool listen(QString *error = nullptr);   // from the start; false (and why) if another window has the socket
+    // from the start; false (and why) if another window of this user listens (it keeps listening: one lock per user)
+    bool listen(QString *error = nullptr);
     bool listening() const;
     void endSession();                        // Take over: the connected client is cut off, the window still listens
     QString socketName() const;
@@ -67,6 +72,7 @@ private:
     QMainWindow *window_;
     QString program_;
     QLocalServer *server_ = nullptr;
+    std::unique_ptr<QLockFile> lock_;   // held while listening: the one window of this user that takes commands
     WindowCommands *commands_ = nullptr;
     QPointer<QWidget> dialogBadge_;   // Take over beside a dialog that blocks the window's header
     QSet<QLocalSocket *> clients_;

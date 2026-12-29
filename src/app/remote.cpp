@@ -27,6 +27,7 @@
 #include <QTableWidget>
 #include <QTextDocumentFragment>
 #include <QLocalServer>
+#include <QLockFile>
 #include <QLocalSocket>
 #include <QMainWindow>
 #include <QMenu>
@@ -42,6 +43,14 @@
 #include <QTabWidget>
 #include <QTextEdit>
 #include <QTimer>
+
+#include <cstdio>
+#include <utility>
+
+#ifdef Q_OS_UNIX
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 
 namespace {
 constexpr qint64 kDrivingMs = 30000;   // the badge stays this long after the last command
@@ -186,16 +195,26 @@ RemoteControl::RemoteControl(QMainWindow *window, const QString &program)
     connect(idle_, &QTimer::timeout, this, &RemoteControl::updateBadge);
 }
 
+RemoteControl::~RemoteControl() {
+    if (server_) server_->close();   // the socket goes before the lock is let go
+}
+
 QString RemoteControl::socketName() const {
     return remoteSocketName(program_);
 }
 
 bool RemoteControl::listening() const { return server_ && server_->isListening(); }
 
-// Take over: the client connected now is cut off and open dialogs become the person's; the window goes on listening
+// Take over: the client connected now is cut off, what it asked for and has not happened yet does not happen, open
+// dialogs become the person's; the window goes on listening
 void RemoteControl::endSession() {
-    for (QLocalSocket *s : std::as_const(clients_)) s->disconnectFromServer();
-    clients_.clear();
+    commands_->newSession();
+    const QSet<QLocalSocket *> old = std::exchange(clients_, {});   // (a disconnect may come back here while we go through them)
+    for (QLocalSocket *s : old) {
+        s->disconnect(this);   // no more commands from it
+        s->abort();
+        s->deleteLater();
+    }
     lastCommand_ = 0;
     commands_->forget();
     updateBadge();
@@ -204,9 +223,32 @@ void RemoteControl::endSession() {
 
 bool RemoteControl::listen(QString *error) {
     if (listening()) return true;
+    QString why;
+    auto refuse = [&](const QString &e) {
+        if (error) *error = e;
+        lock_.reset();
+        updateBadge();
+        return false;
+    };
+    const QString name = remoteSocketName(program_, &why, true);
+    if (name.isEmpty()) return refuse(why);
+    const QString another = QStringLiteral("another %1 window has remote control").arg(program_);
+    // one window per user: the lock first, before anything at the socket is touched
+    if (!lock_) {
+        auto lock = std::make_unique<QLockFile>(remoteLockPath(name));
+        lock->setStaleLockTime(0);   // stale only when its program is gone
+        if (!lock->tryLock(0))
+            return refuse(lock->error() == QLockFile::LockFailedError ? another : QStringLiteral("cannot lock %1").arg(remoteLockPath(name)));
+        lock_ = std::move(lock);
+    }
     if (!server_) {
         server_ = new QLocalServer(this);
-        server_->setSocketOptions(QLocalServer::UserAccessOption);   // this user only
+#ifdef Q_OS_WIN
+        server_->setSocketOptions(QLocalServer::UserAccessOption);   // the pipe: this user only
+#else
+        // the socket's folder is this user's alone (remotename.h); no options: Qt would put a new socket over an old one
+        server_->setSocketOptions(QLocalServer::NoOptions);
+#endif
         connect(server_, &QLocalServer::newConnection, this, [this] {
             while (QLocalSocket *s = server_->nextPendingConnection()) {
                 clients_.insert(s);
@@ -243,22 +285,24 @@ bool RemoteControl::listen(QString *error) {
             }
         });
     }
-    const QString name = socketName();
-    bool ok = server_->listen(name);
-    if (!ok) {
+#ifdef Q_OS_UNIX
+    // something at the socket's place while we hold the lock: removed only when it is our own socket and nobody answers
+    // (left by a crash); a live one (an older version without the lock) or anything else stays, and we refuse
+    const QByteArray path = QFile::encodeName(name);
+    struct stat st;
+    if (::lstat(path.constData(), &st) == 0) {
+        if (!S_ISSOCK(st.st_mode) || st.st_uid != ::getuid()) return refuse(QStringLiteral("%1 is in the way").arg(name));
         QLocalSocket probe;
         probe.connectToServer(name);
-        if (probe.waitForConnected(300)) {
-            if (error) *error = QStringLiteral("Another %1 window takes the remote commands.").arg(program_);
-        } else {
-            QLocalServer::removeServer(name);   // left by a crash
-            ok = server_->listen(name);
-            if (!ok && error) *error = server_->errorString();
-        }
+        if (probe.waitForConnected(1000)) return refuse(another);
+        if (probe.error() != QLocalSocket::ConnectionRefusedError) return refuse(QStringLiteral("%1: %2").arg(name, probe.errorString()));
+        QLocalServer::removeServer(name);
     }
-    if (ok) idle_->start();
+#endif
+    if (!server_->listen(name)) return refuse(server_->errorString());
+    idle_->start();
     updateBadge();
-    return ok;
+    return true;
 }
 
 QWidget *RemoteControl::badge(QWidget *parent) {
@@ -500,7 +544,7 @@ QJsonObject RemoteControl::handle(const QJsonObject &req, QWidget *target) {
                 for (QAction *a : pb->menu()->actions())
                     if (!a->isSeparator() && !a->menu() && !item.isEmpty() && plain(a->text()) == item) {
                         if (!a->isEnabled()) return fail(QStringLiteral("that menu item is disabled"));
-                        QTimer::singleShot(0, this, [pa = QPointer<QAction>(a)] {
+                        commands_->later(this, [pa = QPointer<QAction>(a)] {
                             if (pa) pa->trigger();
                         });
                         return ok();
@@ -508,7 +552,7 @@ QJsonObject RemoteControl::handle(const QJsonObject &req, QWidget *target) {
                 return fail(QStringLiteral("this button has a menu: name one of its items in \"item\""));
             }
             // after the answer: a dialog it opens must not hold the socket
-            QTimer::singleShot(0, this, [this, p, stops = commands_->stops()] {
+            commands_->later(this, [this, p, stops = commands_->stops()] {
                 if (stops != commands_->stops()) return;   // a stop has come in between: it wins
                 if (auto *b2 = qobject_cast<QAbstractButton *>(p.data())) b2->click();
             });
@@ -517,7 +561,7 @@ QJsonObject RemoteControl::handle(const QJsonObject &req, QWidget *target) {
         const QJsonValue v = req.value(QStringLiteral("value"));
         if (v.isUndefined()) return fail(QStringLiteral("set needs \"value\""));
         if (auto *b = qobject_cast<QAbstractButton *>(w); b && b->isCheckable()) {
-            if (b->isChecked() != v.toBool()) QTimer::singleShot(0, this, [p] {
+            if (b->isChecked() != v.toBool()) commands_->later(this, [p] {
                 if (auto *b2 = qobject_cast<QAbstractButton *>(p.data())) b2->click();
             });
             return ok();
@@ -535,7 +579,7 @@ QJsonObject RemoteControl::handle(const QJsonObject &req, QWidget *target) {
                 if ((lw->item(j)->flags() & Qt::ItemIsSelectable) && (v.isDouble() ? j + 1 == v.toInt() : plain(itemText(lw, j)) == plain(v.toString()))) {
                     if (!(lw->item(j)->flags() & Qt::ItemIsEnabled)) return fail(QStringLiteral("that item is disabled"));
                     QPointer<QListWidget> pl = lw;
-                    QTimer::singleShot(0, this, [pl, j] {
+                    commands_->later(this, [pl, j] {
                         if (!pl) return;
                         pl->setCurrentRow(j);
                         emit pl->itemClicked(pl->item(j));
@@ -555,7 +599,7 @@ QJsonObject RemoteControl::handle(const QJsonObject &req, QWidget *target) {
             }
             if (k < 0 || k >= c->count()) return fail(QStringLiteral("no such item"));
             if (!(c->model()->flags(c->model()->index(k, c->modelColumn())) & Qt::ItemIsEnabled)) return fail(QStringLiteral("that item is disabled"));
-            QTimer::singleShot(0, this, [p, k] {
+            commands_->later(this, [p, k] {
                 if (auto *c2 = qobject_cast<QComboBox *>(p.data())) {
                     c2->setCurrentIndex(k);
                     emit c2->activated(k);
@@ -631,7 +675,7 @@ QJsonObject RemoteControl::handle(const QJsonObject &req, QWidget *target) {
         if (!a->isEnabled()) return fail(QStringLiteral("that menu item is disabled"));
         if (a->menu()) return fail(QStringLiteral("that is a menu; name an item in it"));
         QPointer<QAction> pa = a;
-        QTimer::singleShot(0, this, [pa] {
+        commands_->later(this, [pa] {
             if (pa) pa->trigger();
         });
         return ok();
@@ -642,7 +686,7 @@ QJsonObject RemoteControl::handle(const QJsonObject &req, QWidget *target) {
         for (const QJsonValue &x : req.value(QStringLiteral("files")).toArray()) files << x.toString();
         if (files.isEmpty()) return fail(QStringLiteral("open needs \"files\""));
         auto hook = openHook;
-        QTimer::singleShot(0, this, [hook, files] { hook(files); });
+        commands_->later(this, [hook, files] { hook(files); });
         return ok();
     }
     if (cmd == QLatin1String("screenshot")) {
@@ -661,7 +705,7 @@ QJsonObject RemoteControl::handle(const QJsonObject &req, QWidget *target) {
         const QString want = plain(req.value(QStringLiteral("instrument")).toString());
         auto pressConnect = [this] {
             QPointer<QPushButton> b = window_->findChild<QPushButton *>(QStringLiteral("connectBtn"));
-            QTimer::singleShot(0, this, [b] {
+            commands_->later(this, [b] {
                 if (b && b->isEnabled() && !QApplication::activeModalWidget() && plain(b->text()) == QLatin1String("connect")) b->click();
             });
         };

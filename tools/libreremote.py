@@ -19,27 +19,44 @@ Take over there ends the session.
 A control is named by "name" (objectName), "text" (button or tab text) or "label" (the label in front of a
 field), plus "index" when several match. Clicks and menu items run after the answer; read status or list after.
 """
-import json, os, re, socket, sys, tempfile
+import json, os, re, socket, stat, sys
 
 
 def socket_name(program):
+    """The window's socket: as src/app/remotename.h names it."""
     env = os.environ.get(program.upper() + "_REMOTE")
-    if env:
+    if os.name == "nt":
+        if env:
+            return env
+        user = os.environ.get("USER") or os.environ.get("USERNAME") or "user"
+        return program.lower() + "-" + re.sub(r"[^A-Za-z0-9_-]", "_", user)
+    if env and env.startswith("/"):
         return env
-    user = os.environ.get("USER") or os.environ.get("USERNAME") or "user"
-    return program.lower() + "-" + re.sub(r"[^A-Za-z0-9_-]", "_", user)
+    # this user's private folder: $XDG_RUNTIME_DIR or the temporary folder, /<program>-<uid>, mode 0700
+    base = os.environ.get("XDG_RUNTIME_DIR")
+    if not base or not os.path.isdir(base):
+        base = os.environ.get("TMPDIR") or "/tmp"
+    folder = os.path.join(os.path.normpath(base), program.lower() + "-" + str(os.getuid()))
+    try:
+        st = os.lstat(folder)
+    except OSError:
+        return None
+    if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid() or st.st_mode & 0o077:
+        return None
+    return os.path.join(folder, env.replace("/", "_") if env else "remote")
 
 
 class Conn:
     def __init__(self, program):
         name = socket_name(program)
         try:
+            if not name:
+                raise OSError
             if os.name == "nt":
                 self.f = open("\\\\.\\pipe\\" + name, "r+b", buffering=0)
             else:
-                path = name if name.startswith("/") else os.path.join(tempfile.gettempdir(), name)
                 s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-                s.connect(path)
+                s.connect(name)
                 self.f = s.makefile("rwb", buffering=0)
         except OSError:
             sys.exit(f"No {program} window is open.")

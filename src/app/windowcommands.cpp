@@ -247,7 +247,7 @@ QJsonObject WindowCommands::answer(const QString &text, const QString &cwd) {
         }
         acting();
         const bool cancel = slug(text) == QLatin1String("cancel");
-        QTimer::singleShot(0, d, [p, cancel] {
+        later(d, [p, cancel] {
             if (!p) return;
             if (cancel) p->reject();
             else QMetaObject::invokeMethod(p.data(), "accept");   // (protected there; asks before it replaces a file)
@@ -281,7 +281,7 @@ QJsonObject WindowCommands::use(const Entry &e, const QStringList &args) {
             if (a->isChecked() == (v == QLatin1String("on"))) return ok();
         }
         acting();
-        QTimer::singleShot(0, a, [a] { a->trigger(); });
+        later(a, [a] { a->trigger(); });
         return ok();
     }
     auto *w = static_cast<QWidget *>(e.object);

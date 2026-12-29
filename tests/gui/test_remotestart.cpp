@@ -14,9 +14,9 @@ class RemoteStartTest : public QObject {
     QProcessEnvironment env_;
 
     // one client call: exit code and answer
-    QPair<int, QJsonObject> call(const QString &program, const QStringList &args) {
+    QPair<int, QJsonObject> call(const QString &program, const QStringList &args, const QProcessEnvironment &env) {
         QProcess p;
-        p.setProcessEnvironment(env_);
+        p.setProcessEnvironment(env);
         p.start(program, args);
         if (!p.waitForFinished(60000)) {
             p.kill();
@@ -25,15 +25,49 @@ class RemoteStartTest : public QObject {
         }
         return {p.exitCode(), QJsonDocument::fromJson(p.readAllStandardOutput()).object()};
     }
+    QPair<int, QJsonObject> call(const QString &program, const QStringList &args) { return call(program, args, env_); }
+    // the window's state once it is up (exit code 2: no window)
+    QPair<int, QJsonObject> waitUp(const QProcessEnvironment &env) {
+        QPair<int, QJsonObject> state;
+        for (int k = 0; k < 60; ++k) {
+            state = call(CLI_EXE, {"--remote", "state"}, env);
+            if (state.first != 2) break;
+            QTest::qWait(500);
+        }
+        return state;
+    }
+    // quit through the remote control; the window must close
+    void quit(QProcess &window, const QProcessEnvironment &env) {
+#ifndef Q_OS_WIN   // a windowed program there: libreechem-cli is the console client
+        QCOMPARE(call(LIBREECHEM_EXE, {"--remote", "quit"}, env).first, 0);
+#else
+        QCOMPARE(call(CLI_EXE, {"--remote", "quit"}, env).first, 0);
+#endif
+        if (!window.waitForFinished(20000)) {
+            window.kill();
+            window.waitForFinished();
+            QFAIL("the window did not close on quit");
+        }
+    }
+    static void stop(QProcess &p) {   // (that one process only)
+        if (p.state() == QProcess::NotRunning) return;
+        p.kill();
+        p.waitForFinished();
+    }
 
 private slots:
     void initTestCase() {
+        QVERIFY(dir_.isValid());
         env_ = QProcessEnvironment::systemEnvironment();
+        // nothing of screenshots, demonstrations or start-up automation from the caller's environment
+        for (const QString &k : env_.keys())
+            if (k.startsWith("LIBREECHEM_") || k.startsWith("LIBRE_")) env_.remove(k);
         env_.insert("LIBREECHEM_REMOTE", QStringLiteral("libreechem-start-%1").arg(QCoreApplication::applicationPid()));
         env_.insert("QT_QPA_PLATFORM", "offscreen");
         env_.insert("LIBRE_SIMULATED_THERMOMETER", "1");   // no device is opened
         env_.insert("LIBREECHEM_DATA", dir_.path());
         env_.insert("XDG_CONFIG_HOME", dir_.filePath("config"));   // not the user's settings
+        env_.insert("XDG_RUNTIME_DIR", dir_.path());   // the socket and its lock: this test's own (mode 0700)
         env_.insert("HOME", dir_.path());
     }
 
@@ -46,28 +80,75 @@ private slots:
         window.setProcessEnvironment(env_);
         window.start(LIBREECHEM_EXE, {});
         QVERIFY(window.waitForStarted(20000));
-        QPair<int, QJsonObject> state;
-        for (int k = 0; k < 60; ++k) {   // until the window is up
-            state = call(CLI_EXE, {"--remote", "state"});
-            if (state.first != 2) break;
-            QTest::qWait(500);
-        }
+        const auto state = waitUp(env_);
+        if (state.first != 0) stop(window);
         QCOMPARE(state.first, 0);
         QVERIFY(state.second.value("ok").toBool());
-#ifndef Q_OS_WIN   // a windowed program there: libreechem-cli is the console client
+#ifndef Q_OS_WIN
         const auto again = call(LIBREECHEM_EXE, {"--remote", "state"});
         QCOMPARE(again.first, 0);
         QVERIFY(again.second.value("ok").toBool());
-        QCOMPARE(call(LIBREECHEM_EXE, {"--remote", "quit"}).first, 0);
-#else
-        QCOMPARE(call(CLI_EXE, {"--remote", "quit"}).first, 0);
 #endif
-        if (!window.waitForFinished(20000)) {
-            window.kill();
-            window.waitForFinished();
-            QFAIL("the window did not close on quit");
-        }
+        quit(window, env_);
     }
+
+    // LIBREECHEM_SHOT set but empty: an ordinary window, which listens
+    void emptyShotListens() {
+        QProcessEnvironment env = env_;
+        env.insert("LIBREECHEM_SHOT", QString());
+        QProcess window;
+        window.setProcessEnvironment(env);
+        window.start(LIBREECHEM_EXE, {});
+        QVERIFY(window.waitForStarted(20000));
+        const auto state = waitUp(env_);
+        if (state.first != 0) stop(window);
+        QCOMPARE(state.first, 0);
+        quit(window, env_);
+    }
+
+    // a second window is refused and leaves the first one listening: quit reaches the first one
+    void secondWindowRefused() {
+        QProcess first, second;
+        first.setProcessEnvironment(env_);
+        first.start(LIBREECHEM_EXE, {});
+        QVERIFY(first.waitForStarted(20000));
+        if (waitUp(env_).first != 0) {
+            stop(first);
+            QFAIL("the first window did not answer");
+        }
+        second.setProcessEnvironment(env_);
+        second.start(LIBREECHEM_EXE, {});
+        QVERIFY(second.waitForStarted(20000));
+        QByteArray err;
+        for (int k = 0; k < 60 && !err.contains("another LibreEchem window has remote control"); ++k) {
+            second.waitForReadyReadStandardError(500);
+            err += second.readAllStandardError();
+        }
+        const bool said = err.contains("another LibreEchem window has remote control");
+        const auto state = call(CLI_EXE, {"--remote", "state"});
+        if (!said || state.first != 0) {
+            stop(first);
+            stop(second);
+        }
+        QVERIFY2(said, err.constData());
+        QCOMPARE(state.first, 0);   // the first one still answers
+        quit(first, env_);
+        QCOMPARE(second.state(), QProcess::Running);   // it was the first one that quit
+        QCOMPARE(call(CLI_EXE, {"--remote", "state"}).first, 2);   // and the second one does not listen
+        stop(second);
+    }
+
+#ifndef Q_OS_WIN
+    // older calls opened files with --remote FILE: refused, not sent as a command
+    void remoteFileRefused() {
+        QProcess p;
+        p.setProcessEnvironment(env_);
+        p.start(LIBREECHEM_EXE, {"--remote", QString::fromLocal8Bit(__FILE__)});
+        QVERIFY(p.waitForFinished(20000));
+        QCOMPARE(p.exitCode(), 2);
+        QVERIFY(p.readAllStandardError().contains("--remote takes a command; to open files: LibreEchem FILE"));
+    }
+#endif
 };
 
 QTEST_GUILESS_MAIN(RemoteStartTest)

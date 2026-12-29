@@ -11,6 +11,7 @@
 #include <QObject>
 #include <QPointer>
 #include <QStringList>
+#include <QTimer>
 
 #include <functional>
 
@@ -34,6 +35,14 @@ public:
     QStringList unclear();                      // controls without a clear name of their own
     void noteStop() { ++stops_; }           // Stop pressed in the window
     int stops() const { return stops_; }   // counted: a click asked for before a stop is not carried out after it
+    // Take over begins a new session: what the old one asked for and has not happened yet does not happen
+    void newSession() { ++session_; }
+    int session() const { return session_; }
+    template <class F> void later(QObject *context, F f, int ms = 0) {   // an action after the answer, in this session only
+        QTimer::singleShot(ms, context, [this, s = session_, f] {
+            if (s == session_) f();
+        });
+    }
     void acting() { person_ = false, acted_ = true; }   // a command from outside does something now
     void forget();                              // remote control on or off: open dialogs belong to the person
     QString refusal(QWidget *w) const;          // why a control may not be used from outside now
@@ -63,4 +72,5 @@ private:
     RemoteControl *remote_;
     bool person_ = true, acted_ = false;
     int stops_ = 0;
+    int session_ = 0;
 };

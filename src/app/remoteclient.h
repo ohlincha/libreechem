@@ -25,8 +25,10 @@ inline int fail(const QString &e) { return say({{QStringLiteral("ok"), false}, {
 
 inline int echemRemote(const QStringList &args) {
     using namespace remoteclient;
+    const QString name = remoteSocketName(QStringLiteral("LibreEchem"));
+    if (name.isEmpty()) return fail(QStringLiteral("No LibreEchem window is open."));
     QLocalSocket s;
-    s.connectToServer(remoteSocketName(QStringLiteral("LibreEchem")));
+    s.connectToServer(name);
     if (!s.waitForConnected(3000)) return fail(QStringLiteral("No LibreEchem window is open."));
     const QJsonObject req{{QStringLiteral("cmd"), QStringLiteral("do")}, {QStringLiteral("name"), args.first()},
                           {QStringLiteral("args"), QJsonArray::fromStringList(args.mid(1))},

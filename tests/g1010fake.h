@@ -6,6 +6,7 @@
 #include <QCoreApplication>
 #include <QElapsedTimer>
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
 #include <QHash>
 #include <QSettings>
@@ -25,6 +26,12 @@ struct SettingsInMemory {
         QSettings::setDefaultFormat(QSettings::IniFormat);
         for (auto f : {QSettings::NativeFormat, QSettings::IniFormat}) QSettings::setPath(f, QSettings::UserScope, dir.path());
         QCoreApplication::setOrganizationName(QStringLiteral("libreechem-test"));
+        // the run locks (libreechem-g1010-SERIAL.lock) and the remote socket in this test's own folder: tests run at
+        // the same time use the same stand-in serial, and one's run must not look like another's live run
+        qputenv("XDG_RUNTIME_DIR", QFile::encodeName(dir.path()));   // (made with mode 0700, as Qt wants it)
+        qputenv("TMPDIR", QFile::encodeName(dir.path()));
+        qputenv("TMP", QFile::encodeName(dir.path()));    // Windows
+        qputenv("TEMP", QFile::encodeName(dir.path()));
     }
 };
 using namespace echem::g1010;

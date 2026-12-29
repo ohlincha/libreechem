@@ -6,6 +6,7 @@
 #include "app/mainwindow.h"
 #include "core/xytext.h"
 #include "app/remote.h"
+#include "app/remotename.h"
 #include "app/samples.h"
 #include "app/windowcommands.h"
 
@@ -45,7 +46,7 @@ class CommandsTest : public QObject {
     }
     QStringList failed_;
     void check(bool ok, const QString &what) { if (!ok) failed_ << what; }
-    QJsonObject ask(const QJsonObject &o) { return send(socket_, o); }
+    QJsonObject ask(const QJsonObject &o) { return send(remoteSocketName(QStringLiteral("LibreEchem")), o); }
     template <class F> auto gui(F f) {   // from the second thread: something about the window itself
         decltype(f()) r{};
         QMetaObject::invokeMethod(w_, [&] { r = f(); }, Qt::BlockingQueuedConnection);
@@ -421,6 +422,30 @@ private slots:
             check(good("answer", {"close"}), "close");
             check(until([] { return !QApplication::activeModalWidget(); }), "closed");
         });
+    }
+    // Take over: a click asked for before it does not happen after it; every connected client is cut off
+    void takeOverCancelsWhatWaits() {
+        auto *probe = new QPushButton(QStringLiteral("Probe"), w_->centralWidget());
+        probe->setObjectName(QStringLiteral("takeOverProbe"));
+        probe->show();
+        int clicks = 0;
+        connect(probe, &QPushButton::clicked, this, [&clicks] { ++clicks; });
+        const QJsonObject click{{"cmd", "click"}, {"name", "takeOverProbe"}};
+        QVERIFY(w_->remote()->handle(click).value("ok").toBool());
+        QLocalSocket a, b;
+        a.connectToServer(remoteSocketName(QStringLiteral("LibreEchem")));
+        b.connectToServer(remoteSocketName(QStringLiteral("LibreEchem")));
+        QVERIFY(a.waitForConnected(3000) && b.waitForConnected(3000));
+        QTRY_VERIFY(w_->findChild<QWidget *>("remoteTakeOver")->isVisible());   // the window has them
+        w_->findChild<QPushButton *>("remoteTakeOver")->click();
+        QTest::qWait(200);
+        QCOMPARE(clicks, 0);
+        QTRY_COMPARE(a.state(), QLocalSocket::UnconnectedState);
+        QTRY_COMPARE(b.state(), QLocalSocket::UnconnectedState);
+        QVERIFY(w_->remote()->listening());
+        QVERIFY(w_->remote()->handle(click).value("ok").toBool());   // the next session's click goes through
+        QTRY_COMPARE(clicks, 1);
+        delete probe;
     }
     void takeOverWithADialogOpen() {
         w_->connectSimulator();

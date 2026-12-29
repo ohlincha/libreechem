@@ -21,6 +21,7 @@
 #include <QGuiApplication>
 #include <QApplication>
 #include <QCheckBox>
+#include <QFileInfo>
 #include <QIcon>
 #include <QScreen>
 #include <QStatusBar>
@@ -53,7 +54,7 @@ const char *kUsage =
     "       LibreEchem --remote COMMAND [arguments]\n"
     "\n"
     "Opens the window; FILEs go into method N's inputs, or are opened as File > Open does. The window takes\n"
-    "commands from other programs on this computer while you watch (local socket libreechem-<user>).\n"
+    "commands from other programs of yours on this computer while you watch (one window at a time).\n"
     "\n"
     "  --method N   the analysis method to put the files into (its place in the list, from 0)\n"
     "  --remote COMMAND [arguments]\n"
@@ -72,6 +73,11 @@ int main(int argc, char **argv) {
     if (argc > 2 && !qstrcmp(argv[1], "--remote") && qstrncmp(argv[2], "--", 2)) {
         QCoreApplication client(argc, argv);
         print(QString());   // Windows: the console it was started from, if any
+        // older calls opened files this way: a file is not sent to the window as a command
+        if (QFileInfo::exists(client.arguments().at(2))) {
+            print(QStringLiteral("LibreEchem: --remote takes a command; to open files: LibreEchem FILE\n"), stderr);
+            return 2;
+        }
         return echemRemote(client.arguments().mid(2));
     }
     // before the window: --help and --version print and quit, an unknown option is refused (not opened as a file)
@@ -129,7 +135,8 @@ int main(int argc, char **argv) {
     QStringList args = app.arguments().mid(1);
     args.removeAll(QStringLiteral("--remote"));   // older calls: the window listens anyway
     // commands from outside from the start (not for screenshots, which quit on their own)
-    if (QString e; !qEnvironmentVariableIsSet("LIBREECHEM_SHOT") && !w.remote()->listen(&e)) {
+    const QString shot = qEnvironmentVariable("LIBREECHEM_SHOT");
+    if (QString e; shot.isEmpty() && !w.remote()->listen(&e)) {
         print(QStringLiteral("LibreEchem: no commands from outside: %1\n").arg(e), stderr);
         w.statusBar()->showMessage(QStringLiteral("No commands from outside: %1").arg(e), 10000);
     }
@@ -164,7 +171,6 @@ int main(int argc, char **argv) {
     }
     // LIBREECHEM_CALIBRATE=idle|run|none opens Instrument > Calibrate current ranges (the screenshot is of it)
     if (qEnvironmentVariableIsSet("LIBREECHEM_CALIBRATE")) w.showCalibration(qEnvironmentVariable("LIBREECHEM_CALIBRATE"));
-    const QString shot = qEnvironmentVariable("LIBREECHEM_SHOT");
     if (!shot.isEmpty()) {
         const QString path = shot.section(',', 0, 0);
         const double secs = shot.section(',', 1, 1).isEmpty() ? 2 : shot.section(',', 1, 1).toDouble();
