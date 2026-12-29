@@ -117,11 +117,12 @@ private slots:
             QFAIL("the first window did not answer");
         }
         second.setProcessEnvironment(env_);
+        second.setReadChannel(QProcess::StandardError);
         second.start(LIBREECHEM_EXE, {});
         QVERIFY(second.waitForStarted(20000));
         QByteArray err;
         for (int k = 0; k < 60 && !err.contains("another LibreEchem window has remote control"); ++k) {
-            second.waitForReadyReadStandardError(500);
+            second.waitForReadyRead(500);
             err += second.readAllStandardError();
         }
         const bool said = err.contains("another LibreEchem window has remote control");

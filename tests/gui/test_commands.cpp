@@ -46,7 +46,7 @@ class CommandsTest : public QObject {
     }
     QStringList failed_;
     void check(bool ok, const QString &what) { if (!ok) failed_ << what; }
-    QJsonObject ask(const QJsonObject &o) { return send(remoteSocketName(QStringLiteral("LibreEchem")), o); }
+    QJsonObject ask(const QJsonObject &o) { return send(socket_, o); }
     template <class F> auto gui(F f) {   // from the second thread: something about the window itself
         decltype(f()) r{};
         QMetaObject::invokeMethod(w_, [&] { r = f(); }, Qt::BlockingQueuedConnection);
@@ -101,6 +101,8 @@ private slots:
         qputenv("LIBREECHEM_DATA", dir_.path().toUtf8());
         socket_ = QStringLiteral("libreechem-commands-%1").arg(QCoreApplication::applicationPid());
         qputenv("LIBREECHEM_REMOTE", socket_.toUtf8());
+        socket_ = remoteSocketName(QStringLiteral("LibreEchem"), nullptr, true);   // the full name, as the window has it
+        QVERIFY(!socket_.isEmpty());
     }
     void init() {
         w_ = new MainWindow;
@@ -431,12 +433,17 @@ private slots:
         int clicks = 0;
         connect(probe, &QPushButton::clicked, this, [&clicks] { ++clicks; });
         const QJsonObject click{{"cmd", "click"}, {"name", "takeOverProbe"}};
-        QVERIFY(w_->remote()->handle(click).value("ok").toBool());
         QLocalSocket a, b;
-        a.connectToServer(remoteSocketName(QStringLiteral("LibreEchem")));
-        b.connectToServer(remoteSocketName(QStringLiteral("LibreEchem")));
+        a.connectToServer(socket_);
+        b.connectToServer(socket_);
         QVERIFY(a.waitForConnected(3000) && b.waitForConnected(3000));
-        QTRY_VERIFY(w_->findChild<QWidget *>("remoteTakeOver")->isVisible());   // the window has them
+        for (QLocalSocket *c : {&a, &b}) {   // the window has both: each is answered
+            c->write("{\"cmd\":\"status\"}\n");
+            QTRY_VERIFY(c->canReadLine());
+            c->readAll();
+        }
+        QVERIFY(w_->findChild<QWidget *>("remoteTakeOver")->isVisible());
+        QVERIFY(w_->remote()->handle(click).value("ok").toBool());   // the click waits for the event loop
         w_->findChild<QPushButton *>("remoteTakeOver")->click();
         QTest::qWait(200);
         QCOMPARE(clicks, 0);
