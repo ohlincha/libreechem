@@ -434,10 +434,11 @@ private slots:
         connect(probe, &QPushButton::clicked, this, [&clicks] { ++clicks; });
         const QJsonObject click{{"cmd", "click"}, {"name", "takeOverProbe"}};
         QLocalSocket a, b;
-        a.connectToServer(socket_);
-        b.connectToServer(socket_);
-        QVERIFY(a.waitForConnected(3000) && b.waitForConnected(3000));
-        for (QLocalSocket *c : {&a, &b}) {   // the window has both: each is answered
+        // one after the other, the event loop running in between (Windows: the server makes the pipe's next instance
+        // only then); the window has both: each is answered
+        for (QLocalSocket *c : {&a, &b}) {
+            c->connectToServer(socket_);
+            QTRY_COMPARE_WITH_TIMEOUT(c->state(), QLocalSocket::ConnectedState, 3000);
             c->write("{\"cmd\":\"status\"}\n");
             QTRY_VERIFY(c->canReadLine());
             c->readAll();

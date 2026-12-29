@@ -28,22 +28,39 @@ def socket_name(program):
     if os.name == "nt":
         if env:
             return env
-        user = os.environ.get("USER") or os.environ.get("USERNAME") or "user"
+        user = os.environ.get("USERNAME") or os.environ.get("USER") or "user"
         return program.lower() + "-" + re.sub(r"[^A-Za-z0-9_-]", "_", user)
     if env and env.startswith("/"):
-        return env
+        return env if private(os.path.dirname(env)) else None
     # this user's private folder: $XDG_RUNTIME_DIR or the temporary folder, /<program>-<uid>, mode 0700
     base = os.environ.get("XDG_RUNTIME_DIR")
     if not base or not os.path.isdir(base):
-        base = os.environ.get("TMPDIR") or "/tmp"
+        base = os.environ.get("TMPDIR") or temp_dir()
     folder = os.path.join(os.path.normpath(base), program.lower() + "-" + str(os.getuid()))
+    if not private(folder):
+        return None
+    return os.path.join(folder, env.replace("/", "_") if env else "remote")
+
+
+def temp_dir():
+    """The temporary folder as Qt has it without TMPDIR: on macOS the user's own (/var/folders/.../T)."""
+    if sys.platform == "darwin":
+        try:
+            d = os.confstr("CS_DARWIN_USER_TEMP_DIR")
+            if d:
+                return d
+        except (ValueError, OSError):
+            pass
+    return "/tmp"
+
+
+def private(folder):
+    """A folder of this user's and nobody else's."""
     try:
         st = os.lstat(folder)
     except OSError:
-        return None
-    if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid() or st.st_mode & 0o077:
-        return None
-    return os.path.join(folder, env.replace("/", "_") if env else "remote")
+        return False
+    return stat.S_ISDIR(st.st_mode) and st.st_uid == os.getuid() and not st.st_mode & 0o077
 
 
 class Conn:
@@ -53,7 +70,8 @@ class Conn:
             if not name:
                 raise OSError
             if os.name == "nt":
-                self.f = open("\\\\.\\pipe\\" + name, "r+b", buffering=0)
+                pipe = name if name.lower().startswith("\\\\.\\pipe\\") else "\\\\.\\pipe\\" + name
+                self.f = open(pipe, "r+b", buffering=0)
             else:
                 s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
                 s.connect(name)

@@ -19,9 +19,18 @@
 #include <functional>
 
 namespace {
-// the test's settings in memory where the system has such a folder: every write otherwise waits for the disk
+// the base of a test's own folder: in memory where the system has such a folder (every write otherwise waits for the
+// disk), else short: the sockets in it must fit macOS's 104 bytes (its own temporary folder is 50 of them already)
+inline QString testBase() {
+    if (QFileInfo(QStringLiteral("/dev/shm")).isWritable()) return QStringLiteral("/dev/shm");
+#ifdef Q_OS_UNIX
+    if (QFileInfo(QStringLiteral("/tmp")).isWritable()) return QStringLiteral("/tmp");
+#endif
+    return QDir::tempPath();
+}
+// the test's settings in memory where the system has such a folder
 struct SettingsInMemory {
-    QTemporaryDir dir{(QFileInfo(QStringLiteral("/dev/shm")).isWritable() ? QStringLiteral("/dev/shm") : QDir::tempPath()) + QStringLiteral("/libreechem-test-XXXXXX")};
+    QTemporaryDir dir{testBase() + QStringLiteral("/libreechem-test-XXXXXX")};
     SettingsInMemory() {   // in files on every system; without an organisation's name Windows keeps nothing, and says nothing
         QSettings::setDefaultFormat(QSettings::IniFormat);
         for (auto f : {QSettings::NativeFormat, QSettings::IniFormat}) QSettings::setPath(f, QSettings::UserScope, dir.path());

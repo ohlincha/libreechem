@@ -184,6 +184,8 @@ QList<WindowCommands::Entry> WindowCommands::bind() {
     return out;
 }
 
+QStringList WindowCommands::generalNames() { return kGeneral; }
+
 QStringList WindowCommands::names() {
     QStringList n = kGeneral;
     for (const Entry &e : bind()) n << e.name;
@@ -369,9 +371,9 @@ void WindowCommands::run(const QJsonObject &request, const Reply &reply) {
     if (name == QLatin1String("picture")) {
         if (first.isEmpty() || !first.endsWith(QLatin1String(".png"), Qt::CaseInsensitive)) return reply(fail(QStringLiteral("picture FILE.png [WIDTHxHEIGHT]"), 2));
         if (const QStringList wh = args.value(1).split(QLatin1Char('x')); wh.size() == 2) window_->resize(wh[0].toInt(), wh[1].toInt());
-        QTimer::singleShot(150, this, [this, reply, path = file(first)] {
+        later(this, [this, reply, path = file(first)] {   // (not after Take over)
             reply(remote_->handle({{QStringLiteral("cmd"), QStringLiteral("screenshot")}, {QStringLiteral("path"), path}}));
-        });
+        }, 150);
         return;
     }
     const bool general = kGeneral.contains(name);

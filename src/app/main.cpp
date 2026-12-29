@@ -9,12 +9,14 @@
 //   LIBREECHEM_MAXIMISE=1                   fill the screen
 //   LIBREECHEM_OPEN=FILE|FILE               open as File > Open does
 //   LIBREECHEM_CALIBRATE=idle|run|none      open the current-range calibration (screenshot of it)
+//   LIBREECHEM_SETTINGS=FOLDER              the settings in files in FOLDER (tests: not the user's)
 #include "circuitview.h"
 #include "app/helpwindow.h"
 #include "app/mainwindow.h"
 #include "app/remote.h"
 #include "app/remoteclient.h"
 #include "app/theme.h"
+#include "app/windowcommands.h"
 
 #include <QSessionManager>
 #include <QSocketNotifier>
@@ -24,6 +26,7 @@
 #include <QFileInfo>
 #include <QIcon>
 #include <QScreen>
+#include <QSettings>
 #include <QStatusBar>
 #include <QTimer>
 
@@ -40,9 +43,17 @@ namespace {
 // a windowed program on Windows has no console: print into the one it was started from, if any
 void print(const QString &text, FILE *to = stdout) {
 #ifdef Q_OS_WIN
-    if (AttachConsole(ATTACH_PARENT_PROCESS)) {
-        freopen("CONOUT$", "w", stdout);
-        freopen("CONOUT$", "w", stderr);
+    // a stream already going somewhere (a pipe of the program that started us, a file) stays there
+    auto valid = [](DWORD which) {
+        const HANDLE h = GetStdHandle(which);
+        return h && h != INVALID_HANDLE_VALUE && GetFileType(h) != FILE_TYPE_UNKNOWN;
+    };
+    static const bool out = valid(STD_OUTPUT_HANDLE), err = valid(STD_ERROR_HANDLE);
+    static bool attached = false;
+    if (!attached && (!out || !err) && AttachConsole(ATTACH_PARENT_PROCESS)) {
+        attached = true;
+        if (!out) freopen("CONOUT$", "w", stdout);
+        if (!err) freopen("CONOUT$", "w", stderr);
     }
 #endif
     std::fputs(text.toLocal8Bit().constData(), to);
@@ -73,8 +84,8 @@ int main(int argc, char **argv) {
     if (argc > 2 && !qstrcmp(argv[1], "--remote") && qstrncmp(argv[2], "--", 2)) {
         QCoreApplication client(argc, argv);
         print(QString());   // Windows: the console it was started from, if any
-        // older calls opened files this way: a file is not sent to the window as a command
-        if (QFileInfo::exists(client.arguments().at(2))) {
+        // older calls opened files this way: a file is not sent to the window as a command (a command's name is)
+        if (const QString c = client.arguments().at(2); !WindowCommands::generalNames().contains(c) && QFileInfo::exists(c)) {
             print(QStringLiteral("LibreEchem: --remote takes a command; to open files: LibreEchem FILE\n"), stderr);
             return 2;
         }
@@ -99,6 +110,11 @@ int main(int argc, char **argv) {
             print(QStringLiteral("LibreEchem: unknown option %1\n\n").arg(a) + QString::fromLatin1(kUsage), stderr);
             return 2;
         }
+    }
+    // LIBREECHEM_SETTINGS=FOLDER: the settings in files there, not the user's (tests)
+    if (const QString st = qEnvironmentVariable("LIBREECHEM_SETTINGS"); !st.isEmpty()) {
+        QSettings::setDefaultFormat(QSettings::IniFormat);
+        for (auto f : {QSettings::NativeFormat, QSettings::IniFormat}) QSettings::setPath(f, QSettings::UserScope, st);
     }
     QApplication app(argc, argv);
     QApplication::setOrganizationName(QStringLiteral("LibreEchem"));

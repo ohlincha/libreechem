@@ -1,6 +1,9 @@
 // The window takes commands from outside from the start, without any option: LibreEchem itself is started (no screen),
 // then libreechem-cli and LibreEchem --remote ask it for its state and close it.
 #include <QCoreApplication>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QProcess>
@@ -10,7 +13,14 @@
 
 class RemoteStartTest : public QObject {
     Q_OBJECT
-    QTemporaryDir dir_;
+    // a short folder: the socket in it must fit macOS's 104 bytes
+    static QString base() {
+#ifdef Q_OS_UNIX
+        if (QFileInfo(QStringLiteral("/tmp")).isWritable()) return QStringLiteral("/tmp");
+#endif
+        return QDir::tempPath();
+    }
+    QTemporaryDir dir_{base() + QStringLiteral("/libreechem-start-XXXXXX")};
     QProcessEnvironment env_;
 
     // one client call: exit code and answer
@@ -67,6 +77,7 @@ private slots:
         env_.insert("LIBRE_SIMULATED_THERMOMETER", "1");   // no device is opened
         env_.insert("LIBREECHEM_DATA", dir_.path());
         env_.insert("XDG_CONFIG_HOME", dir_.filePath("config"));   // not the user's settings
+        env_.insert("LIBREECHEM_SETTINGS", dir_.filePath("settings"));   // (in files: also on Windows and macOS)
         env_.insert("XDG_RUNTIME_DIR", dir_.path());   // the socket and its lock: this test's own (mode 0700)
         env_.insert("HOME", dir_.path());
     }
@@ -148,6 +159,20 @@ private slots:
         QVERIFY(p.waitForFinished(20000));
         QCOMPARE(p.exitCode(), 2);
         QVERIFY(p.readAllStandardError().contains("--remote takes a command; to open files: LibreEchem FILE"));
+    }
+    // a command's name is a command, also when a file of that name is in the folder
+    void remoteCommandBesideAFile() {
+        QFile f(dir_.filePath("state"));
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.close();
+        QProcess p;
+        p.setProcessEnvironment(env_);
+        p.setWorkingDirectory(dir_.path());
+        p.start(LIBREECHEM_EXE, {"--remote", "state"});
+        QVERIFY(p.waitForFinished(20000));
+        QVERIFY(!p.readAllStandardError().contains("--remote takes a command"));
+        QVERIFY(p.readAllStandardOutput().contains("No LibreEchem window is open."));   // (none is: sent, not refused)
+        f.remove();
     }
 #endif
 };

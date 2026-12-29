@@ -236,7 +236,10 @@ bool RemoteControl::listen(QString *error) {
     // one window per user: the lock first, before anything at the socket is touched
     if (!lock_) {
         auto lock = std::make_unique<QLockFile>(remoteLockPath(name));
-        lock->setStaleLockTime(0);   // stale only when its program is gone
+        // stale only when its program is gone. Not covered (Qt's QLockFile): two windows started in the same moment
+        // right after a crash may both take over the stale lock; the probe of the name below then refuses the later one
+        // once the first listens.
+        lock->setStaleLockTime(0);
         if (!lock->tryLock(0))
             return refuse(lock->error() == QLockFile::LockFailedError ? another : QStringLiteral("cannot lock %1").arg(remoteLockPath(name)));
         lock_ = std::move(lock);
@@ -297,6 +300,14 @@ bool RemoteControl::listen(QString *error) {
         if (probe.waitForConnected(1000)) return refuse(another);
         if (probe.error() != QLocalSocket::ConnectionRefusedError) return refuse(QStringLiteral("%1: %2").arg(name, probe.errorString()));
         QLocalServer::removeServer(name);
+    }
+#else
+    // whoever answers at the name already (an older version without the lock, another TEMP folder): we refuse.
+    // Windows lets a second listener share a pipe name, so this is the check there.
+    {
+        QLocalSocket probe;
+        probe.connectToServer(name);
+        if (probe.waitForConnected(300)) return refuse(another);
     }
 #endif
     if (!server_->listen(name)) return refuse(server_->errorString());
