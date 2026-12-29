@@ -2,7 +2,7 @@
 
 LibreEchem and DTA Converter share one version number.
 
-## Unreleased
+## 0.8.4
 
 - Remote control is always on, as in LibreCycler: the window listens from the start, Settings > Remote control is gone, Take over ends the session only, and `LibreEchem --remote COMMAND` drives the open window (`--remote` alone still opens it).
 - Only one window of a user takes commands: a second window says that another LibreEchem window has remote control and leaves the first one alone. On Linux and macOS the socket is in a folder of the user's own (mode 0700), so other users cannot reach it.
