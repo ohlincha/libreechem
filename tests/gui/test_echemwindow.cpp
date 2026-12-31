@@ -322,6 +322,40 @@ private slots:
         menu(w)->choose("gamry-1010e");
         QVERIFY(w.simulator());
         QVERIFY(!w.setSimulator(false).isEmpty());
+        QCOMPARE(button(w, "connectBtn")->text(), QString("Disconnect"));
+        button(w, "connectBtn")->click();   // the dialog's instrument is not pulled from under it
+        QCOMPARE(button(w, "connectBtn")->text(), QString("Disconnect"));
+        const auto simConnects = [] {
+            int n = 0;
+            for (const auto &t : echem::trafficSince(0)) n += t.text.contains("simulator connected");
+            return n;
+        };
+        const int before = simConnects();
+        w.connectSimulator();   // no new simulator either
+        QCOMPARE(simConnects(), before);
+        // from outside: connect (also "sim", which matches the Simulator entry) and disconnect are refused
+        qputenv("LIBREECHEM_REMOTE", QByteArray("libreechem-test-cal-") + QByteArray::number(QCoreApplication::applicationPid()));
+        QString err;
+        QVERIFY2(w.remote()->listen(&err), qPrintable(err));
+        QLocalSocket s;
+        s.connectToServer(w.remote()->socketName());
+        const auto ask = [&](const QJsonObject &o) {
+            s.write(QJsonDocument(o).toJson(QJsonDocument::Compact) + '\n');
+            for (int k = 0; k < 200 && !s.canReadLine(); ++k) QTest::qWait(10);
+            const QJsonObject a = QJsonDocument::fromJson(s.readLine()).object();
+            QTest::qWait(50);
+            return a;
+        };
+        for (const char *i : {"sim", "Simulator", "Gamry 1010E"}) {
+            const QJsonObject a = ask({{"cmd", "connect"}, {"instrument", i}});
+            QVERIFY2(!a["ok"].toBool() && a["error"].toString().contains("calibration"), i);
+            QVERIFY(w.simulator());
+            QCOMPARE(button(w, "connectBtn")->text(), QString("Disconnect"));
+        }
+        const QJsonObject d = ask({{"cmd", "do"}, {"name", "disconnect"}});
+        QVERIFY2(!d["ok"].toBool() && d["error"].toString().contains("calibration"), qPrintable(QJsonDocument(d).toJson()));
+        QCOMPARE(button(w, "connectBtn")->text(), QString("Disconnect"));
+        s.disconnectFromServer();
         for (QWidget *d : QApplication::topLevelWidgets())
             if (auto *c = qobject_cast<CalibrationDialog *>(d)) c->close();
         QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);

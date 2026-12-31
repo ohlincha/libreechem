@@ -53,6 +53,7 @@ public:
     std::function<void()> stop;                 // the run and a calibration: stopped, cell off
     std::function<QString()> cell;              // after stop: empty while still stopping, then "off", ...
     std::function<QString(bool)> simulator;     // the instrument menu: Simulator on or off; the reason when refused
+    std::function<QString()> busy;              // why the instrument cannot change, connect or disconnect now; empty when it can
     std::function<QStringList()> pages;
     std::function<bool(const QString &)> goTo;
     std::function<void(QWidget *)> show;        // the page a control is on, to the front

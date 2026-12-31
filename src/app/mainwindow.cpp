@@ -422,7 +422,7 @@ MainWindow::MainWindow() {
     statusBar()->setSizeGripEnabled(false);
 
     connect(connect_, &QPushButton::clicked, this, [this] {
-        if (runner_ && runner_->running()) return;
+        if (!busy().isEmpty()) return;   // a run or an open calibration keeps its instrument
         if (inst_) {
             disconnectInstrument();
         } else if (simulator()) {
@@ -538,6 +538,7 @@ MainWindow::MainWindow() {
         return !g || g->cellConfirmedOff() ? QStringLiteral("off") : QStringLiteral("not confirmed off");
     };
     wc->simulator = [this](bool on) { return setSimulator(on); };
+    wc->busy = [this] { return busy(); };
     wc->pages = [this] {
         QStringList l{QStringLiteral("setup"), QStringLiteral("measure"), QStringLiteral("results")};
         for (Page *p : pages_) l << p->helpTopic();
@@ -646,7 +647,7 @@ void MainWindow::stopAndWait() {
 }
 
 void MainWindow::connectSimulator() {
-    if (!setSimulator(true).isEmpty()) return;
+    if (!busy().isEmpty() || !setSimulator(true).isEmpty()) return;   // (setSimulator does not check when already on it)
     // the cell follows the method (set when the run starts)
     inst_ = std::make_shared<echem::SimInstrument>(echem::SimInstrument::TestCell, speed_);
     echem::traffic('.', QStringLiteral("simulator connected (%1× speed)").arg(speed_));

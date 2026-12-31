@@ -725,15 +725,6 @@ QJsonObject RemoteControl::handle(const QJsonObject &req, QWidget *target) {
                 if (b && b->isEnabled() && !QApplication::activeModalWidget() && plain(b->text()) == QLatin1String("connect")) b->click();
             });
         };
-        if (want.startsWith(QLatin1String("simulator")) || want.startsWith(QLatin1String("practice"))) {   // ("practice": older versions)
-            if (QApplication::activeModalWidget()) return fail(QStringLiteral("a dialog is open: close it first"));
-            const QString why = commands_->simulator ? commands_->simulator(true) : QStringLiteral("no simulator in this program");
-            if (!why.isEmpty()) return fail(why);
-            pressConnect();
-            QJsonObject o = ok();
-            o[QStringLiteral("instrument")] = QStringLiteral("Simulator");
-            return o;
-        }
         int hit = -1;
         QJsonArray items;
         for (int k = 0; k < pick->count(); ++k) {
@@ -741,17 +732,31 @@ QJsonObject RemoteControl::handle(const QJsonObject &req, QWidget *target) {
             if (hit < 0 && !want.isEmpty() && (plain(pick->itemText(k)).startsWith(want) ||   // "Interface 1010E" (older name) too
                                                (want.contains(QLatin1String("1010")) && pick->itemText(k).contains(QLatin1String("1010"))))) hit = k;
         }
+        const bool sim = want.startsWith(QLatin1String("simulator")) || want.startsWith(QLatin1String("practice"))   // ("practice": older versions)
+                         || (hit >= 0 && pick->itemData(hit).toString() == QLatin1String("simulator"));   // "sim", "Simulator"
+        if (sim || hit >= 0) {
+            if (QApplication::activeModalWidget()) return fail(QStringLiteral("a dialog is open: close it first"));
+            if (commands_->busy)
+                if (const QString why = commands_->busy(); !why.isEmpty()) return fail(why);
+        }
+        if (sim) {
+            const QString why = commands_->simulator ? commands_->simulator(true) : QStringLiteral("no simulator in this program");
+            if (!why.isEmpty()) return fail(why);
+            pressConnect();
+            QJsonObject o = ok();
+            o[QStringLiteral("instrument")] = QStringLiteral("Simulator");
+            return o;
+        }
         if (hit < 0) {
             QJsonObject o = fail(QStringLiteral("no instrument matches; choose one of \"items\""));
             o[QStringLiteral("items")] = items;
             return o;
         }
-        if (QApplication::activeModalWidget()) return fail(QStringLiteral("a dialog is open: close it first"));
         if (!pick->isEnabled()) return fail(QStringLiteral("the instrument cannot be changed now (a measurement runs?)"));
         flash(pick);
-        if (commands_->simulator)
-            if (const QString why = commands_->simulator(false); !why.isEmpty()) return fail(why);
-        pick->choose(pick->itemData(hit).toString());
+        const QString target = pick->itemData(hit).toString();
+        pick->choose(target);   // the program's own checks (chosen) may refuse
+        if (pick->key() != target) return fail(QStringLiteral("the instrument cannot be changed now"));
         pressConnect();
         QJsonObject o = ok();
         o[QStringLiteral("instrument")] = pick->itemText(hit);

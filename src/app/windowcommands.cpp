@@ -412,8 +412,10 @@ void WindowCommands::run(const QJsonObject &request, const Reply &reply) {
             if (e.name == want) {
                 auto *b = qobject_cast<QAbstractButton *>(e.object);
                 const bool connected = b && b->property("connected").toBool();
+                const QString why = busy && (name == QLatin1String("connect") || name == QLatin1String("disconnect")) ? busy() : QString();
                 if (name == QLatin1String("connect") && connected) r = fail(QStringLiteral("already connected"));
                 else if (name == QLatin1String("disconnect") && !connected) r = fail(QStringLiteral("not connected"));
+                else if (!why.isEmpty()) r = fail(why);
                 else r = use(e, general ? QStringList() : args);
                 break;
             }
