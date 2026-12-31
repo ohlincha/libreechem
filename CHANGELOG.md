@@ -2,7 +2,7 @@
 
 LibreEchem and DTA Converter share one version number.
 
-## Unreleased
+## 0.8.6
 
 - The instrument menu at the top left lists **Gamry 1010E** and **Simulator**; Connect connects the one chosen. Every start is on the
   Gamry 1010E, also when the simulator was used last. Help > Practice run is gone. Files open always.
