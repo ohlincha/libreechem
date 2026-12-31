@@ -55,6 +55,7 @@ protected:
 private:
     class ThermoLabel *thermo_ = nullptr;
     class RemoteControl *remote_ = nullptr;
+    QString busy() const;   // why the instrument cannot change now (a run, an open calibration); empty when it can
     void showPage(int i);
     void refresh();
     Page *page() const;

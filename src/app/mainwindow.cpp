@@ -287,8 +287,8 @@ MainWindow::MainWindow() {
     brand->setObjectName(QStringLiteral("brand"));
     brand->setMinimumWidth(1);   // hidden on a narrow window (resizeEvent)
     instrumentBox_ = new InstrumentMenu({{k1010, QStringLiteral("Gamry 1010E")}, {kSim, QStringLiteral("Simulator")}}, bar);
-    instrumentBox_->chosen = [this](const QString &, const QString &) {
-        if (runner_ && runner_->running()) return false;
+    instrumentBox_->chosen = [this](const QString &, const QString &) {   // by hand, `simulator`, or a command from outside
+        if (!busy().isEmpty()) return false;
         disconnectInstrument();
         check_();
         updateHeader();
@@ -616,11 +616,16 @@ void MainWindow::disconnectInstrument() {
 
 bool MainWindow::simulator() const { return instrumentBox_->key() == kSim; }
 
+QString MainWindow::busy() const {
+    if (runner_ && runner_->running()) return QStringLiteral("a measurement is running: stop it first");
+    for (QWidget *d : QApplication::topLevelWidgets())   // the calibration keeps the instrument it opened with
+        if (auto *c = qobject_cast<CalibrationDialog *>(d); c && c->isVisible()) return QStringLiteral("the calibration is open: close it first");
+    return {};
+}
+
 QString MainWindow::setSimulator(bool on) {
     if (on != simulator()) {
-        if (runner_ && runner_->running()) return QStringLiteral("a measurement is running: stop it first");
-        for (QWidget *d : QApplication::topLevelWidgets())   // the calibration keeps the instrument it opened with
-            if (auto *c = qobject_cast<CalibrationDialog *>(d); c && c->isVisible()) return QStringLiteral("the calibration is open: close it first");
+        if (const QString why = busy(); !why.isEmpty()) return why;
         disconnectInstrument();
         instrumentBox_->select(on ? kSim : k1010);   // as if chosen by hand (the simulator is not kept for the next start)
     }

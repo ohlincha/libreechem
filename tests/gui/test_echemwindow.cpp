@@ -8,6 +8,7 @@
 #include "app/remote.h"
 #include "core/acquire.h"
 #include "app/acqviews.h"
+#include "app/calibrationdialog.h"
 #include "core/traffic.h"
 #include "core/xytext.h"
 
@@ -215,8 +216,8 @@ private slots:
             MainWindow w;
             w.show();
             w.connectSimulator();
-            QCOMPARE(w.findChild<QLabel *>("thermometer")->isHidden(), true);
-            if (used) QTRY_VERIFY(!w.findChild<QLabel *>("thermometer")->isHidden());
+            if (used) QTRY_VERIFY(!w.findChild<QLabel *>("thermometer")->isHidden());   // found by its worker: the final state only
+            else QVERIFY(w.findChild<QLabel *>("thermometer")->isHidden());
             w.startRun();
             QTRY_VERIFY_WITH_TIMEOUT(menu(w)->isEnabled(), 30000);
             QCOMPARE(!button(w, "liveTemperature")->isHidden(), used);
@@ -279,6 +280,20 @@ private slots:
         QVERIFY2(rows().contains("|54.5|entered|"), qPrintable(rows()));
     }
     void theSimulatorMeasures() {
+        {   // at 1× a run lasts long enough for the refusal to be checked while it measures
+            qputenv("LIBREECHEM_SIM_SPEED", "1");
+            MainWindow slow;
+            qputenv("LIBREECHEM_SIM_SPEED", "100000");
+            slow.show();
+            slow.connectSimulator();
+            slow.startRun();
+            QVERIFY(!menu(slow)->isEnabled());   // locked while it measures
+            QVERIFY(!slow.setSimulator(false).isEmpty());   // refused
+            QVERIFY(slow.simulator());
+            menu(slow)->choose("gamry-1010e");   // by the menu too (as from outside)
+            QVERIFY(slow.simulator());
+            slow.stopAndWait();
+        }
         MainWindow w;
         w.show();
         QVERIFY(w.setSimulator(true).isEmpty());
@@ -289,9 +304,6 @@ private slots:
         QCOMPARE(button(w, "connectBtn")->text(), QString("Disconnect"));
         QVERIFY(menu(w)->isEnabled());
         w.startRun();
-        QVERIFY(!menu(w)->isEnabled());   // locked while it measures
-        QVERIFY(!w.setSimulator(false).isEmpty());   // refused
-        QVERIFY(w.simulator());
         QTRY_VERIFY_WITH_TIMEOUT(menu(w)->isEnabled(), 30000);   // finished
         QVERIFY(!QDir(dir_.filePath("cells")).entryList(QDir::Dirs | QDir::NoDotAndDotDot).isEmpty());
         QVERIFY(w.setSimulator(false).isEmpty());
@@ -301,14 +313,29 @@ private slots:
         w.startRun();                     // no instrument: nothing starts
         QVERIFY(menu(w)->isEnabled());
     }
+    // an open calibration keeps its instrument: the menu refuses as setSimulator does
+    void calibrationKeepsTheInstrument() {
+        MainWindow w;
+        w.show();
+        w.showCalibration("open");   // on the simulator, not modal
+        QVERIFY(w.simulator());
+        menu(w)->choose("gamry-1010e");
+        QVERIFY(w.simulator());
+        QVERIFY(!w.setSimulator(false).isEmpty());
+        for (QWidget *d : QApplication::topLevelWidgets())
+            if (auto *c = qobject_cast<CalibrationDialog *>(d)) c->close();
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        QVERIFY(w.setSimulator(false).isEmpty());
+    }
     // chosen by hand in the menu, never kept: the next start is on the instrument
     void theSimulatorIsNotKept() {
+        QSettings().setValue("gui/instrument_menu", "gamry-1010e");   // its own start, whatever earlier tests left
         {
             MainWindow w;
             w.show();
             menu(w)->choose("simulator");
             QVERIFY(w.simulator());
-            QVERIFY(QSettings().value("gui/instrument_menu").toString() != "simulator");
+            QCOMPARE(QSettings().value("gui/instrument_menu").toString(), QString("gamry-1010e"));
         }
         MainWindow next;
         next.show();

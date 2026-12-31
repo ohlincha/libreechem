@@ -716,9 +716,12 @@ QJsonObject RemoteControl::handle(const QJsonObject &req, QWidget *target) {
         auto *pick = dynamic_cast<InstrumentMenu *>(window_->findChild<QComboBox *>(QStringLiteral("instrumentMenu")));
         if (!pick) return fail(QStringLiteral("this program has no instrument menu"));
         const QString want = plain(req.value(QStringLiteral("instrument")).toString());
-        auto pressConnect = [this] {
+        auto pressConnect = [this, pick] {   // later, and only if the instrument chosen now is still the one selected
             QPointer<QPushButton> b = window_->findChild<QPushButton *>(QStringLiteral("connectBtn"));
-            commands_->later(this, [b] {
+            QPointer<QComboBox> m = pick;
+            commands_->later(this, [b, m, want = pick->key()] {
+                auto *menu = dynamic_cast<InstrumentMenu *>(m.data());
+                if (!menu || menu->key() != want) return;
                 if (b && b->isEnabled() && !QApplication::activeModalWidget() && plain(b->text()) == QLatin1String("connect")) b->click();
             });
         };

@@ -8,6 +8,8 @@ LibreEchem and DTA Converter share one version number.
   Gamry 1010E, also when the simulator was used last. Help > Practice run is gone. Files open always.
 - Leaving the simulator brings back the real thermometer and hides the SIMULATOR mark. Quit during a simulated run says that it stops the simulator.
 - Command line: `simulator on` and `simulator off` replace `practice`; `state` has `simulator`.
+- Remote control: `connect` with the simulator no longer connects the Gamry 1010E when `simulator off` comes before the Connect click; Connect is pressed only if the instrument chosen is still selected.
+- The instrument menu (by hand or from outside) cannot change the instrument while the calibration is open, as `simulator` already could not.
 
 ## 0.8.5
 
