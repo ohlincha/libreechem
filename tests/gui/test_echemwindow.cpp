@@ -96,9 +96,9 @@ private slots:
         QSettings().setValue("gui/instrument_menu", kept);   // as an older version left it
         MainWindow w;
         w.show();
-        QCOMPARE(menu(w)->count(), 1);
+        QCOMPARE(menu(w)->count(), 2);   // the instrument and the simulator
         QVERIFY(menu(w)->currentText().contains("1010E"));
-        QVERIFY(!w.practice());
+        QVERIFY(!w.simulator());
         QCOMPARE(button(w, "connectBtn")->text(), QString("Connect"));
         const quint64 before = echem::trafficSince(0).size();
         w.openAny({QStringLiteral(TEST_DATA "/") + QDir(TEST_DATA).entryList({"*.DTA"}, QDir::Files).value(0)});
@@ -281,20 +281,39 @@ private slots:
     void theSimulatorMeasures() {
         MainWindow w;
         w.show();
-        QVERIFY(w.setPractice(true).isEmpty());
+        QVERIFY(w.setSimulator(true).isEmpty());
+        QCOMPARE(menu(w)->currentText(), QString("Simulator"));   // chosen in the instrument menu
+        QVERIFY(w.findChild<QLabel *>("simBanner")->isVisible());
         QCOMPARE(button(w, "connectBtn")->text(), QString("Connect"));   // the same steps as with the instrument
         button(w, "connectBtn")->click();
         QCOMPARE(button(w, "connectBtn")->text(), QString("Disconnect"));
         QVERIFY(menu(w)->isEnabled());
         w.startRun();
         QVERIFY(!menu(w)->isEnabled());   // locked while it measures
-        QVERIFY(!w.setPractice(false).isEmpty());   // refused
-        QVERIFY(w.practice());
+        QVERIFY(!w.setSimulator(false).isEmpty());   // refused
+        QVERIFY(w.simulator());
         QTRY_VERIFY_WITH_TIMEOUT(menu(w)->isEnabled(), 30000);   // finished
         QVERIFY(!QDir(dir_.filePath("cells")).entryList(QDir::Dirs | QDir::NoDotAndDotDot).isEmpty());
-        QVERIFY(w.setPractice(false).isEmpty());
+        QVERIFY(w.setSimulator(false).isEmpty());
+        QVERIFY(menu(w)->currentText().contains("1010E"));
+        QVERIFY(!w.findChild<QLabel *>("simBanner")->isVisible());   // nothing left from the simulator
+        QCOMPARE(button(w, "connectBtn")->text(), QString("Connect"));
         w.startRun();                     // no instrument: nothing starts
         QVERIFY(menu(w)->isEnabled());
+    }
+    // chosen by hand in the menu, never kept: the next start is on the instrument
+    void theSimulatorIsNotKept() {
+        {
+            MainWindow w;
+            w.show();
+            menu(w)->choose("simulator");
+            QVERIFY(w.simulator());
+            QVERIFY(QSettings().value("gui/instrument_menu").toString() != "simulator");
+        }
+        MainWindow next;
+        next.show();
+        QVERIFY(!next.simulator());
+        QVERIFY(menu(next)->currentText().contains("1010E"));
     }
 
     // everything in the window has a command: no box, button, list or table that `list` leaves out

@@ -1,6 +1,7 @@
 #pragma once
 // The instrument menu, the same control in every program: at the top left of the window,
-// the program's instruments and nothing else (the simulator is Help > Practice run; files open without any choice).
+// the program's instruments, and a program's simulator as its last entry (chosen only by hand: the program neither
+// remembers nor restores it); files open without any choice.
 // The last choice is selected again at the next start (remember, restore); at the first start the first instrument.
 // Choosing never connects to an instrument by itself: the program shows its Connect button for that. An instrument
 // found without sending it anything (setDetected) is selected as long as the user has not chosen.

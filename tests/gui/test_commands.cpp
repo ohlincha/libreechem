@@ -1,4 +1,4 @@
-// Everything by name from outside (libreechem-cli): names, dialogs, and the rule for a real instrument. No device: a practice
+// Everything by name from outside (libreechem-cli): names, dialogs, and the rule for a real instrument. No device: the
 // run stands in for it (WindowCommands::real says yes). Commands come from a second thread, over the socket; a watchdog
 // closes and names a dialog that stays open.
 #include "../g1010fake.h"
@@ -107,7 +107,7 @@ private slots:
     void init() {
         w_ = new MainWindow;
         w_->show();
-        w_->setPractice(true);   // never looks for a device
+        w_->setSimulator(true);   // never looks for a device
         QVERIFY(w_->remote()->listen());
     }
     void cleanup() {
@@ -157,7 +157,8 @@ private slots:
         outside([this] {
             check(good("connect"), "connect");
             check(good("start"), "start");
-            check(!run("practice", {"off"}).value("ok").toBool(), "practice off while measuring");
+            check(!run("simulator", {"off"}).value("ok").toBool(), "simulator off while measuring");
+            check(run("state").value("simulator").toBool(), "state: simulator");
             check(good("stop"), "stop");
             check(until([this] { return w_->findChild<QWidget *>("instrumentMenu")->isEnabled(); }), "stopped");
             check(good("disconnect"), "disconnect");
@@ -238,10 +239,10 @@ private slots:
         QVERIFY(!echem::G1010Instrument::cellLeftOn());
         QVERIFY(!left.isEmpty());
         for (auto i = left.cbegin(); i != left.cend(); ++i) QSettings().setValue(i.key(), i.value());
-        w_->setPractice(true);
+        w_->setSimulator(true);
         w_->useInstrument(nullptr);
-        QVERIFY(!note->isVisible());   // the practice run has no cell
-        w_->setPractice(false);
+        QVERIFY(!note->isVisible());   // the simulator has no cell
+        w_->setSimulator(false);
         QVERIFY(note->isVisible());
         QCOMPARE(note->text(), QString("The last session ended without switching the cell off. Connect switches it off."));
         auto *again = new EisFake;

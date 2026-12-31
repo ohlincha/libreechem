@@ -39,11 +39,11 @@ public:
     void showTab(int i);
     void showView(int v);              // 0 Set up, 1 Measure, 2 Results
     void disconnectInstrument();
-    void connectSimulator();           // a practice run, connected
+    void connectSimulator();           // the simulator, chosen and connected
     void useInstrument(std::shared_ptr<echem::Instrument> i);   // connected already (tests: a stand-in)
     void stopAndWait();                // before the program ends in any way: the run and a calibration stopped, cell off
-    QString setPractice(bool on);      // Help > Practice run; the reason when refused
-    bool practice() const { return practice_; }
+    QString setSimulator(bool on);     // the instrument menu: Simulator (on) or Gamry 1010E (off); the reason when refused
+    bool simulator() const;
     void startRun();
     void selectSetup(int entry);       // the Set up view's method (methodEntries() order)
     void showResultsWhenDone() { resultsWhenDone_ = true; }
@@ -97,8 +97,6 @@ private:
     SetupView *setup_;
     MeasureView *measure_;
     InstrumentMenu *instrumentBox_;
-    bool practice_ = false;
-    class QAction *practiceAction_ = nullptr;
     bool usbFound_ = false;
     int usbMissing_ = 0;      // connected, but not on USB at this many checks in a row
     std::function<void()> check_;   // looks for the 1010E (sets usbFound_)   // the 1010E plugged in and on (checked every 3 s while not connected)

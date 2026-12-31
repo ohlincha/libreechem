@@ -2,6 +2,13 @@
 
 LibreEchem and DTA Converter share one version number.
 
+## Unreleased
+
+- The instrument menu at the top left lists **Gamry 1010E** and **Simulator**; Connect connects the one chosen. Every start is on the
+  Gamry 1010E, also when the simulator was used last. Help > Practice run is gone. Files open always.
+- Leaving the simulator brings back the real thermometer and hides the SIMULATOR mark. Quit during a simulated run says that it stops the simulator.
+- Command line: `simulator on` and `simulator off` replace `practice`; `state` has `simulator`.
+
 ## 0.8.5
 
 - Remote control: a relative XDG_RUNTIME_DIR is not used (the socket stays in the private folder); on Windows a pipe that is busy or refuses also counts as another window listening.

@@ -34,7 +34,7 @@
 
 namespace {
 const QStringList kGeneral{QStringLiteral("commands"), QStringLiteral("state"), QStringLiteral("texts"), QStringLiteral("page"),
-                           QStringLiteral("open"), QStringLiteral("practice"), QStringLiteral("connect"), QStringLiteral("disconnect"),
+                           QStringLiteral("open"), QStringLiteral("simulator"), QStringLiteral("connect"), QStringLiteral("disconnect"),
                            QStringLiteral("start"), QStringLiteral("stop"), QStringLiteral("answer"), QStringLiteral("picture"),
                            QStringLiteral("quit")};
 
@@ -398,9 +398,9 @@ void WindowCommands::run(const QJsonObject &request, const Reply &reply) {
             fs << file(f);
         }
         if (r.value(QStringLiteral("ok")).toBool()) r = remote_->handle({{QStringLiteral("cmd"), name}, {QStringLiteral("files"), fs}});
-    } else if (name == QLatin1String("practice")) {
-        if (first != QLatin1String("on") && first != QLatin1String("off")) r = fail(QStringLiteral("practice on or off"), 2);
-        else if (const QString why = practice ? practice(first == QLatin1String("on")) : QString(); !why.isEmpty()) r = fail(why);
+    } else if (name == QLatin1String("simulator")) {
+        if (first != QLatin1String("on") && first != QLatin1String("off")) r = fail(QStringLiteral("simulator on or off"), 2);
+        else if (const QString why = simulator ? simulator(first == QLatin1String("on")) : QString(); !why.isEmpty()) r = fail(why);
     } else {
         // connect, disconnect, start: the buttons a person presses
         QString want = name;

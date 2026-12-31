@@ -722,9 +722,9 @@ QJsonObject RemoteControl::handle(const QJsonObject &req, QWidget *target) {
                 if (b && b->isEnabled() && !QApplication::activeModalWidget() && plain(b->text()) == QLatin1String("connect")) b->click();
             });
         };
-        if (want.startsWith(QLatin1String("simulator")) || want.startsWith(QLatin1String("practice"))) {   // (the menu entry of older versions)
+        if (want.startsWith(QLatin1String("simulator")) || want.startsWith(QLatin1String("practice"))) {   // ("practice": older versions)
             if (QApplication::activeModalWidget()) return fail(QStringLiteral("a dialog is open: close it first"));
-            const QString why = commands_->practice ? commands_->practice(true) : QStringLiteral("no practice run in this program");
+            const QString why = commands_->simulator ? commands_->simulator(true) : QStringLiteral("no simulator in this program");
             if (!why.isEmpty()) return fail(why);
             pressConnect();
             QJsonObject o = ok();
@@ -739,7 +739,6 @@ QJsonObject RemoteControl::handle(const QJsonObject &req, QWidget *target) {
                                                (want.contains(QLatin1String("1010")) && pick->itemText(k).contains(QLatin1String("1010"))))) hit = k;
         }
         if (hit < 0) {
-            items << QStringLiteral("Simulator");
             QJsonObject o = fail(QStringLiteral("no instrument matches; choose one of \"items\""));
             o[QStringLiteral("items")] = items;
             return o;
@@ -747,8 +746,8 @@ QJsonObject RemoteControl::handle(const QJsonObject &req, QWidget *target) {
         if (QApplication::activeModalWidget()) return fail(QStringLiteral("a dialog is open: close it first"));
         if (!pick->isEnabled()) return fail(QStringLiteral("the instrument cannot be changed now (a measurement runs?)"));
         flash(pick);
-        if (commands_->practice)
-            if (const QString why = commands_->practice(false); !why.isEmpty()) return fail(why);
+        if (commands_->simulator)
+            if (const QString why = commands_->simulator(false); !why.isEmpty()) return fail(why);
         pick->choose(pick->itemData(hit).toString());
         pressConnect();
         QJsonObject o = ok();

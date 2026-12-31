@@ -23,7 +23,7 @@ Open software for electrochemistry: measure with a potentiostat, analyse, and ge
 ## LibreEchem
 
 1. **Set up**: choose a method. A ready sequence of steps is filled in; change what you like.
-2. **Measure**: with the instrument, or with a simulated instrument (Help > Practice run).
+2. **Measure**: with the instrument, or with a simulated instrument (**Simulator** in the instrument menu).
 3. **Results**: values with their uncertainty, plots, and a verdict. Each finding says what is wrong and what to do.
 
 No instrument? Open existing files: LibreEchem's own, Gamry .DTA, text exports of Gamry's analysis program, CSV.
@@ -78,7 +78,7 @@ libreechem-cli --remote COMMAND      # drives the open LibreEchem window; --help
 | | Tried | Not yet |
 |---|---|---|
 | Interface 1010E | First runs on the instrument | Linear sweep and pulse methods are not available on it |
-| Analysis | Gamry files, public sample files, a practice run | |
+| Analysis | Gamry files, public sample files, the simulator | |
 | USB thermometer | A real sensor on Linux | Windows, macOS |
 | Thermocouple reader (7403) | | Against known temperatures: compare it first |
 

@@ -8,7 +8,7 @@ Real instrument: it applies voltage and current to a real cell.
 - The window shows CLAUDE IS DRIVING while it is used; Take over ends the session at once, also with a dialog open, and the dialog is then the person's.
 - A dialog that a person opened is finished by a person; `stop` always works.
 
-Try everything first with `practice on`, then `connect`.
+Try everything first with `simulator on` (Simulator in the instrument menu; `simulator off` goes back to the Gamry 1010E), then `connect`.
 
 Code: a new control needs a clear name (its label, or `nameCommand(control, "name")`, src/app/windowcommands.h); tests/gui/test_commands.cpp fails without.
-Tests never open a device: they use the practice run.
+Tests never open a device: they use the simulator.

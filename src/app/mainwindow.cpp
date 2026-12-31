@@ -127,6 +127,7 @@ QColor levelColor(Finding::Level l) {
     return {};
 }
 const QString k1010 = QStringLiteral("gamry-1010e");   // its entry in the instrument menu
+const QString kSim = QStringLiteral("simulator");      // and the simulator's: chosen only by hand, never kept for the next start
 }  // namespace
 
 // The style sheet's margin beside a cell's text is not in the height Qt works out for a wrapped text: a name that just
@@ -285,7 +286,7 @@ MainWindow::MainWindow() {
     brand->setProperty("role", "brand");
     brand->setObjectName(QStringLiteral("brand"));
     brand->setMinimumWidth(1);   // hidden on a narrow window (resizeEvent)
-    instrumentBox_ = new InstrumentMenu({{k1010, QStringLiteral("Gamry 1010E")}}, bar);
+    instrumentBox_ = new InstrumentMenu({{k1010, QStringLiteral("Gamry 1010E")}, {kSim, QStringLiteral("Simulator")}}, bar);
     instrumentBox_->chosen = [this](const QString &, const QString &) {
         if (runner_ && runner_->running()) return false;
         disconnectInstrument();
@@ -293,8 +294,9 @@ MainWindow::MainWindow() {
         updateHeader();
         return true;
     };
-    instrumentBox_->remember = [](const QString& key) { QSettings().setValue(QStringLiteral("gui/instrument_menu"), key); };
-    instrumentBox_->restore(QSettings().value(QStringLiteral("gui/instrument_menu")).toString());
+    // the simulator is never kept: every start is on the instrument
+    instrumentBox_->remember = [](const QString &key) { if (key != kSim) QSettings().setValue(QStringLiteral("gui/instrument_menu"), key); };
+    if (const QString kept = QSettings().value(QStringLiteral("gui/instrument_menu")).toString(); kept != kSim) instrumentBox_->restore(kept);
     connect_ = new QPushButton(QStringLiteral("Connect"), bar);
     connect_->setObjectName(QStringLiteral("connectBtn"));
     nameCommand(connect_, "connect");
@@ -303,8 +305,8 @@ MainWindow::MainWindow() {
     pill_->setObjectName(QStringLiteral("statePill"));
     pill_->setTextFormat(Qt::RichText);
     pill_->setToolTip(QStringLiteral("Whether LibreEchem is connected, and whether the Gamry 1010E is found on USB"));
-    sim_ = new QLabel(QStringLiteral("PRACTICE RUN"), bar);
-    sim_->setToolTip(QStringLiteral("Simulated instrument and cell. End: Help > Practice run."));
+    sim_ = new QLabel(QStringLiteral("SIMULATOR"), bar);
+    sim_->setToolTip(QStringLiteral("Simulated instrument and cell"));
     sim_->setObjectName(QStringLiteral("simBanner"));
     hl->addWidget(logo);
     hl->addWidget(brand);
@@ -314,7 +316,7 @@ MainWindow::MainWindow() {
     {   // is the 1010E there? (looked up only while not connected; listing devices sends nothing to them)
         auto *look = new QTimer(this);
         check_ = [this] {
-            if (practice_ || (inst_ && inst_->simulated())) return;
+            if (simulator() || (inst_ && inst_->simulated())) return;
             if (!inst_ && !instrumentBox_->following() && instrumentBox_->key() != k1010) return;   // no instrument
             if (inst_) {   // connected: still there? (12-21: switched off, it stayed "connected"; the lab has one 1010E, and a
                            // replug within one poll is caught by the next command failing)
@@ -423,7 +425,7 @@ MainWindow::MainWindow() {
         if (runner_ && runner_->running()) return;
         if (inst_) {
             disconnectInstrument();
-        } else if (practice_) {
+        } else if (simulator()) {
             connectSimulator();
         } else if (instrumentBox_->key() == k1010) {
             instrumentBox_->select(k1010);   // the user's choice from here on, also if it was preselected
@@ -512,6 +514,7 @@ MainWindow::MainWindow() {
         const int v = views_ ? views_->currentIndex() : -1;
         return QJsonObject{{QStringLiteral("view"), v >= 0 && v < 3 ? QString::fromLatin1(views[v]) : QString()},
                            {QStringLiteral("instrument"), instrumentBox_->currentText()},
+                           {QStringLiteral("simulator"), simulator()},
                            {QStringLiteral("connection"), pill_->text().remove(QRegularExpression(QStringLiteral("<[^>]*>")))
                                                               .replace(QStringLiteral("&nbsp;"), QStringLiteral(" ")).simplified()},
                            {QStringLiteral("running"), bool(runner_ && runner_->running())},
@@ -530,11 +533,11 @@ MainWindow::MainWindow() {
         for (QWidget *d : QApplication::topLevelWidgets())
             if (auto *c = qobject_cast<CalibrationDialog *>(d); c && c->running()) return {};
         if (!inst_) return QStringLiteral("not connected");
-        if (inst_->simulated()) return QStringLiteral("off (practice run)");
+        if (inst_->simulated()) return QStringLiteral("off (simulator)");
         auto *g = dynamic_cast<echem::G1010Instrument *>(inst_.get());
         return !g || g->cellConfirmedOff() ? QStringLiteral("off") : QStringLiteral("not confirmed off");
     };
-    wc->practice = [this](bool on) { return setPractice(on); };
+    wc->simulator = [this](bool on) { return setSimulator(on); };
     wc->pages = [this] {
         QStringList l{QStringLiteral("setup"), QStringLiteral("measure"), QStringLiteral("results")};
         for (Page *p : pages_) l << p->helpTopic();
@@ -563,9 +566,6 @@ MainWindow::MainWindow() {
     QAction *h = help->addAction(QStringLiteral("Help for this method"), this, [this] { HelpWindow::show(page()->helpTopic(), this); });
     h->setShortcut(QKeySequence::HelpContents);
     help->addAction(QStringLiteral("Getting started"), this, [this] { HelpWindow::show(QStringLiteral("index"), this); });
-    practiceAction_ = help->addAction(QStringLiteral("Practice run"));
-    practiceAction_->setCheckable(true);
-    connect(practiceAction_, &QAction::triggered, this, [this](bool on) { setPractice(on); });
     help->addAction(QStringLiteral("References"), this, [this] { HelpWindow::show(QStringLiteral("references"), this); });
     help->addSeparator();
     help->addAction(QStringLiteral("About LibreEchem"), this, &MainWindow::about);
@@ -614,18 +614,16 @@ void MainWindow::disconnectInstrument() {
     inst_.reset();
 }
 
-QString MainWindow::setPractice(bool on) {
-    if (on != practice_) {
-        if (runner_ && runner_->running()) {
-            practiceAction_->setChecked(practice_);
-            return QStringLiteral("a measurement is running: stop it first");
-        }
+bool MainWindow::simulator() const { return instrumentBox_->key() == kSim; }
+
+QString MainWindow::setSimulator(bool on) {
+    if (on != simulator()) {
+        if (runner_ && runner_->running()) return QStringLiteral("a measurement is running: stop it first");
+        for (QWidget *d : QApplication::topLevelWidgets())   // the calibration keeps the instrument it opened with
+            if (auto *c = qobject_cast<CalibrationDialog *>(d); c && c->isVisible()) return QStringLiteral("the calibration is open: close it first");
         disconnectInstrument();
-        practice_ = on;
-        // short: within the menu's 170 px also in the wider fonts of macOS and Windows
-        instrumentBox_->setItemText(instrumentBox_->findData(k1010), on ? QStringLiteral("Simulated 1010E") : QStringLiteral("Gamry 1010E"));
+        instrumentBox_->select(on ? kSim : k1010);   // as if chosen by hand (the simulator is not kept for the next start)
     }
-    practiceAction_->setChecked(practice_);
     updateHeader();
     return {};
 }
@@ -643,10 +641,10 @@ void MainWindow::stopAndWait() {
 }
 
 void MainWindow::connectSimulator() {
-    if (!setPractice(true).isEmpty()) return;
+    if (!setSimulator(true).isEmpty()) return;
     // the cell follows the method (set when the run starts)
     inst_ = std::make_shared<echem::SimInstrument>(echem::SimInstrument::TestCell, speed_);
-    echem::traffic('.', QStringLiteral("practice run connected (%1× speed)").arg(speed_));
+    echem::traffic('.', QStringLiteral("simulator connected (%1× speed)").arg(speed_));
     updateHeader();
 }
 
@@ -673,7 +671,7 @@ void MainWindow::updateHeader() {
     QString state;
     if (running) dot = t.accent, state = QStringLiteral("Measuring");
     else if (inst_) dot = t.green, state = QStringLiteral("Connected");
-    else if (practice_) state = QStringLiteral("Disconnected: practice run");
+    else if (simulator()) state = QStringLiteral("Disconnected: simulator");
     else if (instrumentBox_->key() == k1010)
         dot = usbFound_ ? QColor(0xe0, 0xa0, 0x30) : t.faint,
         state = usbFound_ ? QStringLiteral("Disconnected: instrument found") : QStringLiteral("Disconnected: instrument not found (off or unplugged?)");
@@ -695,8 +693,8 @@ void MainWindow::updateHeader() {
         connect_->setIconSize(QSize(12, 12));
         connect_->setToolTip(state);
     }
-    sim_->setVisible(practice_);
-    cellNote_->setVisible(!inst_ && !practice_ && instrumentBox_->key() == k1010 && echem::G1010Instrument::experimentsEnabled() &&
+    sim_->setVisible(simulator());
+    cellNote_->setVisible(!inst_ && !simulator() && instrumentBox_->key() == k1010 && echem::G1010Instrument::experimentsEnabled() &&
                           echem::G1010Instrument::cellLeftOn());
     connect_->setText(inst_ ? QStringLiteral("Disconnect") : QStringLiteral("Connect"));
     if (!inst_ && check_) QTimer::singleShot(0, this, [this] { check_(); });   // fresh after a disconnect or a failed connect
@@ -704,17 +702,17 @@ void MainWindow::updateHeader() {
     connect_->style()->unpolish(connect_);
     connect_->style()->polish(connect_);
     connect_->setEnabled(!running);
-    connect_->setVisible(instrumentBox_->key() == k1010);   // files and the simulator have nothing to connect
+    connect_->setVisible(instrumentBox_->key() == k1010 || simulator());
     instrumentBox_->setEnabled(!running);
     if (!inst_)
-        setup_->setCanStart(false, practice_ ? QStringLiteral("Press Connect to measure (practice run).") : QStringLiteral("Connect the Gamry 1010E to measure."));
+        setup_->setCanStart(false, simulator() ? QStringLiteral("Press Connect to measure (simulator).") : QStringLiteral("Connect the Gamry 1010E to measure."));
     else if (!inst_->simulated() && !echem::G1010Instrument::experimentsEnabled())
         setup_->setCanStart(false, QStringLiteral("Measurements on the Interface 1010E are not available in this version."));
     else setup_->setCanStart(!running, running ? QStringLiteral("A run is in progress.") : QString());
     setup_->setRunning(running);
     measure_->setCanStart(inst_ && !running && (inst_->simulated() || echem::G1010Instrument::experimentsEnabled()));
     QStringList left;
-    thermo_->setSimulated(practice_);
+    thermo_->setSimulated(simulator());   // leaving the simulator: the real thermometer again
     if (inst_) {
         left << inst_->name();
         if (auto *d = dynamic_cast<echem::G1010Instrument *>(inst_.get()); d && !d->identity().versions.isEmpty())
@@ -722,7 +720,7 @@ void MainWindow::updateHeader() {
         if (running && !measure_->readings().isEmpty()) left << measure_->readings();
         if (inst_->simulated()) left << QStringLiteral("%1× speed").arg(speed_);
     } else {
-        left << (practice_ ? QStringLiteral("Practice run, disconnected") : QStringLiteral("Gamry 1010E disconnected"));
+        left << (simulator() ? QStringLiteral("Simulator disconnected") : QStringLiteral("Gamry 1010E disconnected"));
     }
     commLeft_->setText(left.join(QStringLiteral(" · ")));
     const QString folder = runner_ ? (QDir::toNativeSeparators(runner_->folder()))
@@ -803,7 +801,9 @@ void MainWindow::closeEvent(QCloseEvent *e) {
     if (runner_ && runner_->running()) {
         if (!qEnvironmentVariableIsSet("LIBREECHEM_SHOT") &&   // screenshots quit on their own
             QMessageBox::question(this, QStringLiteral("Measurement running"),
-                                  QStringLiteral("A measurement is running. Stop it and quit? The data so far are kept."),
+                                  inst_ && inst_->simulated()
+                                      ? QStringLiteral("The simulator is measuring. Stop it and quit? The data so far are kept.")
+                                      : QStringLiteral("A measurement is running. Stop it and quit? The data so far are kept."),
                                   QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes) {
             e->ignore();
             return;

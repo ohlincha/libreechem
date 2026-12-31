@@ -15,7 +15,7 @@ const char *kUsage =
     "  texts                  the numbers and texts on the screen\n"
     "  page [NAME]            the pages, or go to one\n"
     "  open FILE...           measurement files\n"
-    "  practice on|off        practice run with a simulated instrument\n"
+    "  simulator on|off       instrument menu: Simulator (on) or Gamry 1010E (off)\n"
     "  connect, disconnect    the instrument chosen\n"
     "  start, stop            the measurement; stop also with a dialog open, and switches the cell off\n"
     "  answer [BUTTON|FILE]   the open dialog: what it asks, or the answer\n"
