@@ -26,6 +26,14 @@ struct Result {
 // uncertainties of the parameters. Not finite: the circuit ends in a capacitance or open diffusion, or has no arc.
 Quantity polarisationResistanceOf(const Circuit &c, const FitResult &f, double fmin, double fmax);
 
+// Effective capacitance of each constant-phase element of a fitted circuit, by two named formulas (Hirschorn et al.,
+// Electrochim. Acta 55, 6218, 2010, say which applies to which distribution of time constants):
+//   Brug et al. 1984 (over the surface): C = Q^(1/n)·(1/Re + 1/Rct)^((n−1)/n); blocking (R0-Q): C = Q^(1/n)·Re^((1−n)/n)
+//   Hsu–Mansfeld 2001 (through a film's thickness): C = Q^(1/n)·R^((1−n)/n), R the resistance in parallel with it
+// µF/cm² when areaCm2 > 0, else µF. notes: one line on which to quote, and a line for each element left without one
+// (which resistance is missing).
+QVector<Quantity> cpeCapacitances(const Circuit &c, const FitResult &f, double areaCm2, QStringList *notes = nullptr);
+
 // ---- resistance of an electrolyte layer from a spectrum (blocking electrodes): the high-frequency intercept
 struct Intercept {
     double r = kNaN;    // ohm: the resistance used

@@ -63,6 +63,47 @@ private slots:
     }
 
     // ASTM G59 eq 3 and G102 eq 7 / eq 8 (one branch diffusion-limited: B = b/2.303)
+    void cpeEffectiveCapacitance() {   // Brug et al. 1984 and Hsu–Mansfeld 2001 (forms as in Hirschorn et al. 2010)
+        auto fitted = [](const Circuit &c, const QHash<QString, double> &val) {
+            FitResult f;
+            f.ok = true;
+            f.params = c.parameters();
+            for (Parameter &p : f.params) p.value = val.value(p.name, p.value);
+            return f;
+        };
+        const double re = 10, rct = 1000, q = 1e-5, n = 0.85;
+        const Circuit a("R0-p(R1,Q1)");
+        QStringList notes;
+        const QVector<Quantity> v = cpeCapacitances(a, fitted(a, {{"R0", re}, {"R1", rct}, {"Q1", q}, {"n1", n}}), 0.5, &notes);
+        QCOMPARE(v.size(), 2);
+        const double brug = std::pow(q, 1 / n) * std::pow(1 / re + 1 / rct, (n - 1) / n);
+        const double hsu = std::pow(q, 1 / n) * std::pow(rct, (1 - n) / n);
+        QVERIFY(v[0].name.contains("Brug") && std::abs(v[0].value - brug * 1e6 / 0.5) < 1e-9 * v[0].value && v[0].unit == "µF/cm²");
+        QVERIFY(v[1].name.contains("Hsu") && std::abs(v[1].value - hsu * 1e6 / 0.5) < 1e-9 * v[1].value);
+        // Hsu–Mansfeld's own form: C = Q·ωmax^(n−1), ωmax where −Z″ of R‖Q peaks
+        double wmax = 0, best = 0;
+        for (double lw = -2; lw < 8; lw += 1e-4) {
+            const double w = std::pow(10, lw);
+            const cplx z = 1.0 / (1.0 / rct + q * std::pow(cplx(0, w), n));
+            if (-z.imag() > best) best = -z.imag(), wmax = w;
+        }
+        QVERIFY(std::abs(q * std::pow(wmax, n - 1) - hsu) < 1e-3 * hsu);
+        QVERIFY(brug < hsu && notes.size() == 1 && notes[0].contains("surface"));
+        // n = 1: both give Q
+        for (const Quantity &x : cpeCapacitances(a, fitted(a, {{"R0", re}, {"R1", rct}, {"Q1", q}, {"n1", 1.0}}), 0))
+            QVERIFY(std::abs(x.value - 10.0) < 1e-9 && x.unit == "µF");
+        // blocking electrode: Brug with the series resistance only
+        const Circuit b("R0-Q1");
+        const QVector<Quantity> vb = cpeCapacitances(b, fitted(b, {{"R0", re}, {"Q1", q}, {"n1", n}}), 0);
+        QVERIFY(vb.size() == 1 && std::abs(vb[0].value - 1e6 * std::pow(q, 1 / n) * std::pow(re, (1 - n) / n)) < 1e-9 * vb[0].value);
+        // two arcs: Hsu–Mansfeld for each, no Brug (derived for one element after the series resistance)
+        const Circuit t("R0-p(R1,Q1)-p(R2,Q2)");
+        QVERIFY(cpeCapacitances(t, fitted(t, {{"n1", n}, {"n2", n}}), 0).size() == 2);
+        // a Warburg in the branch: no resistance alone in parallel, and Brug needs one: a note names what is missing
+        const Circuit w("R0-p(R1-W1,Q1)");
+        notes.clear();
+        QVERIFY(cpeCapacitances(w, fitted(w, {{"n1", n}}), 0, &notes).isEmpty() && notes.size() == 1 && notes[0].contains("parallel"));
+    }
     void sternGearyB() {
         QVERIFY(std::abs(sternGeary(0.070, 0.120) - 0.070 * 0.120 / (2.302585093 * 0.190)) < 1e-12);
         QVERIFY(std::abs(sternGeary(0.120, INFINITY) - 0.120 / 2.302585093) < 1e-9);

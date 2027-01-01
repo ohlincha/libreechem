@@ -64,6 +64,8 @@ struct CvDetail {
     QVector<double> capShare;             // per curve, 0..1 (NaN: not worked out): the charge that grows with v
     QVector<double> capShareErr;          // 1 sigma, 0..1
     double dA = kNaN, dAErr = kNaN, dC = kNaN, dCErr = kNaN;   // cm²/s
+    // with a cell resistance: the same without its correction (as if none were entered), and how much it raised a peak at most
+    double dANoIr = kNaN, dANoIrErr = kNaN, dCNoIr = kNaN, dCNoIrErr = kNaN, irPeakRaise = 0;   // cm²/s; fraction
 };
 
 // the file draws oxidation negative: the current runs clockwise the wrong way round the loop (below on the way up) and

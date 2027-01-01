@@ -290,7 +290,7 @@ Result electronTransfer(const EtInput &in, EtDetail *detail) {
         const CvCurveDetail &c = cd.curves[k];
         if (c.excluded || !c.anodic.found || !c.cathodic.found) continue;
         // a dissolved couple: more than current times resistance, half of the rest at either peak
-        const double more = cd.bA > 0.75 ? 0 : (separationByResistance(c, ru, in.electrons, in.tempC) - (c.anodic.iRaw - c.cathodic.iRaw) * ru) / 2;
+        const double more = in.plainIr || cd.bA > 0.75 ? 0 : (separationByResistance(c, ru, in.electrons, in.tempC) - (c.anodic.iRaw - c.cathodic.iRaw) * ru) / 2;
         const double ea = c.anodic.ep - c.anodic.iRaw * ru - more, ec = c.cathodic.ep - c.cathodic.iRaw * ru + more;
         if (!std::isfinite(ea) || !std::isfinite(ec) || ea <= ec) {
             r.findings << make(Finding::Stop, QStringLiteral("Corrected peak separation is zero or inverted."),
@@ -424,6 +424,21 @@ Result electronTransfer(const EtInput &in, EtDetail *detail) {
                                                                     "the 59/n mV of a fast couple.").arg(depHi * 1e3, 0, 'f', 0),
                                    QStringLiteral("Add faster scan rates, until ΔEp passes about 75/n mV."));
             r.values << Quantity{QStringLiteral("Standard rate constant k₀ (Nicholson)"), QStringLiteral("cm/s"), d.k0Mean, d.k0Err};
+            if (ru > 0 && !in.plainIr) {   // the same with the peaks corrected by i·Ru alone: both when they differ noticeably
+                EtInput plain = in;
+                plain.plainIr = true;
+                EtDetail pd;
+                electronTransfer(plain, &pd);
+                if (std::isfinite(pd.k0Mean) && std::abs(pd.k0Mean - d.k0Mean) > std::max(0.1 * d.k0Mean, d.k0Err)) {
+                    d.k0PlainIr = pd.k0Mean;
+                    r.values << Quantity{QStringLiteral("k₀ (Nicholson), peaks corrected by i·Ru only"), QStringLiteral("cm/s"), pd.k0Mean, 0};
+                    r.findings << make(Finding::Note,
+                                       QStringLiteral("k₀ with the full resistance correction and with i·Ru alone differ by %1 %. The full one also "
+                                                      "takes out the part of the iR drop carried by the peak and charging currents; its terms come from "
+                                                      "LibreEchem's own simulations, not from a published formula.")
+                                           .arg(std::abs(pd.k0Mean / d.k0Mean - 1) * 100, 0, 'f', 0));
+                }
+            }
         } else if (flat) {
         } else if (reversible == m) {
             d.k0Lower = 7 * std::sqrt(kPi * d.dUsed * f * vmax);

@@ -5,6 +5,7 @@
 #include <QHash>
 #include <QMap>
 #include <algorithm>
+#include <functional>
 #include <QDateTime>
 #include <QRegularExpression>
 #include <cmath>
@@ -120,6 +121,75 @@ Intercept highIntercept(const Spectrum &s) {
     return x;
 }
 }  // namespace
+
+QVector<Quantity> cpeCapacitances(const Circuit &c, const FitResult &f, double areaCm2, QStringList *notes) {
+    QVector<Quantity> out;
+    if (!f.ok) return out;
+    const QVector<Circuit::CpeSite> sites = c.cpeSites();
+    const int np = int(f.params.size());
+    QVector<double> v;
+    for (const Parameter &p : f.params) v << p.value;
+    const bool dens = areaCm2 > 0;
+    const double scale = 1e6 / (dens ? areaCm2 : 1.0);
+    const QString unit = dens ? QStringLiteral("µF/cm²") : QStringLiteral("µF");
+    // the value and its standard uncertainty from the parameters' covariance (their errors alone when there is none)
+    auto quantity = [&](const QString &name, const std::function<double(const QVector<double> &)> &fn) {
+        Quantity q{name, unit, fn(v) * scale, 0};
+        if (!std::isfinite(q.value)) return;
+        QVector<double> g(np, 0.0);
+        QVector<double> x = v;
+        for (int k = 0; k < np; ++k) {
+            if (!(f.params[k].error > 0)) continue;
+            const double dx = std::max(1e-6 * std::abs(v[k]), 1e-300);
+            x[k] = v[k] + dx;
+            g[k] = (fn(x) * scale - q.value) / dx;
+            x[k] = v[k];
+        }
+        double s2 = 0;
+        if (f.covariance.size() == np * np) {
+            for (int a = 0; a < np; ++a)
+                for (int b = 0; b < np; ++b) s2 += g[a] * f.covariance[a * np + b] * g[b];
+        } else {
+            for (int k = 0; k < np; ++k) s2 += std::pow(g[k] * f.params[k].error, 2);
+        }
+        q.error = s2 > 0 ? std::sqrt(s2) : 0;
+        out << q;
+    };
+    bool brug = false, hsu = false;
+    for (const Circuit::CpeSite &s : sites) {
+        const QString qn = f.params[s.q].name;
+        const int before = int(out.size());
+        if (s.seriesR >= 0 && sites.size() == 1 && (s.parallelR >= 0 || s.blocking)) {
+            const int re = s.seriesR, rct = s.parallelR, iq = s.q, in = s.n;
+            quantity(QStringLiteral("Effective capacitance %1, Brug").arg(qn), [=](const QVector<double> &p) {
+                const double n = p[in];
+                const double g = rct >= 0 ? 1.0 / p[re] + 1.0 / p[rct] : 1.0 / p[re];
+                return std::pow(p[iq], 1.0 / n) * std::pow(g, (n - 1.0) / n);
+            });
+            brug = brug || out.size() > before;
+        }
+        const int mid = int(out.size());
+        if (s.parallelR >= 0) {
+            const int r = s.parallelR, iq = s.q, in = s.n;
+            quantity(QStringLiteral("Effective capacitance %1, Hsu–Mansfeld").arg(qn), [=](const QVector<double> &p) {
+                const double n = p[in];
+                return std::pow(p[iq], 1.0 / n) * std::pow(p[r], (1.0 - n) / n);
+            });
+            hsu = hsu || out.size() > mid;
+        }
+        if (notes && out.size() == before)
+            *notes << (s.seriesR < 0 && s.parallelR < 0
+                           ? QStringLiteral("%1: no effective capacitance; it needs a resistance in parallel with %1 (Hsu–Mansfeld) or "
+                                            "one series resistance before it (Brug).").arg(qn)
+                           : QStringLiteral("%1: no effective capacitance; it needs a resistance alone in parallel with %1 "
+                                            "(Hsu–Mansfeld; Brug also needs one element after one series resistance).").arg(qn));
+    }
+    if (notes && (brug || hsu))
+        notes->prepend(QStringLiteral("Effective capacitance: Brug (1984) if the time constants are spread over the electrode "
+                                      "surface (a double layer on a rough or uneven electrode), Hsu–Mansfeld (2001) if they are "
+                                      "spread through a film (oxide, coating); quote the one that fits the system."));
+    return out;
+}
 
 Quantity polarisationResistanceOf(const Circuit &c, const FitResult &f, double fmin, double fmax) {
     Quantity q{QStringLiteral("Polarisation resistance Rp"), QStringLiteral("Ω"), kNaN, 0};

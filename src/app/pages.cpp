@@ -819,6 +819,9 @@ protected:
             for (const bool first : {true, false})
                 for (const Parameter &p : fit_.params)
                     if ((p.unit == QStringLiteral("Ω")) == first) result_.values << Quantity{p.name, p.unit, p.value, p.error};
+            QStringList cpeNotes;
+            result_.values << cpeCapacitances(c_, fit_, e_.meta.areaCm2, &cpeNotes);
+            for (const QString &t : cpeNotes) result_.findings << Finding{Finding::Note, t, {}};
             result_.values << Quantity{QStringLiteral("Mean deviation of the fit"), QStringLiteral("%"), std::round(fit_.meanError * 1000) / 10, 0};
         }
         fillTable();

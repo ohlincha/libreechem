@@ -63,6 +63,14 @@ public:
     cplx impedance(double freq, const QVector<double> &values) const;
     QVector<cplx> impedance(const QVector<double> &freq, const QVector<double> &values) const;
     int count() const;
+    // each constant-phase element and the resistances around it (parameter indices, -1: none), for its effective capacitance
+    struct CpeSite {
+        int q = -1, n = -1;
+        int parallelR = -1;   // a resistance alone in parallel with it: p(R,Q)
+        int seriesR = -1;     // the one resistance in series at the top level (the electrolyte), if exactly one
+        bool blocking = false;   // the element itself in series at the top level (R0-Q1)
+    };
+    QVector<CpeSite> cpeSites() const;
     struct Node;   // the parsed tree (eis.cpp)
 
 private:

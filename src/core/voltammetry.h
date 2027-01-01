@@ -43,6 +43,9 @@ struct EtInput {
     double ruOhm = kNaN;       // uncompensated resistance: the peaks are corrected by i·Ru
     double alpha = kNaN;       // transfer coefficient (Laviron); NaN: from the fast-rate slopes, else 0.5
     EtRegime regime = EtRegime::Auto;
+    // a dissolved couple's separation is corrected by i·Ru plus a part of the peak and charging currents (our simulations,
+    // cv.h separationByResistance); true: by i·Ru alone (for the comparison k0PlainIr)
+    bool plainIr = false;
 };
 struct EtDetail {
     QVector<double> rate, epa, epc, ipa, ipc, dEp;   // per curve; dEp corrected for i·Ru (V)
@@ -59,6 +62,7 @@ struct EtDetail {
     double ks = kNaN, ksErr = 0;  // s⁻¹
     double ksLower = kNaN;        // s⁻¹, separation too small at every rate
     double dUsed = kNaN;
+    double k0PlainIr = kNaN;      // Nicholson's k₀ with the peaks corrected by i·Ru alone (shown when it differs noticeably)
 };
 Result electronTransfer(const EtInput &in, EtDetail *detail = nullptr);
 // Laviron's peak separation (V) of a surface-bound couple for m = ks·RT/(nFv) and α (numerical, Butler–Volmer)

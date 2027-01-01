@@ -1351,17 +1351,20 @@ Result cyclicVoltammetry(const CvInput &in, CvDetail *detail) {
             const double T = in.tempC + 273.15, n = in.electrons, C = in.concMolL * 1e-3;
             const double k = 0.4463 * n * kFaraday * area * C * std::sqrt(n * kFaraday / (kGas * T));
             // the separation at each rate, without iR drop; one that stays put over the rates is not slow kinetics
-            const double ru = in.ruOhm > 0 ? in.ruOhm : 0;
+            double ru = in.ruOhm > 0 ? in.ruOhm : 0;   // 0 for D without the resistance correction (below)
             auto separation = [&](const CvCurveDetail &cd) {   // n·ΔEp, mV at 25 °C
                 return cd.anodic.found && cd.cathodic.found
                            ? n * (cd.anodic.ep - cd.cathodic.ep - separationByResistance(cd, ru, in.electrons, in.tempC)) * 1e3 * 298.15 / T : kNaN;
             };
-            double sLo = INFINITY, sHi = -INFINITY;
-            for (const CvCurveDetail &cd : d.curves) {
-                const double x = separation(cd);
-                if (std::isfinite(x)) sLo = std::min(sLo, x), sHi = std::max(sHi, x);
-            }
-            const bool slower = sHi - sLo > 3;
+            auto slowerNow = [&] {
+                double sLo = INFINITY, sHi = -INFINITY;
+                for (const CvCurveDetail &cd : d.curves) {
+                    const double x = separation(cd);
+                    if (std::isfinite(x)) sLo = std::min(sLo, x), sHi = std::max(sHi, x);
+                }
+                return sHi - sLo > 3;
+            };
+            bool slower = slowerNow();
             // a scan starts where the form in solution is stable: below the couple it is oxidised first
             auto oxidisedFirst = [&](int f) {
                 for (double e : rows[f].v)
@@ -1401,7 +1404,9 @@ Result cyclicVoltammetry(const CvInput &in, CvDetail *detail) {
                     double h = 1;   // the peak of a slower couple is lower than the equation's: from the separation
                     if (slower && std::isfinite(separation(cd))) h = heightRatio(separation(cd), anodic == oxidisedFirst(f));
                     lowest = std::min(lowest, h);
-                    h *= 1 - 0.06 * std::min(1.0, p.ip * ru * n * kFaraday / (kGas * T));   // and by the resistance
+                    const double byR = 0.06 * std::min(1.0, p.ip * ru * n * kFaraday / (kGas * T));   // and by the resistance
+                    h *= 1 - byR;
+                    if (ru > 0) d.irPeakRaise = std::max(d.irPeakRaise, 1 / (1 - byR) - 1);
                     x << std::sqrt(cd.rate), y << p.ip / h, w << std::pow(h / std::max(p.ipErr, 0.005 * p.ip), 2), under += p.ipErr / p.ip;
                 }
                 under /= std::max(1, int(x.size()));
@@ -1439,6 +1444,20 @@ Result cyclicVoltammetry(const CvInput &in, CvDetail *detail) {
             };
             rs(true, &d.dA, &d.dAErr);
             rs(false, &d.dC, &d.dCErr);
+            if (ru > 0 && (std::isfinite(d.dA) || std::isfinite(d.dC))) {   // the same without the resistance terms (findings said once)
+                const int said = int(r.findings.size());
+                const bool fellBefore = fellSaid;
+                ru = 0, slower = slowerNow();
+                rs(true, &d.dANoIr, &d.dANoIrErr);
+                rs(false, &d.dCNoIr, &d.dCNoIrErr);
+                r.findings.resize(said);
+                fellSaid = fellBefore, ru = in.ruOhm, slower = slowerNow();
+                r.findings << make(Finding::Note,
+                                   QStringLiteral("D with and without the cell resistance: the correction raises the peaks by up to %1 % and takes "
+                                                  "the iR drop out of the separation. Its terms come from LibreEchem's own simulations "
+                                                  "(diffusion with Butler–Volmer kinetics and the resistance), not from a published formula.")
+                                       .arg(d.irPeakRaise * 100, 0, 'f', 1));
+            }
             const CvCurveDetail &lo = d.curves[order.first()];
             if (lo.anodic.found && lo.cathodic.found) {
                 const double sep = (lo.anodic.ep - lo.cathodic.ep) * 1e3, rev = 59.2 / n * T / 298.15;
@@ -1497,8 +1516,12 @@ Result cyclicVoltammetry(const CvInput &in, CvDetail *detail) {
             shares << Quantity{QStringLiteral("Capacitive share at %1 mV/s").arg(d.curves[j].rate * 1e3, 0, 'g', 3), QStringLiteral("%"),
                                std::round(d.capShare[j] * 1000) / 10, d.capShareErr[j] * 100};
     QVector<Quantity> diff;
-    if (std::isfinite(d.dA)) diff << Quantity{QStringLiteral("Diffusion coefficient (anodic peak)"), QStringLiteral("cm²/s"), d.dA, d.dAErr};
-    if (std::isfinite(d.dC)) diff << Quantity{QStringLiteral("Diffusion coefficient (cathodic peak)"), QStringLiteral("cm²/s"), d.dC, d.dCErr};
+    const bool both = std::isfinite(d.dANoIr) || std::isfinite(d.dCNoIr);
+    const QString corr = both ? QStringLiteral(", iR-corrected") : QString();
+    if (std::isfinite(d.dA)) diff << Quantity{QStringLiteral("Diffusion coefficient (anodic peak)") + corr, QStringLiteral("cm²/s"), d.dA, d.dAErr};
+    if (std::isfinite(d.dANoIr)) diff << Quantity{QStringLiteral("Diffusion coefficient (anodic peak), no iR correction"), QStringLiteral("cm²/s"), d.dANoIr, d.dANoIrErr};
+    if (std::isfinite(d.dC)) diff << Quantity{QStringLiteral("Diffusion coefficient (cathodic peak)") + corr, QStringLiteral("cm²/s"), d.dC, d.dCErr};
+    if (std::isfinite(d.dCNoIr)) diff << Quantity{QStringLiteral("Diffusion coefficient (cathodic peak), no iR correction"), QStringLiteral("cm²/s"), d.dCNoIr, d.dCNoIrErr};
     if (first.isEmpty()) {
         if (!peaks.isEmpty()) first << peaks.takeFirst();
         else if (!shares.isEmpty()) first << shares.takeFirst();

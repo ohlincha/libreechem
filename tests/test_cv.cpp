@@ -166,6 +166,36 @@ private slots:
         QCOMPARE(d.curves[0].peaksA.size(), 2);
         NEAR(d.curves[0].anodic.ep, 0.129, 0.006);
     }
+    void diffusionWithoutIr() {   // a cell resistance: D with and without its correction, both named; the corrected one nearer
+        Cell x;
+        x.couples << Couple{};
+        x.couples[0].k0 = 1e-2, x.cdl = 5e-7, x.ru = 200;
+        CvInput in = series(x, {-0.3, 0.8, -0.3}, rates);
+        in.electrons = 1, in.concMolL = 1e-3, in.ruOhm = 200;
+        CvDetail d;
+        const Result r = cyclicVoltammetry(in, &d);
+        NEAR(d.dA / 7e-6, 1.0, 0.12);
+        QVERIFY(std::isfinite(d.dANoIr) && std::abs(d.dANoIr / 7e-6 - 1) > std::abs(d.dA / 7e-6 - 1) && d.irPeakRaise > 0);
+        bool named = false;
+        for (const Quantity &q : r.values) named = named || q.name.contains("no iR correction");
+        QVERIFY(named && says(r, QStringLiteral("own simulations")));
+        for (const double k0 : {1e-2, 3e-3}) for (const double ru : {200.0, 1000.0}) {   // k₀: the full correction right; i·Ru alone shown only when noticeably different
+            Cell y = x;
+            y.couples[0].k0 = k0, y.ru = ru;
+            EtInput e;
+            e.curves = series(y, {-0.3, 0.8, -0.3}, rates).curves, e.dCm2s = 7e-6, e.ruOhm = ru, e.areaCm2 = y.area;
+            EtDetail ed;
+            electronTransfer(e, &ed);
+            NEAR(ed.k0Mean / k0, 1.0, ru > 500 ? 0.2 : 0.15);
+            QVERIFY(!std::isfinite(ed.k0PlainIr) || std::abs(ed.k0PlainIr / ed.k0Mean - 1) > 0.1);
+            if (ru > 500 && k0 > 5e-3)   // 1000 Ω, 10 mm/s: i·Ru alone 0.75×, the full correction 1.15×
+                QVERIFY(std::isfinite(ed.k0PlainIr) && std::abs(ed.k0PlainIr / k0 - 1) > std::abs(ed.k0Mean / k0 - 1));
+        }
+        in.ruOhm = 0;   // none entered: one D, not named
+        CvDetail z;
+        cyclicVoltammetry(in, &z);
+        QVERIFY(!std::isfinite(z.dANoIr));
+    }
     void diffusionCoefficient() {   // 5: k0 = 3e-3 cm/s: the peak is lower than a reversible one
         for (const double k0 : {1.0, 1e-2, 3e-3, 5e-4}) {
             Cell x;

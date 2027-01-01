@@ -5,6 +5,7 @@
 
 #include <QHash>
 #include <algorithm>
+#include <functional>
 #include <cmath>
 #include <limits>
 
@@ -207,6 +208,32 @@ Circuit &Circuit::operator=(const Circuit &o) {
         params_ = o.params_;
     }
     return *this;
+}
+
+QVector<Circuit::CpeSite> Circuit::cpeSites() const {
+    QVector<CpeSite> out;
+    if (!root_) return out;
+    int seriesR = -1;
+    if (root_->type == Node::Series) {
+        int nr = 0;
+        for (const auto &k : root_->kids)
+            if (k->type == Node::R) ++nr, seriesR = k->first;
+        if (nr != 1) seriesR = -1;
+    }
+    std::function<void(const Node &, const Node *)> walk = [&](const Node &x, const Node *parent) {
+        if (x.type == Node::Q) {
+            CpeSite c;
+            c.q = x.first, c.n = x.first + 1, c.seriesR = seriesR;
+            if (parent && parent->type == Node::Parallel && parent->kids.size() == 2)
+                for (const auto &k : parent->kids)
+                    if (k.get() != &x && k->type == Node::R) c.parallelR = k->first;
+            c.blocking = parent == root_.get() && parent->type == Node::Series;
+            out << c;
+        }
+        for (const auto &k : x.kids) walk(*k, &x);
+    };
+    walk(*root_, nullptr);
+    return out;
 }
 
 QVector<Parameter> Circuit::parameters() const { return params_; }
