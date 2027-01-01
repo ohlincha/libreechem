@@ -2,8 +2,17 @@
 
 LibreEchem and DTA Converter share one version number.
 
-## Unreleased
+## 0.8.7
 
+- Impedance: the effective capacitance of each constant-phase element, by Brug et al. (1984; time constants spread over
+  the electrode surface) and by Hsu and Mansfeld (2001; spread through a film), each named, with its uncertainty, in µF/cm²
+  when the file gives the area. A note says which to quote (Hirschorn et al. 2010); when neither applies it says which
+  resistance is missing.
+- Cyclic voltammetry: with a cell resistance entered, the diffusion coefficient is given iR-corrected and without the
+  correction; a note gives how much the correction raised the peaks and that its terms come from LibreEchem's own
+  simulations.
+- Electron transfer: Nicholson's k₀ with the peaks corrected by i·R alone is given beside the full correction when the two
+  differ by more than 10 %.
 - The simulator is only called simulator: `connect` with the instrument `practice` no longer chooses it
   (`simulator on`, or `connect` with `Simulator`).
 
