@@ -4,6 +4,8 @@
 #include "core/corrosion.h"
 #include "core/eis.h"
 #include "core/voltammetry.h"
+#include "core/methods.h"
+#include "core/transients.h"
 
 #include <QTest>
 #include <cmath>
@@ -163,6 +165,59 @@ private slots:
         const KkResult a = linKK(ok), b = linKK(bad);
         QVERIFY(a.ok && a.meanAbs < 0.002 && a.bad == 0);
         QVERIFY(b.ok && b.maxAbs > a.maxAbs * 5);
+    }
+
+    // Worked examples (2027-01 calculation check), hand values beside the program's:
+    // Stern and Geary, J. Electrochem. Soc. 104 (1957) 56 with ASTM G102 eq 5; Jones and Bradshaw, JACS 55 (1933) 1780 (KCl
+    // table nodes); Cottrell (Bard and Faulkner, eq 5.2.11); Levich (Bard and Faulkner, eq 9.3.22)
+    void workedExamples() {
+        // βa = βc = 120 mV/decade: B = 0.0144/(2.3026 × 0.240) = 26.06 mV; Rp 1000 Ω·cm² → 26.06 µA/cm²; Fe (EW 27.92,
+        // 7.87 g/cm³) → 3.27e-3 × 26.06 × 27.92 / 7.87 = 0.302 mm/year
+        const double b = sternGeary(0.120, 0.120), ic = b / 1000, cr = corrosionRate(ic, 27.92, 7.87);
+        qInfo("B %.5f V, icorr %.4e A/cm2, CR %.4f mm/y", b, ic, cr);
+        QVERIFY(std::abs(b - 0.026058) < 2e-6 && std::abs(cr - 0.3023) < 5e-4);
+        // the standards at their tabulated temperatures are the table's own values
+        QVERIFY(std::abs(kclConductivity(12.8560e-3, 18) - 11.1667e-3) < 1e-9);
+        QVERIFY(std::abs(kclConductivity(1.40877e-3, 0) - 0.77364e-3) < 1e-9);
+        QVERIFY(std::abs(kclConductivity(111.342e-3, 18) - 97.838e-3) < 1e-8);
+        qInfo("KCl 0.1 D at 20 C: %.4f mS/cm", kclConductivity(12.8560e-3, 20) * 1e3);
+        // Cottrell: n 1, A 0.0707 cm², 1 mM, D 1e-5 cm²/s: I(1 s) = 96485 × 0.0707 × 1e-6 × √(1e-5/π) = 12.17 µA
+        const double F = 96485.33212;
+        {
+            Curve c;
+            for (int k = 1; k <= 2000; ++k) {
+                const double t = k * 1e-3;
+                c.t << t, c.v << -0.5, c.i << -F * 0.0707 * 1e-6 * std::sqrt(1e-5 / (kPi * t));
+            }
+            QVERIFY(std::abs(-c.i[999] - 12.17e-6) < 0.01e-6);
+            CaInput in;
+            in.curve = c, in.areaCm2 = 0.0707, in.electrons = 1, in.concMolL = 1e-3;
+            CaDetail d;
+            chronoamperometry(in, &d);
+            qInfo("Cottrell D %.4e cm2/s (1e-5)", d.d);
+            QVERIFY(std::abs(d.d / 1e-5 - 1) < 0.005);
+        }
+        // Levich: n 1, A 0.196 cm², 1 mM, D 7e-6 cm²/s, ν 0.01 cm²/s, 1600 rpm: iL = 0.620 × 96485 × 0.196 × D^⅔ × ω^½ ×
+        // ν^-⅙ × 1e-6 = 119.6 µA; reversible waves at five rates give D back
+        {
+            RdeInput in;
+            const double f = F / (8.314462618 * 298.15);
+            for (double rpm : {400.0, 900.0, 1600.0, 2500.0, 3600.0}) {
+                const double il = 0.620 * F * 0.196 * std::pow(7e-6, 2.0 / 3) * std::sqrt(2 * kPi * rpm / 60) * std::pow(0.01, -1.0 / 6) * 1e-6;
+                if (rpm == 1600.0) QVERIFY(std::abs(il - 119.6e-6) < 0.1e-6);
+                Curve c;
+                for (int k = 0; k <= 300; ++k) {
+                    const double e = 0.002 * k;
+                    c.t << k * 0.2, c.v << e, c.i << il / (1 + std::exp(-f * (e - 0.25)));
+                }
+                in.curves << RdeCurve{c, rpm};
+            }
+            in.areaCm2 = 0.196, in.electrons = 1, in.concMolL = 1e-3, in.nuCm2s = 0.01;
+            RdeDetail d;
+            rotatingDisc(in, &d);
+            qInfo("Levich D %.4e cm2/s (7e-6)", d.d);
+            QVERIFY(std::abs(d.d / 7e-6 - 1) < 0.005);
+        }
     }
 };
 
