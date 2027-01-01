@@ -725,6 +725,8 @@ QJsonObject RemoteControl::handle(const QJsonObject &req, QWidget *target) {
                 if (b && b->isEnabled() && !QApplication::activeModalWidget() && plain(b->text()) == QLatin1String("connect")) b->click();
             });
         };
+        if (want.startsWith(QLatin1String("practice")))   // an older name of the simulator: never a real instrument ("practice 1010E")
+            return fail(QStringLiteral("no instrument \"%1\": the simulator is called Simulator").arg(want));
         int hit = -1;
         QJsonArray items;
         for (int k = 0; k < pick->count(); ++k) {

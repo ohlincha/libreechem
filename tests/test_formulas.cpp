@@ -99,6 +99,16 @@ private slots:
         // two arcs: Hsu–Mansfeld for each, no Brug (derived for one element after the series resistance)
         const Circuit t("R0-p(R1,Q1)-p(R2,Q2)");
         QVERIFY(cpeCapacitances(t, fitted(t, {{"n1", n}, {"n2", n}}), 0).size() == 2);
+        // nested groups: R1‖Q1‖C2 has no resistance alone in parallel with Q1; inside another branch R0 is not its electrolyte
+        QVERIFY(cpeCapacitances(Circuit("R0-p(p(R1,Q1),C2)"), fitted(Circuit("R0-p(p(R1,Q1),C2)"), {{"n1", n}}), 0).isEmpty());
+        const Circuit nest("R0-p(R2-p(R1,Q1),C2)");
+        const QVector<Quantity> vn = cpeCapacitances(nest, fitted(nest, {{"n1", n}}), 0);
+        QVERIFY(vn.size() == 1 && vn[0].name.contains("Hsu"));
+        // extreme but valid values: no under- or overflow (n = 0.01, R = 1e5, Q = 1e-5: Hsu–Mansfeld 10 µF)
+        const Circuit top("p(R1,Q1)");
+        const QVector<Quantity> vx = cpeCapacitances(top, fitted(top, {{"R1", 1e5}, {"Q1", 1e-5}, {"n1", 0.01}}), 0);
+        QVERIFY2(vx.size() == 1 && std::abs(vx[0].value - 1e6 * std::exp((std::log(1e-5) + 0.99 * std::log(1e5)) / 0.01)) < 1e-6 * vx[0].value,
+                 qPrintable(QString::number(vx.isEmpty() ? -1 : vx[0].value)));
         // a Warburg in the branch: no resistance alone in parallel, and Brug needs one: a note names what is missing
         const Circuit w("R0-p(R1-W1,Q1)");
         notes.clear();

@@ -150,6 +150,7 @@ private slots:
             check(!run("settings.remote-control", {"off"}).value("ok").toBool(), "no switch for remote control");
             check(ask({{"cmd", "status"}}).value("ok").toBool(), "status");   // the older commands
             check(!ask({{"cmd", "connect"}, {"instrument", "practice"}}).value("ok").toBool(), "no practice alias");
+            check(!ask({{"cmd", "connect"}, {"instrument", "practice 1010E"}}).value("ok").toBool(), "practice never picks the real instrument");
             check(ask({{"cmd", "connect"}, {"instrument", "Simulator"}}).value("ok").toBool(), "older connect");
             check(until([this] { return w_->findChild<QPushButton *>("connectBtn")->text() == "Disconnect"; }), "connected");
         });

@@ -220,19 +220,23 @@ QVector<Circuit::CpeSite> Circuit::cpeSites() const {
             if (k->type == Node::R) ++nr, seriesR = k->first;
         if (nr != 1) seriesR = -1;
     }
-    std::function<void(const Node &, const Node *)> walk = [&](const Node &x, const Node *parent) {
+    // R alone in parallel with Q: their group has just those two and is not itself one branch of a parallel group
+    // (R0-p(p(R1,Q1),C2) is R1‖Q1‖C2). The series resistance is the element's electrolyte only when their group sits in
+    // the top-level series itself (not inside another branch, R0-p(R2-p(R1,Q1),C2)).
+    std::function<void(const Node &, const Node *, const Node *)> walk = [&](const Node &x, const Node *parent, const Node *grand) {
         if (x.type == Node::Q) {
             CpeSite c;
-            c.q = x.first, c.n = x.first + 1, c.seriesR = seriesR;
-            if (parent && parent->type == Node::Parallel && parent->kids.size() == 2)
+            c.q = x.first, c.n = x.first + 1;
+            if (parent && parent->type == Node::Parallel && parent->kids.size() == 2 && !(grand && grand->type == Node::Parallel))
                 for (const auto &k : parent->kids)
                     if (k.get() != &x && k->type == Node::R) c.parallelR = k->first;
             c.blocking = parent == root_.get() && parent->type == Node::Series;
+            if (c.blocking || (c.parallelR >= 0 && grand == root_.get())) c.seriesR = seriesR;
             out << c;
         }
-        for (const auto &k : x.kids) walk(*k, &x);
+        for (const auto &k : x.kids) walk(*k, &x, parent);
     };
-    walk(*root_, nullptr);
+    walk(*root_, nullptr, nullptr);
     return out;
 }
 

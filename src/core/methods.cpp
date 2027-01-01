@@ -162,9 +162,9 @@ QVector<Quantity> cpeCapacitances(const Circuit &c, const FitResult &f, double a
         if (s.seriesR >= 0 && sites.size() == 1 && (s.parallelR >= 0 || s.blocking)) {
             const int re = s.seriesR, rct = s.parallelR, iq = s.q, in = s.n;
             quantity(QStringLiteral("Effective capacitance %1, Brug").arg(qn), [=](const QVector<double> &p) {
-                const double n = p[in];
+                const double n = p[in];   // in logarithms: Q^(1/n) and g^((n−1)/n) alone can under- and overflow
                 const double g = rct >= 0 ? 1.0 / p[re] + 1.0 / p[rct] : 1.0 / p[re];
-                return std::pow(p[iq], 1.0 / n) * std::pow(g, (n - 1.0) / n);
+                return std::exp((std::log(p[iq]) + (n - 1.0) * std::log(g)) / n);
             });
             brug = brug || out.size() > before;
         }
@@ -173,7 +173,7 @@ QVector<Quantity> cpeCapacitances(const Circuit &c, const FitResult &f, double a
             const int r = s.parallelR, iq = s.q, in = s.n;
             quantity(QStringLiteral("Effective capacitance %1, Hsu–Mansfeld").arg(qn), [=](const QVector<double> &p) {
                 const double n = p[in];
-                return std::pow(p[iq], 1.0 / n) * std::pow(p[r], (1.0 - n) / n);
+                return std::exp((std::log(p[iq]) + (1.0 - n) * std::log(p[r])) / n);
             });
             hsu = hsu || out.size() > mid;
         }
