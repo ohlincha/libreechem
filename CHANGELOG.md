@@ -2,6 +2,11 @@
 
 LibreEchem and DTA Converter share one version number.
 
+## Unreleased
+
+- The simulator is only called simulator: `connect` with the instrument `practice` no longer chooses it
+  (`simulator on`, or `connect` with `Simulator`).
+
 ## 0.8.6
 
 - The instrument menu at the top left lists **Gamry 1010E** and **Simulator**; Connect connects the one chosen. Every start is on the

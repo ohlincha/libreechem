@@ -732,7 +732,7 @@ QJsonObject RemoteControl::handle(const QJsonObject &req, QWidget *target) {
             if (hit < 0 && !want.isEmpty() && (plain(pick->itemText(k)).startsWith(want) ||   // "Interface 1010E" (older name) too
                                                (want.contains(QLatin1String("1010")) && pick->itemText(k).contains(QLatin1String("1010"))))) hit = k;
         }
-        const bool sim = want.startsWith(QLatin1String("simulator")) || want.startsWith(QLatin1String("practice"))   // ("practice": older versions)
+        const bool sim = want.startsWith(QLatin1String("simulator"))
                          || (hit >= 0 && pick->itemData(hit).toString() == QLatin1String("simulator"));   // "sim", "Simulator"
         if (sim || hit >= 0) {
             if (QApplication::activeModalWidget()) return fail(QStringLiteral("a dialog is open: close it first"));
