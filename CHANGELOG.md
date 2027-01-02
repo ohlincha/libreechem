@@ -2,7 +2,7 @@
 
 LibreEchem and DTA Converter share one version number.
 
-## Not released
+## 0.8.8
 
 - Files in UTF-16 without a byte-order mark (.DTA, CSV, text exports) are read; they were refused as holding no data.
 - A file that ends in the middle of a line (copied or saved incompletely) leaves that line out and says "cut short":
@@ -12,7 +12,8 @@ LibreEchem and DTA Converter share one version number.
   shift against each other), with a note; a file without a potential column says so.
 - Open-circuit records of time and potential only: times in ms, hours or days are converted (ms was read as s), an
   unknown time unit is refused with the reason, a temperature column is no longer taken as the time, and tab-separated
-  files with decimal commas, Windows-1252 and UTF-16 files are read.
+  files with decimal commas, Windows-1252 and UTF-16 files are read. A second table stops the reading with a note (its
+  columns were taken in the first table's order); a potential column whose name does not say so is named in a note.
 
 ## 0.8.7
 
