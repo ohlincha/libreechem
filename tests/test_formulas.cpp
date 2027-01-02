@@ -109,6 +109,10 @@ private slots:
         const QVector<Quantity> vx = cpeCapacitances(top, fitted(top, {{"R1", 1e5}, {"Q1", 1e-5}, {"n1", 0.01}}), 0);
         QVERIFY2(vx.size() == 1 && std::abs(vx[0].value - 1e6 * std::exp((std::log(1e-5) + 0.99 * std::log(1e5)) / 0.01)) < 1e-6 * vx[0].value,
                  qPrintable(QString::number(vx.isEmpty() ? -1 : vx[0].value)));
+        // another element in the top-level series: no Brug (it assumes R0 and the one arc)
+        const Circuit extra("R0-p(R1,Q1)-W1");
+        const QVector<Quantity> ve = cpeCapacitances(extra, fitted(extra, {{"n1", n}}), 0);
+        QVERIFY(ve.size() == 1 && ve[0].name.contains("Hsu"));
         // a Warburg in the branch: no resistance alone in parallel, and Brug needs one: a note names what is missing
         const Circuit w("R0-p(R1-W1,Q1)");
         notes.clear();

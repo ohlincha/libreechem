@@ -218,7 +218,7 @@ QVector<Circuit::CpeSite> Circuit::cpeSites() const {
         int nr = 0;
         for (const auto &k : root_->kids)
             if (k->type == Node::R) ++nr, seriesR = k->first;
-        if (nr != 1) seriesR = -1;
+        if (nr != 1 || root_->kids.size() != 2) seriesR = -1;   // Brug: R0 and the one element (or its group), nothing else
     }
     // R alone in parallel with Q: their group has just those two and is not itself one branch of a parallel group
     // (R0-p(p(R1,Q1),C2) is R1‖Q1‖C2). The series resistance is the element's electrolyte only when their group sits in

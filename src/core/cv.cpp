@@ -1452,7 +1452,8 @@ Result cyclicVoltammetry(const CvInput &in, CvDetail *detail) {
                 rs(false, &d.dCNoIr, &d.dCNoIrErr);
                 r.findings.resize(said);
                 fellSaid = fellBefore, ru = in.ruOhm, slower = slowerNow();
-                r.findings << make(Finding::Note,
+                if (std::isfinite(d.dANoIr) || std::isfinite(d.dCNoIr))
+                    r.findings << make(Finding::Note,
                                    QStringLiteral("D with and without the cell resistance: the correction raises the peaks by up to %1 % and takes "
                                                   "the iR drop out of the separation. Its terms come from LibreEchem's own simulations "
                                                   "(diffusion with Butler–Volmer kinetics and the resistance), not from a published formula.")

@@ -188,7 +188,7 @@ private slots:
             electronTransfer(e, &ed);
             NEAR(ed.k0Mean / k0, 1.0, ru > 500 ? 0.2 : 0.15);
             QVERIFY(!std::isfinite(ed.k0PlainIr) || std::abs(ed.k0PlainIr / ed.k0Mean - 1) > 0.1);
-            if (ru > 500 && k0 > 5e-3)   // 1000 Ω, 10 mm/s: i·Ru alone 0.75×, the full correction 1.15×
+            if (ru > 500 && k0 > 5e-3)   // 1000 Ω, k₀ = 0.01 cm/s: i·Ru alone 0.75×, the full correction 1.15×
                 QVERIFY(std::isfinite(ed.k0PlainIr) && std::abs(ed.k0PlainIr / k0 - 1) > std::abs(ed.k0Mean / k0 - 1));
         }
         in.ruOhm = 0;   // none entered: one D, not named
