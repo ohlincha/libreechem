@@ -306,7 +306,11 @@ DtaFile parse(const QString &text, const QString &path) {
             while (i < n) {
                 if (lines[i].startsWith('\t')) {
                     const QStringList cells = lines[i].split('\t');
-                    if (i == n - 1 && !ended && cells.size() - 1 < t.columns.size()) {
+                    static const QRegularExpression cutEnd(QStringLiteral("[eE+\\-.]$"));
+                    const bool lastWasNumber = !t.rows.isEmpty() && !t.rows.last().isEmpty() && t.rows.last().last().isNum;
+                    const QString lastCell = cells.last().trimmed();   // the last column of numbers cut ("-1.23E-")
+                    const bool lastCut = lastWasNumber && (lastCell.contains(cutEnd) || !number(lastCell).isNum);
+                    if (i == n - 1 && !ended && (cells.size() - 1 < t.columns.size() || lastCut)) {
                         out.cutShort = true;   // the file stops inside this row: its last number may be cut ("-1.2" of -1.23E-004)
                         ++i;
                         break;

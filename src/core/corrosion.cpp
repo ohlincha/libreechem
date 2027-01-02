@@ -352,7 +352,9 @@ namespace {
 Curve loadTimePotentialCsv(const QString &path) {
     QFile f(path);
     if (!f.open(QIODevice::ReadOnly)) throw LoadError(QStringLiteral("cannot open %1").arg(path));
-    const QStringList lines = decode(f.readAll()).split(QRegularExpression(QStringLiteral("\r\n|\n|\r")));
+    const QString text = decode(f.readAll());
+    const bool ended = text.endsWith('\n') || text.endsWith('\r');
+    const QStringList lines = text.split(QRegularExpression(QStringLiteral("\r\n|\n|\r")));
     Curve c;
     c.meta.path = path;
     c.meta.experiment = QStringLiteral("CSV");
@@ -379,21 +381,41 @@ Curve loadTimePotentialCsv(const QString &path) {
                     h = h.trimmed();
                     if (h.size() >= 2 && h.startsWith('"') && h.endsWith('"')) h = h.mid(1, h.size() - 2);
                 }
-            } else if (std::any_of(fields.begin(), fields.end(), [](const QString& x) { return x.contains(QRegularExpression(QStringLiteral("[A-Za-z]"))); })) {
-                c.meta.assumptions << QStringLiteral("The file holds more than one table; the first table was read.");
-                break;   // a second table: its columns may be in another order
+            } else {
+                bool anyNum = false;
+                for (QString x : fields) {
+                    bool ok = false;
+                    if (sep != ',') x.replace(',', '.');
+                    x.trimmed().toDouble(&ok);
+                    anyNum |= ok;
+                }
+                if (!anyNum && std::any_of(fields.begin(), fields.end(), [](const QString& x) { return x.contains(QRegularExpression(QStringLiteral("[A-Za-z]"))); })) {
+                    c.meta.assumptions << QStringLiteral("The file holds more than one table; the first table was read.");
+                    break;   // a second table: its columns may be in another order
+                }
+                if (&line == &lines.last() && !ended) {   // the file stops inside this row ("-1.23E-")
+                    c.meta.assumptions << QStringLiteral("The file is cut short: it ends in the middle of a line, which was left out.");
+                    break;
+                }
             }
             continue;
         }
         if (kt < 0) {
             for (int k = 0; k < header.size() && kt < 0; ++k) {   // the time (not a temperature)
                 const QString h = header[k].trimmed().toLower();
-                if (h.contains(QLatin1String("time")) || (h.startsWith('t') && !h.startsWith(QLatin1String("temp")))) kt = k;
+                static const QRegularExpression tempUnit(QString::fromUtf8("^t\\s*[\\(\\[]\\s*(°\\s*)?[ckf]\\s*[\\)\\]]"));   // "T (°C)"
+                const bool temp = h.startsWith(QLatin1String("temp")) || h.contains(tempUnit);
+                if (h.contains(QLatin1String("time")) || (h.startsWith('t') && !temp)) kt = k;
             }
             if (kt >= 0) {   // its unit, in brackets or after a slash: "Time (min)", "t/h"; none: s
                 static const QRegularExpression unitRe(QStringLiteral("(?:[\\(\\[]\\s*([^\\)\\]]*?)\\s*[\\)\\]]|/\\s*(\\S+))\\s*$"));
                 const auto m = unitRe.match(header[kt].trimmed());
-                const QString u = m.hasMatch() ? (m.captured(1).isEmpty() ? m.captured(2) : m.captured(1)).toLower() : QString();
+                QString u = m.hasMatch() ? (m.captured(1).isEmpty() ? m.captured(2) : m.captured(1)).toLower() : QString();
+                if (u.endsWith('.')) u.chop(1);   // "min."
+                if (u == QLatin1String("time") || u == QLatin1String("elapsed")) {   // "Date/Time", "Time (elapsed)": no unit given
+                    c.meta.assumptions << QStringLiteral("Column \"%1\" gives no unit: seconds assumed.").arg(header[kt].trimmed());
+                    u.clear();
+                }
                 static const QHash<QString, double> secs{{"", 1},      {"s", 1},        {"sec", 1},      {"secs", 1},  {"second", 1},
                                                          {"seconds", 1}, {"ms", 1e-3},  {"min", 60},     {"mins", 60}, {"minute", 60},
                                                          {"minutes", 60}, {"h", 3600},  {"hr", 3600},    {"hrs", 3600}, {"hour", 3600},
@@ -411,9 +433,11 @@ Curve loadTimePotentialCsv(const QString &path) {
                     if (h.contains(QLatin1String("mv"))) fv = 1e-3;
                 }
             }
-            if (kt < 0 && !header.isEmpty() && header.value(0).trimmed().toLower().startsWith(QLatin1String("temp")))
-                throw LoadError(QStringLiteral("%1: no time column (\"%2\" is a temperature)").arg(path, header.value(0).trimmed()));
-            if (kt < 0) kt = 0;
+            if (kt < 0) {   // no column named time: the first one that is neither the potential nor a temperature
+                for (int k = 0; k < std::max<int>(header.size(), vals.size()) && kt < 0; ++k)
+                    if (k != kv && !header.value(k).trimmed().toLower().startsWith(QLatin1String("temp"))) kt = k;
+                if (kt < 0) throw LoadError(QStringLiteral("%1: no time column").arg(path));
+            }
             if (kv < 0) {
                 kv = kt == 0 ? 1 : 0;
                 const QString h = header.value(kv).trimmed();

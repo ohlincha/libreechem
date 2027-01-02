@@ -161,6 +161,20 @@ private slots:
         const Curve e = loadCurve(write("exp.csv", "Time (s),I (A)\n0,0.001\n1,-1.23E-"));   // cut in the exponent
         QCOMPARE(e.t.size(), 1);
         QVERIFY(e.meta.assumptions.join(' ').contains(QStringLiteral("cut short")));
+        // agy 01-02
+        const Curve m = loadCurve(write("merge.csv", "t (s),E (V),I (A)\n0,0.1,0.001\nt (s),E (V),I (A)\n1,0.2,0.002\nFreq (Hz),Z' (Ohm),Z'' (Ohm)\n1000,10,-5\n"));
+        QCOMPARE(m.t.size(), 2);
+        QVERIFY_THROWS_EXCEPTION(LoadError, loadPolarisation(write("ocp_et.csv", "E (V),Temp (C)\n0.12,25.0\n0.15,25.1\n")));
+        const Curve tc = loadPolarisation(write("ocp_tc.csv", "T (C),Time (s),E (V)\n25,0,0.1\n25,10,0.2\n"));
+        QCOMPARE(tc.t, (QVector<double>{0, 10}));
+        const Curve el = loadPolarisation(write("ocp_el.csv", "Time (elapsed),E (V)\n1,0.1\n2,0.2\n"));
+        QCOMPARE(el.t, (QVector<double>{1, 2}));
+        const Curve mn = loadPolarisation(write("ocp_mn.csv", "Time (min.),E (V)\n1,0.1\n2,0.2\n"));
+        QCOMPARE(mn.t, (QVector<double>{60, 120}));
+        const Curve na = loadPolarisation(write("ocp_na.csv", "Time (s),E (V)\n0,0.1\n1,N/A\n2,0.2\n"));
+        QCOMPARE(na.t, (QVector<double>{0, 2}));
+        const Curve ce = loadPolarisation(write("ocp_cut.csv", "Time (s),E (V)\n0,0.1\n1,-1.23E-"));
+        QVERIFY(ce.meta.assumptions.join(' ').contains(QStringLiteral("cut short")));
     }
     // ------------------------------------------------------------ own files read back
     void ownCvRoundTrip() {

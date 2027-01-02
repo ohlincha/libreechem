@@ -199,6 +199,7 @@ Csv readCsv(const QString &path) {
             }
             if (csv.rows.isEmpty()) csv.header = lastText;
             csv.rows << vals;
+            repeated = false;
             lastFields = fields.size();
         } else if (csv.rows.isEmpty()) {
             lastText = fields;
