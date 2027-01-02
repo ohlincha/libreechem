@@ -112,7 +112,23 @@ private slots:
             {"INTERVAL", {"current", "0.001", "3600", "601", out}},
             {"--reverse", {"current", "0.001", "10", "1", out, "--reverse", "5", "--reverse", "6"}},
             {"--reverse", {"current", "0.001", "10", "1", out, "--reverse"}},
-            {"--zguess", {"eis", "1000", "1", "10", "10", out, "--zguess", "--vdc", "0"}}};
+            {"--zguess", {"eis", "1000", "1", "10", "10", out, "--zguess", "--vdc", "0"}},
+            // --interval above 0, and the sweep step it gives within the encoder's limits
+            {"--interval", {"cv", "0", "1", "-1", "0", "0.05", "1", out, "--interval", "0"}},
+            {"--interval", {"cv", "0", "1", "-1", "0", "1e200", "1", out, "--interval", "1e200"}},
+            {"RATE", {"cv", "0", "1", "-1", "0", "1e200", "1", out}},
+            // an option of another subcommand, an unknown one, twice, or without its value: named
+            {"--reverse: not an option", {"ocp", "10", "1", out, "--reverse", "5"}},
+            {"--interval: not an option", {"hold", "0.1", "10", "1", out, "--interval", "1"}},
+            {"--foo: not an option", {"hold", "0.1", "10", "1", out, "--foo"}},
+            {"--reverse: given twice", {"current", "0.001", "10", "1", out, "--reverse", "5", "--reverse", "6"}},
+            {"--vs-ocp: given twice", {"hold", "0.1", "10", "1", out, "--vs-ocp", "--vs-ocp"}},
+            {"--vdc: the value is missing", {"eis", "1000", "1", "10", "10", out, "--vdc", "--zguess", "100"}},
+            {"--vdc: the value is empty", {"eis", "1000", "1", "10", "10", out, "--vdc", ""}},
+            // negative numbers are values: after an option and as a set value
+            {"--zguess", {"eis", "1000", "1", "10", "10", out, "--vdc", "-1", "--zguess", "0"}},
+            {"--interval", {"cv", "-1", "1", "-1", "-0,5", "0,05", "1", out, "--interval", "0"}},
+            {"values expected", {"ocp", "10", out}}};
         for (const auto &c : limits) {
             const Run r = run(G1010RUN, c.second);
             QVERIFY2(r.code == 2 && r.err.contains(c.first) && !r.out.contains("connected"), qPrintable(c.second.join(' ') + ": " + r.err + r.out));
@@ -121,10 +137,14 @@ private slots:
     }
     void g1010probeValueMissing() {   // no device is looked for
         for (const QStringList &a : {QStringList{"--listen"}, QStringList{"--listen", "--connect"}, QStringList{"--listen", "1", "--listen", "2"},
-                                     QStringList{"--encode"}}) {
+                                     QStringList{"--encode"}, QStringList{"--listn", "5"}, QStringList{"--listen", ""},
+                                     QStringList{"stray"}}) {
             const Run r = run(G1010PROBE, a);
             QVERIFY2(r.code == 2 && r.err.contains(a[0]) && !r.out.contains("USB"), qPrintable(a.join(' ') + ": " + r.err + r.out));
         }
+        // --listen is checked before any mode runs
+        const Run r = run(G1010PROBE, {"--eisz", "--listen", "abc"});
+        QVERIFY2(r.code == 2 && r.err.contains("--listen") && r.out.isEmpty(), qPrintable(r.err + r.out));
     }
     void echemcheckOptionsFirst() {   // every option checked before a file is read or a folder made
         QTemporaryDir dir;
@@ -141,7 +161,15 @@ private slots:
             {"--mass", {"--gcd", gcd, "--mass"}},
             {"--mass", {"--gcd", "--mass", "--summary", gcd}},
             {"--export-curve", {"--export-curve", "xy", gcd}},
-            {"--concs", {"--pulse", "--concs", "0.5,1e-321", gcd}}};
+            {"--concs", {"--pulse", "--concs", "0.5,1e-321", gcd}},
+            // unknown, of another mode, twice, empty lists: named, before the file is read
+            {"--mas: not an option", {"--gcd", gcd, "--mas", "0.5"}},
+            {"--eps: not an option of echemcheck --gcd", {"--gcd", "--eps", "3", gcd}},
+            {"--listen: not an option", {"--listen", gcd}},
+            {"--summary: given twice", {"--summary", "--summary", gcd}},
+            {"--concs: the value is empty", {"--pulse", "--concs", "", gcd}},
+            {"--concs", {"--pulse", "--concs", ",", gcd}},
+            {"--concs", {"--pulse", "--concs", "0,5;", gcd}}};
         for (const auto &c : refused) {
             const Run r = run(ECHEMCHECK, c.second);
             QVERIFY2(r.code == 2 && r.out.isEmpty() && r.err.contains(c.first), qPrintable(c.second.join(' ') + ": " + r.err + r.out));

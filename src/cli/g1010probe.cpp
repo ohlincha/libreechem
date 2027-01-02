@@ -22,6 +22,7 @@
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QHash>
+#include <QSet>
 #include <QElapsedTimer>
 #include <cmath>
 #include <cstdio>
@@ -301,23 +302,39 @@ int encodeOnly(const QString &json) {
 int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
     const QStringList a = app.arguments();
-    // options that take a value: missing (at the end or before another option) or given twice stops before any device is looked for
-    for (const QString name : {QStringLiteral("--encode"), QStringLiteral("--listen")}) {
-        const int i = int(a.indexOf(name));
-        if (i < 0) continue;
-        if (a.count(name) > 1 || i + 1 >= a.size() || a[i + 1].startsWith(QLatin1String("--"))) {
-            std::fprintf(stderr, "%s: %s\n", qPrintable(name), a.count(name) > 1 ? "given twice" : "the value is missing");
-            return 2;
-        }
+    // every option checked in one pass, before any mode runs or a device is looked for: an option name is "--"
+    // followed by a letter; an unknown one, one given twice, or one without its value (or an empty one) stops here
+    const QStringList valued{QStringLiteral("--encode"), QStringLiteral("--listen")};
+    const QStringList flags{QStringLiteral("--eisz"), QStringLiteral("--eischoose"), QStringLiteral("--codes"),
+                            QStringLiteral("--connect-frames"), QStringLiteral("--connect")};
+    auto isOpt = [](const QString &w) { return w.size() > 2 && w.startsWith(QLatin1String("--")) && w[2].isLetter(); };
+    QHash<QString, QString> val;
+    QSet<QString> given;
+    QString bad;
+    for (int i = 1; i < a.size() && bad.isEmpty(); ++i) {
+        const QString &w = a[i];
+        if (!isOpt(w)) bad = QStringLiteral("%1: not an option of g1010probe").arg(w);
+        else if (!valued.contains(w) && !flags.contains(w)) bad = QStringLiteral("%1: not an option of g1010probe").arg(w);
+        else if (given.contains(w)) bad = QStringLiteral("%1: given twice").arg(w);
+        else if (flags.contains(w)) given << w;
+        else if (i + 1 >= a.size() || isOpt(a[i + 1])) bad = QStringLiteral("%1: the value is missing").arg(w);
+        else if (a[i + 1].trimmed().isEmpty()) bad = QStringLiteral("%1: the value is empty").arg(w);
+        else given << w, val[w] = a[++i];
     }
-    if (int i = int(a.indexOf(QStringLiteral("--encode"))); i > 0 && i + 1 < a.size()) return encodeOnly(a[i + 1]);
-    if (a.contains(QStringLiteral("--eisz"))) return eisZ();
-    if (a.contains(QStringLiteral("--eischoose"))) return eisChooseLines();
-    if (a.contains(QStringLiteral("--codes"))) {   // every message code a plan can send
+    double seconds = 5;
+    if (bad.isEmpty() && val.contains(QStringLiteral("--listen"))) clinum::positive(QStringLiteral("--listen"), val[QStringLiteral("--listen")], &seconds, &bad);
+    if (!bad.isEmpty()) {
+        std::fprintf(stderr, "%s\n", qPrintable(bad));
+        return 2;
+    }
+    if (val.contains(QStringLiteral("--encode"))) return encodeOnly(val[QStringLiteral("--encode")]);
+    if (given.contains(QStringLiteral("--eisz"))) return eisZ();
+    if (given.contains(QStringLiteral("--eischoose"))) return eisChooseLines();
+    if (given.contains(QStringLiteral("--codes"))) {   // every message code a plan can send
         for (uint16_t c : echem::g1010::planCodes()) std::printf("%04x\n", c);
         return 0;
     }
-    if (a.contains(QStringLiteral("--connect-frames"))) {   // the connect frames with their ids as the link numbers them
+    if (given.contains(QStringLiteral("--connect-frames"))) {   // the connect frames with their ids as the link numbers them
         QMap<int, uint32_t> next;
         for (QByteArray f : g1010::connectFrames()) {
             if (g1010::isRequest(f)) g1010::setRequestId(f, next[uint8_t(f[2])]++);
@@ -325,19 +342,11 @@ int main(int argc, char **argv) {
         }
         return 0;
     }
-    double seconds = 5;
-    if (int i = int(a.indexOf(QStringLiteral("--listen"))); i > 0 && i + 1 < a.size()) {
-        QString why;
-        if (!clinum::positive(QStringLiteral("--listen"), a[i + 1], &seconds, &why)) {
-            std::fprintf(stderr, "%s\n", qPrintable(why));
-            return 2;
-        }
-    }
     const QStringList found = UsbLink::find(0x0bd8, 0x0030);
     std::printf("Interface 1010E (USB 0bd8:0030): %s\n",
                 found.isEmpty() ? "none plugged in" : qPrintable(found.join(QStringLiteral("; "))));
     if (found.isEmpty()) return 1;
-    if (a.contains(QStringLiteral("--connect"))) {
+    if (given.contains(QStringLiteral("--connect"))) {
         G1010Instrument inst;
         QString error;
         if (!inst.connectUsb(&error)) {

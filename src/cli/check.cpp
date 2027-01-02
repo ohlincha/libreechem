@@ -40,6 +40,7 @@
 #include <QCoreApplication>
 #include <QFile>
 #include <QFileInfo>
+#include <QHash>
 #include <QDir>
 #include <QTextStream>
 #include <QThread>
@@ -110,19 +111,48 @@ static bool checkOptions(const QStringList &args, QString *why) {
     // read by every mode before its own options (their place does not decide the mode)
     static const QStringList globalFlags{"--summary", "--fit", "--symmetric-cell", "--lithium", "--intercept"};
     static const QStringList globalValues{"--fit-export", "--scan-rate", "--set-current", "--export-curve", "--dv"};
-    QStringList seen;
+    // the options each mode takes (besides the ones every mode reads); a word that starts with "--" and a letter is an
+    // option ("-1" is a value), and one the chosen mode does not take stops the command, named
+    static const QStringList corrosion{"--ru", "--ba", "--bc", "--b", "--electrons", "--conc", "--d", "--eps", "--area", "--corroding"};
+    static const QStringList steps{"--resistor", "--electrons", "--conc", "--mass"};
+    static const QStringList cells{"--bulk-arc", "--thickness", "--area", "--cell-constant", "--sigma0", "--temp", "--porosity",
+                                   "--standard", "--ohm", "--tolerance"};
+    static const QStringList extra{"--one-line", "--gcv", "--surface", "--diffusion", "--bulk-arc", "--area", "--cs", "--electrons",
+                                   "--conc", "--D", "--ru", "--qdl", "--mass", "--molar-mass", "--molar-volume", "--length",
+                                   "--thickness", "--cell-constant", "--concs", "--temps", "--blank", "--geometry"};
+    static const QHash<QString, QStringList> modes{
+        {"--thermometers", {}}, {"--bv", {}}, {"--cv", {}}, {"--simulate", {}}, {"--impedance", {}},
+        {"--corrosion", corrosion}, {"--rde", corrosion}, {"--mott-schottky", corrosion}, {"--kinetics", corrosion},
+        {"--window", steps}, {"--ca", steps}, {"--cp", steps}, {"--gcd", steps},
+        {"--conductivity", cells}, {"--macmullin", cells}, {"--cell-constant", cells}, {"--instrument", cells},
+        {"--drt", extra}, {"--cdl", extra}, {"--electron-transfer", extra}, {"--anson", extra}, {"--pulse", extra},
+        {"--gitt", extra}, {"--arrhenius", extra}};
+    auto isOpt = [](const QString &w) { return w.size() > 2 && w.startsWith(QLatin1String("--")) && w[2].isLetter(); };
+    QStringList seen, flagsSeen;
     bool modeSeen = false;
+    QString modeName;   // empty: files only
     for (int k = 0; k < args.size(); ++k) {
         const QString &a = args[k];
         // --cell-constant as the first word (after the options every mode reads) is the mode, otherwise an option
         const bool isValue = numbers.contains(a) || lists.contains(a) || texts.contains(a);
         const bool mode = !modeSeen && !globalFlags.contains(a) && !globalValues.contains(a);
-        if (mode) modeSeen = true;
-        if (!isValue || (mode && a == QLatin1String("--cell-constant"))) continue;
+        if (mode) {
+            modeSeen = true;
+            if (isOpt(a) && !modes.contains(a)) return *why = a + QStringLiteral(": not an option of echemcheck"), false;
+            if (isOpt(a)) modeName = a;
+        } else if (isOpt(a) && !globalFlags.contains(a) && !globalValues.contains(a) && !modes.value(modeName).contains(a)) {
+            return *why = modeName.isEmpty() ? a + QStringLiteral(": not an option of echemcheck")
+                                             : QStringLiteral("%1: not an option of echemcheck %2").arg(a, modeName), false;
+        }
+        if (!isValue || (mode && a == QLatin1String("--cell-constant"))) {
+            if (isOpt(a) && flagsSeen.contains(a)) return *why = a + QStringLiteral(": given twice"), false;
+            if (isOpt(a)) flagsSeen << a;
+            continue;
+        }
         if (seen.contains(a)) return *why = a + QStringLiteral(": given twice"), false;
         seen << a;
-        if (k + 1 >= args.size() || args[k + 1].trimmed().isEmpty() || args[k + 1].startsWith(QLatin1String("--")))
-            return *why = a + QStringLiteral(": the value is missing"), false;
+        if (k + 1 >= args.size() || isOpt(args[k + 1])) return *why = a + QStringLiteral(": the value is missing"), false;
+        if (args[k + 1].trimmed().isEmpty()) return *why = a + QStringLiteral(": the value is empty"), false;
         const QString v = args[++k];
         QStringList parts{v};
         if (lists.contains(a)) parts = v.split(v.contains(QLatin1Char(';')) ? QLatin1Char(';') : QLatin1Char(','));

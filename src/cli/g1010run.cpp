@@ -15,6 +15,8 @@
 
 #include <QCoreApplication>
 #include <QDateTime>
+#include <QHash>
+#include <QSet>
 #include <QStringList>
 
 #include <atomic>
@@ -64,19 +66,6 @@ int main(int argc, char **argv) {
         if (bad.isEmpty() && !clinum::positive(QString::fromLatin1(name), text, &v, &bad)) return 0.0;
         return v;
     };
-    auto option = [&](const char *name, double def, double lo, double hi) {
-        const int i = int(a.indexOf(QString::fromLatin1(name)));
-        if (i < 0) return def;
-        if (a.count(QString::fromLatin1(name)) > 1 && bad.isEmpty()) bad = QStringLiteral("%1: given twice").arg(QString::fromLatin1(name));
-        if (i + 1 >= a.size()) {
-            if (bad.isEmpty()) bad = QStringLiteral("%1: the value is missing").arg(QString::fromLatin1(name));
-            a.remove(i, 1);
-            return def;
-        }
-        const double v = number(name, a[i + 1], lo, hi);
-        a.remove(i, 2);
-        return v;
-    };
     // the sample period: above 0, at most 600 s (the vendor's limit, g1010::stepLimits)
     auto interval = [&](const QString &text) {
         const double v = positive("INTERVAL", text);
@@ -90,12 +79,48 @@ int main(int argc, char **argv) {
             bad = QStringLiteral("%1: %2 Hz is not a frequency the instrument runs (at most 100 kHz)").arg(QString::fromLatin1(name), text);
         return f;
     };
-    auto flag = [&](const char *name) { return a.removeAll(QString::fromLatin1(name)) > 0; };
-    const bool vsOcp = flag("--vs-ocp");
-    const double reverse = option("--reverse", 0, 0, inf), vdc = option("--vdc", 0, -inf, inf),
-                 zguess = option("--zguess", 100, 1e-6, inf), cvInterval = option("--interval", 0, 0, inf);
-    if (a.isEmpty()) return usage();
+    // the options, read in one pass before anything else: an option name is "--" followed by a letter ("-1" is a
+    // value); one the subcommand does not take, one given twice, or one without its value stops here, named
     const QString what = a[0];
+    const QHash<QString, QStringList> known{{"calibrate", {}},
+                                           {"ocp", {}},
+                                           {"hold", {"--vs-ocp"}},
+                                           {"current", {"--reverse"}},
+                                           {"eis", {"--vdc", "--zguess"}},
+                                           {"cv", {"--interval", "--vs-ocp"}}};
+    const QStringList flags{"--vs-ocp"};
+    if (!known.contains(what)) return usage();
+    auto isOpt = [](const QString &w) { return w.size() > 2 && w.startsWith(QLatin1String("--")) && w[2].isLetter(); };
+    QHash<QString, QString> opts;
+    QSet<QString> given;
+    QStringList pos{what};
+    for (int i = 1; i < a.size() && bad.isEmpty(); ++i) {
+        const QString &w = a[i];
+        if (!isOpt(w)) {
+            pos << w;
+            continue;
+        }
+        if (!known[what].contains(w)) bad = QStringLiteral("%1: not an option of g1010run %2").arg(w, what);
+        else if (given.contains(w)) bad = QStringLiteral("%1: given twice").arg(w);
+        else if (flags.contains(w)) given << w;
+        else if (i + 1 >= a.size() || isOpt(a[i + 1])) bad = QStringLiteral("%1: the value is missing").arg(w);
+        else if (a[i + 1].trimmed().isEmpty()) bad = QStringLiteral("%1: the value is empty").arg(w);
+        else given << w, opts[w] = a[++i];
+    }
+    if (!bad.isEmpty()) {
+        std::fprintf(stderr, "%s\n", qPrintable(bad));
+        return 2;
+    }
+    a = pos;
+    auto option = [&](const char *name, double def, double lo, double hi) {
+        const QString n = QString::fromLatin1(name);
+        return opts.contains(n) ? number(name, opts[n], lo, hi) : def;
+    };
+    const bool vsOcp = given.contains(QStringLiteral("--vs-ocp"));
+    const double reverse = option("--reverse", 0, 0, inf), vdc = option("--vdc", 0, -inf, inf),
+                 zguess = option("--zguess", 100, 1e-6, inf);
+    double cvInterval = 0;
+    if (opts.contains(QStringLiteral("--interval"))) cvInterval = positive("--interval", opts[QStringLiteral("--interval")]);
 
     double ohms = 0;
     Step s;
@@ -127,13 +152,18 @@ int main(int argc, char **argv) {
         s.vInit = number("VINIT", a[1]), s.v1 = number("V1", a[2]), s.v2 = number("V2", a[3]), s.vFinal = number("VFINAL", a[4]);
         s.rate = positive("RATE", a[5]), file = a[7];
         if (bad.isEmpty() && !clinum::integer(QStringLiteral("CYCLES"), a[6], &s.cycles, &bad, 1, 100000)) s.cycles = 0;
-        if (cvInterval > 0) s.vStep = s.rate * cvInterval;
+        if (cvInterval > 0) s.vStep = s.rate * cvInterval;   // the step is checked by stepLimits() below
         s.vsOcp = vsOcp;
     } else {
+        std::fprintf(stderr, "g1010run %s: %d values expected, %d given\n", qPrintable(what),
+                     what == QLatin1String("calibrate") ? 1 : what == QLatin1String("ocp") ? 3 : what == QLatin1String("eis") ? 5
+                     : what == QLatin1String("cv") ? 7 : 4, int(a.size()) - 1);
         return usage();
     }
     // the rest of what the encoder refuses without an instrument (e.g. a point past 100 kHz after rounding): here, before connecting
-    if (bad.isEmpty() && what != QLatin1String("calibrate") && !g1010::stepLimits(s, &bad)) bad = what + QStringLiteral(": ") + bad;
+    if (bad.isEmpty() && what != QLatin1String("calibrate") && !g1010::stepLimits(s, &bad))
+        bad = s.kind == Technique::Sweep ? QStringLiteral("RATE %1, --interval %2: %3").arg(a[5], opts.value(QStringLiteral("--interval"), QStringLiteral("(not given)")), bad)
+                                         : what + QStringLiteral(": ") + bad;
     if (!bad.isEmpty()) {
         std::fprintf(stderr, "%s\n", qPrintable(bad));
         return 2;

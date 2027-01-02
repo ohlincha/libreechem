@@ -1400,6 +1400,14 @@ bool stepLimits(const Step &s, QString *error) {
         if (error) *error = QStringLiteral("The sample period must be above 0 and at most 600 s.");   // the vendor's limit
         return false;
     }
+    if (s.kind == Technique::Sweep) {   // planStep's own sweep limits; the period goes to the instrument as a 32-bit float
+        const float period = float(s.vStep / s.rate);
+        if (!(s.rate > 0 && s.vStep > 0 && std::isfinite(s.rate) && std::isfinite(s.vStep)) || !std::isnormal(float(s.rate)) ||
+            !std::isnormal(float(s.vStep)) || !std::isnormal(period)) {
+            if (error) *error = QStringLiteral("Invalid sweep settings: the rate and the step (rate × sample period) must be above 0 and in range.");
+            return false;
+        }
+    }
     if (s.kind != Technique::Eis) return true;
     const double vac = double(float(s.vacMv) * 0.001f);   // as Framework rounds it
     if (!(vac > 0) || vac > double(kEisMaxAmplitude)) {
