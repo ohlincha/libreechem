@@ -146,6 +146,22 @@ private slots:
         QCOMPARE(h.t, (QVector<double>{0, 3600}));
         QCOMPARE(h.v, (QVector<double>{0.5, 0.51}));
     }
+    void codexCases() {   // review 01-02
+        const Curve two = loadPolarisation(write("ocp_two.csv", "Time (s),E (V)\n0,0.5\nE (V),Time (s)\n0.6,10\n"));
+        QCOMPARE(two.t.size(), 1);
+        QVERIFY(two.meta.assumptions.join(' ').contains(QStringLiteral("first table")));
+        const Curve q = loadPolarisation(write("ocp_q.csv", "\"Elapsed Time (min)\",E (V)\n0,0.5\n2,0.6\n"));
+        QCOMPARE(q.t, (QVector<double>{0, 120}));
+        QVERIFY_THROWS_EXCEPTION(LoadError, loadPolarisation(write("ocp_t.csv", "Temperature (C),E (V)\n25,0.5\n26,0.6\n")));
+        const Curve r = loadPolarisation(write("ocp_r.csv", "Time (s),Reading (mV)\n0,500\n1,510\n"));
+        QCOMPARE(r.v, (QVector<double>{0.5, 0.51}));
+        QVERIFY(r.meta.assumptions.join(' ').contains(QStringLiteral("potential")));
+        const Curve u = loadCurve(write("units.csv", "Time (s),I (A)\n0,1\nTime (s),I (A)\ns,A\n1,2\n"));   // names again, then a units row
+        QCOMPARE(u.t.size(), 2);
+        const Curve e = loadCurve(write("exp.csv", "Time (s),I (A)\n0,0.001\n1,-1.23E-"));   // cut in the exponent
+        QCOMPARE(e.t.size(), 1);
+        QVERIFY(e.meta.assumptions.join(' ').contains(QStringLiteral("cut short")));
+    }
     // ------------------------------------------------------------ own files read back
     void ownCvRoundTrip() {
         Step s;

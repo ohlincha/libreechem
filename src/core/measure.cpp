@@ -164,6 +164,7 @@ Csv readCsv(const QString &path) {
     QStringList lastText;
     QStringList other;   // a line of column names after the first table's rows, not the first table's
     qsizetype lastFields = 0;
+    bool repeated = false;   // the line before was the first table's names again
     for (qsizetype li = 0; li < lines.size(); ++li) {
         const QString &line = lines[li];
         if (line.trimmed().isEmpty()) continue;
@@ -183,15 +184,17 @@ Csv readCsv(const QString &path) {
             vals << (v.isNum ? v.num : kNaN);
         }
         const bool allNum = nums >= 2 && nums >= texts;
+        static const QRegularExpression cutEnd(QStringLiteral("[eE+\\-.]$"));   // "-1.23E-": a number cut in its exponent
+        if (li == lines.size() - 1 && !ended && !csv.rows.isEmpty() && other.isEmpty() &&
+            (fields.size() < lastFields || fields.last().trimmed().contains(cutEnd) || (!allNum && nums >= 1))) {
+            // the file stops inside this row: its last number may be cut ("1.2" of 1.2345e-3)
+            csv.notes << QStringLiteral("The file is cut short: it ends in the middle of a line, which was left out.");
+            break;
+        }
         if (allNum && fields.size() >= 2) {
             if (!other.isEmpty()) {   // a second table: its columns may be others, or in another order
                 csv.notes << QStringLiteral("The file holds more than one table; the first table was read (columns: %1).")
                                  .arg(csv.header.join(", "));
-                break;
-            }
-            if (li == lines.size() - 1 && !ended && !csv.rows.isEmpty() && fields.size() < lastFields) {
-                // the file stops inside this row: its last number may be cut ("1.2" of 1.2345e-3)
-                csv.notes << QStringLiteral("The file is cut short: it ends in the middle of a line, which was left out.");
                 break;
             }
             if (csv.rows.isEmpty()) csv.header = lastText;
@@ -200,7 +203,11 @@ Csv readCsv(const QString &path) {
         } else if (csv.rows.isEmpty()) {
             lastText = fields;
         } else if (nums == 0 && texts >= 2) {   // column names again: the same as the first (files put together) or others
-            other = fields == csv.header ? QStringList() : fields;
+            if (repeated) repeated = false;   // the units row under the repeated names
+            else {
+                repeated = fields == csv.header;
+                other = repeated ? QStringList() : fields;
+            }
         }
     }
     if (csv.rows.isEmpty()) throw LoadError(QStringLiteral("no rows of numbers in %1").arg(path));

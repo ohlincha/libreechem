@@ -373,7 +373,16 @@ Curve loadTimePotentialCsv(const QString &path) {
             vals << d;
         }
         if (!allNum) {
-            if (c.t.isEmpty()) header = fields;
+            if (c.t.isEmpty()) {
+                header = fields;
+                for (QString& h : header) {   // "Elapsed Time (min)" in quotes
+                    h = h.trimmed();
+                    if (h.size() >= 2 && h.startsWith('"') && h.endsWith('"')) h = h.mid(1, h.size() - 2);
+                }
+            } else if (std::any_of(fields.begin(), fields.end(), [](const QString& x) { return x.contains(QRegularExpression(QStringLiteral("[A-Za-z]"))); })) {
+                c.meta.assumptions << QStringLiteral("The file holds more than one table; the first table was read.");
+                break;   // a second table: its columns may be in another order
+            }
             continue;
         }
         if (kt < 0) {
@@ -402,8 +411,17 @@ Curve loadTimePotentialCsv(const QString &path) {
                     if (h.contains(QLatin1String("mv"))) fv = 1e-3;
                 }
             }
+            if (kt < 0 && !header.isEmpty() && header.value(0).trimmed().toLower().startsWith(QLatin1String("temp")))
+                throw LoadError(QStringLiteral("%1: no time column (\"%2\" is a temperature)").arg(path, header.value(0).trimmed()));
             if (kt < 0) kt = 0;
-            if (kv < 0) kv = kt == 0 ? 1 : 0;
+            if (kv < 0) {
+                kv = kt == 0 ? 1 : 0;
+                const QString h = header.value(kv).trimmed();
+                if (!h.isEmpty()) {   // a name that does not say potential: taken as it, and said so
+                    if (h.toLower().contains(QLatin1String("mv"))) fv = 1e-3;
+                    c.meta.assumptions << QStringLiteral("Column \"%1\" was taken as the potential (%2).").arg(h, fv == 1 ? QStringLiteral("V") : QStringLiteral("mV"));
+                }
+            }
         }
         if (std::max(kt, kv) >= vals.size()) continue;
         c.t << vals[kt] * ft;
