@@ -10,6 +10,7 @@
 //                         vendor's scripts send it); eisd (one frequency);
 //                         answers: the instrument's answers by request (0491: converter steps; 0305/00000001: model);
 //                         tags: {"signal":3,"dtaq":4}; ids: request ids are numbered from 0 per tag
+#include "core/clinumber.h"
 #include "core/g1010.h"
 #include "core/g1010dev.h"
 #include "core/g1010enc.h"
@@ -316,7 +317,13 @@ int main(int argc, char **argv) {
         return 0;
     }
     double seconds = 5;
-    if (int i = int(a.indexOf(QStringLiteral("--listen"))); i > 0 && i + 1 < a.size()) seconds = a[i + 1].toDouble();
+    if (int i = int(a.indexOf(QStringLiteral("--listen"))); i > 0 && i + 1 < a.size()) {
+        QString why;
+        if (!clinum::positive(QStringLiteral("--listen"), a[i + 1], &seconds, &why)) {
+            std::fprintf(stderr, "%s\n", qPrintable(why));
+            return 2;
+        }
+    }
     const QStringList found = UsbLink::find(0x0bd8, 0x0030);
     std::printf("Interface 1010E (USB 0bd8:0030): %s\n",
                 found.isEmpty() ? "none plugged in" : qPrintable(found.join(QStringLiteral("; "))));

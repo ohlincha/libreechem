@@ -9,6 +9,7 @@
 //   g1010run cv VINIT V1 V2 VFINAL RATE CYCLES FILE.DTA [--interval S] [--vs-ocp]
 // Every point is printed as it arrives. Ctrl-C stops the run and switches the cell off; the points so far are saved.
 #include "core/acquire.h"
+#include "core/clinumber.h"
 #include "core/g1010dev.h"
 
 #include <QCoreApplication>
@@ -34,7 +35,9 @@ int usage() {
                  "       g1010run hold VOLTS SECONDS INTERVAL FILE.DTA [--vs-ocp]\n"
                  "       g1010run current AMPS SECONDS INTERVAL FILE.DTA [--reverse S]\n"
                  "       g1010run eis FSTART FEND PERDECADE VACMV FILE.DTA [--vdc V] [--zguess OHMS]\n"
-                 "       g1010run cv VINIT V1 V2 VFINAL RATE CYCLES FILE.DTA [--interval S] [--vs-ocp]\n");
+                 "       g1010run cv VINIT V1 V2 VFINAL RATE CYCLES FILE.DTA [--interval S] [--vs-ocp]\n"
+                 "Numbers: a point or one comma as the decimal sign (0.05 or 0,05); anything else stops before the\n"
+                 "instrument is connected.\n");
     return 2;
 }
 
@@ -46,18 +49,76 @@ int main(int argc, char **argv) {
     QCoreApplication::setApplicationName(QStringLiteral("LibreEchem"));    // keeps it
     QStringList a = app.arguments().mid(1);
     if (a.isEmpty()) return usage();
-    auto option = [&](const char *name, double def) {
+    // every number is read before the instrument is connected: one that is not a number stops here, nothing applied
+    QString bad;
+    const double inf = std::numeric_limits<double>::infinity();
+    auto number = [&](const char *name, const QString &text, double lo = -std::numeric_limits<double>::infinity(),
+                      double hi = std::numeric_limits<double>::infinity()) {
+        double v = 0;
+        if (bad.isEmpty() && !clinum::number(QString::fromLatin1(name), text, &v, &bad, lo, hi)) return 0.0;
+        return v;
+    };
+    auto positive = [&](const char *name, const QString &text) {
+        double v = 0;
+        if (bad.isEmpty() && !clinum::positive(QString::fromLatin1(name), text, &v, &bad)) return 0.0;
+        return v;
+    };
+    auto option = [&](const char *name, double def, double lo, double hi) {
         const int i = int(a.indexOf(QString::fromLatin1(name)));
-        if (i < 0 || i + 1 >= a.size()) return def;
-        const double v = a[i + 1].toDouble();
+        if (i < 0) return def;
+        if (i + 1 >= a.size()) {
+            if (bad.isEmpty()) bad = QStringLiteral("%1: the value is missing").arg(QString::fromLatin1(name));
+            a.remove(i, 1);
+            return def;
+        }
+        const double v = number(name, a[i + 1], lo, hi);
         a.remove(i, 2);
         return v;
     };
     auto flag = [&](const char *name) { return a.removeAll(QString::fromLatin1(name)) > 0; };
     const bool vsOcp = flag("--vs-ocp");
-    const double reverse = option("--reverse", 0), vdc = option("--vdc", 0), zguess = option("--zguess", 100),
-                 cvInterval = option("--interval", 0);
+    const double reverse = option("--reverse", 0, 0, inf), vdc = option("--vdc", 0, -inf, inf),
+                 zguess = option("--zguess", 100, 1e-6, inf), cvInterval = option("--interval", 0, 0, inf);
+    if (a.isEmpty()) return usage();
     const QString what = a[0];
+
+    double ohms = 0;
+    Step s;
+    QString file;
+    if (what == QLatin1String("calibrate")) {
+        if (a.size() != 2) return usage();
+        ohms = positive("OHMS", a[1]);
+    } else if (what == QLatin1String("ocp") && a.size() == 4) {
+        s.kind = Technique::Ocp;
+        s.duration = positive("SECONDS", a[1]), s.interval = positive("INTERVAL", a[2]), file = a[3];
+    } else if (what == QLatin1String("hold") && a.size() == 5) {
+        s.kind = Technique::Hold;
+        s.value = number("VOLTS", a[1]), s.duration = positive("SECONDS", a[2]), s.interval = positive("INTERVAL", a[3]), file = a[4];
+        s.vsOcp = vsOcp;
+    } else if (what == QLatin1String("current") && a.size() == 5) {
+        s.kind = Technique::Current;
+        s.value = number("AMPS", a[1]), s.duration = positive("SECONDS", a[2]), s.interval = positive("INTERVAL", a[3]), file = a[4];
+        s.reverseS = reverse;
+    } else if (what == QLatin1String("eis") && a.size() == 6) {
+        s.kind = Technique::Eis;
+        s.fStart = positive("FSTART", a[1]), s.fEnd = positive("FEND", a[2]), s.perDecade = positive("PERDECADE", a[3]),
+        s.vacMv = positive("VACMV", a[4]);
+        file = a[5];
+        s.vdc = vdc, s.zGuess = zguess, s.vsOcp = false;
+    } else if (what == QLatin1String("cv") && a.size() == 8) {
+        s.kind = Technique::Sweep;
+        s.vInit = number("VINIT", a[1]), s.v1 = number("V1", a[2]), s.v2 = number("V2", a[3]), s.vFinal = number("VFINAL", a[4]);
+        s.rate = positive("RATE", a[5]), file = a[7];
+        if (bad.isEmpty() && !clinum::integer(QStringLiteral("CYCLES"), a[6], &s.cycles, &bad, 1, 100000)) s.cycles = 0;
+        if (cvInterval > 0) s.vStep = s.rate * cvInterval;
+        s.vsOcp = vsOcp;
+    } else {
+        return usage();
+    }
+    if (!bad.isEmpty()) {
+        std::fprintf(stderr, "%s\n", qPrintable(bad));
+        return 2;
+    }
     std::signal(SIGINT, onSignal);
     std::signal(SIGTERM, onSignal);
 
@@ -74,10 +135,9 @@ int main(int argc, char **argv) {
     std::fflush(stdout);
 
     if (what == QLatin1String("calibrate")) {
-        if (a.size() != 2) return usage();
         QVector<int> done;
         const bool ok = inst.calibrateCurrentRanges(
-            a[1].toDouble(), 2.5e-12,
+            ohms, 2.5e-12,
             [](int range, double f) {
                 std::printf("range %d  %g Hz\n", range, f);
                 std::fflush(stdout);
@@ -90,33 +150,6 @@ int main(int argc, char **argv) {
         return ok ? 0 : 1;
     }
 
-    Step s;
-    QString file;
-    if (what == QLatin1String("ocp") && a.size() == 4) {
-        s.kind = Technique::Ocp;
-        s.duration = a[1].toDouble(), s.interval = a[2].toDouble(), file = a[3];
-    } else if (what == QLatin1String("hold") && a.size() == 5) {
-        s.kind = Technique::Hold;
-        s.value = a[1].toDouble(), s.duration = a[2].toDouble(), s.interval = a[3].toDouble(), file = a[4];
-        s.vsOcp = vsOcp;
-    } else if (what == QLatin1String("current") && a.size() == 5) {
-        s.kind = Technique::Current;
-        s.value = a[1].toDouble(), s.duration = a[2].toDouble(), s.interval = a[3].toDouble(), file = a[4];
-        s.reverseS = reverse;
-    } else if (what == QLatin1String("eis") && a.size() == 6) {
-        s.kind = Technique::Eis;
-        s.fStart = a[1].toDouble(), s.fEnd = a[2].toDouble(), s.perDecade = a[3].toDouble(), s.vacMv = a[4].toDouble();
-        file = a[5];
-        s.vdc = vdc, s.zGuess = zguess, s.vsOcp = false;
-    } else if (what == QLatin1String("cv") && a.size() == 8) {
-        s.kind = Technique::Sweep;
-        s.vInit = a[1].toDouble(), s.v1 = a[2].toDouble(), s.v2 = a[3].toDouble(), s.vFinal = a[4].toDouble();
-        s.rate = a[5].toDouble(), s.cycles = a[6].toInt(), file = a[7];
-        if (cvInterval > 0) s.vStep = s.rate * cvInterval;
-        s.vsOcp = vsOcp;
-    } else {
-        return usage();
-    }
     s.name = what;
     s.started = QDateTime::currentDateTime();
 

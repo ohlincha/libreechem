@@ -2,6 +2,13 @@
 
 LibreEchem and DTA Converter share one version number.
 
+## Not released
+
+- Command line (echemcheck, g1010run, g1010probe): numbers take a point or one comma as the decimal sign
+  (`--mass 0,5`). A value that is not a number (`1,234.5`, `1,2,3`, a word) stops the command with a message naming
+  the option (exit 2). Before, it was read as 0 and the run went on; g1010run now checks every number before it
+  connects. Lists (`--concs`, `--temps`) take semicolons when the numbers have decimal commas (`0,5;1,5`).
+
 ## 0.8.8
 
 - Files in UTF-16 without a byte-order mark (.DTA, CSV, text exports) are read; they were refused as holding no data.

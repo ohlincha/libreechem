@@ -83,6 +83,10 @@ foreach(src ${TEST_SOURCES})
   add_executable(${name} ${src})
   target_link_libraries(${name} PRIVATE echem_core Qt6::Test)
   target_compile_definitions(${name} PRIVATE TEST_DATA="${CMAKE_CURRENT_SOURCE_DIR}/tests/data")
+  if(name STREQUAL "test_clinumber")   # runs the command-line programs
+    target_compile_definitions(${name} PRIVATE ECHEMCHECK="$<TARGET_FILE:echemcheck>" G1010RUN="$<TARGET_FILE:g1010run>")
+    add_dependencies(${name} echemcheck g1010run)
+  endif()
   add_test(NAME ${name} COMMAND ${name})
 endforeach()
 add_executable(study_cv EXCLUDE_FROM_ALL tests/study_cv.cpp)   # accuracy on calculated voltammograms

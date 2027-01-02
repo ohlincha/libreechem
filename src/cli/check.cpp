@@ -27,6 +27,7 @@
 //   --drt, --cdl, --electron-transfer, --anson, --pulse, --gitt, --arrhenius: see checkextra.cpp
 //   Exit status: 0 done; 1 a file could not be read; 2 usage; 3 a result is not reportable (its values are withheld)
 #include "core/xytext.h"
+#include "core/clinumber.h"
 #include "core/checks.h"
 #include "core/corrosion.h"
 #include "core/sequence.h"
@@ -121,8 +122,14 @@ int main(int argc, char **argv) {
         args.remove(k, 2);
         return v;
     };
-    if (const QString v = take("--scan-rate"); !v.isEmpty()) said.scanRate = v.toDouble() * 1e-3, any = true;
-    if (const QString v = take("--set-current"); !v.isEmpty()) said.current = v.toDouble() * 1e-3, any = true;
+    QString badNumber;   // the first number option that is not a number: the command stops with it
+    auto number = [&badNumber](const char *name, const QString &v) {
+        double x = kNaN;
+        if (badNumber.isEmpty() && !clinum::number(QLatin1String(name), v, &x, &badNumber)) x = kNaN;
+        return x;
+    };
+    if (const QString v = take("--scan-rate"); !v.isEmpty()) said.scanRate = number("--scan-rate", v) * 1e-3, any = true;
+    if (const QString v = take("--set-current"); !v.isEmpty()) said.current = number("--set-current", v) * 1e-3, any = true;
     if (const QString v = take("--export-curve"); !v.isEmpty()) {
         any = true;
         if (v == QLatin1String("iv")) said.x = XyAnswer::XPotential, said.y = XyAnswer::YCurrent;
@@ -133,7 +140,11 @@ int main(int argc, char **argv) {
             return 2;
         }
     }
-    if (const QString v = take("--dv"); !v.isEmpty()) dvMv = v.toDouble();
+    if (const QString v = take("--dv"); !v.isEmpty()) dvMv = number("--dv", v);
+    if (!badNumber.isEmpty()) {
+        QTextStream(stderr) << badNumber << "\n";
+        return 2;
+    }
     if (any)
         for (const QString &p : args)
             if (isXyText(p)) setXyAnswer(p, said);
@@ -193,9 +204,13 @@ int main(int argc, char **argv) {
     auto option = [&args, &invalidOption](const QString &name) {   // --name VALUE, removed from args; NaN if absent
         const int k = int(args.indexOf(name));
         if (k < 0 || k + 1 >= args.size()) return kNaN;
-        bool ok = false;
-        const double v = args[k + 1].toDouble(&ok);
-        invalidOption |= !ok || !std::isfinite(v);
+        double v = kNaN;
+        QString why;
+        if (!clinum::number(name, args[k + 1], &v, &why)) {   // said once; the command stops (exit 2)
+            if (!invalidOption) QTextStream(stderr) << why << "\n";
+            invalidOption = true;
+            v = kNaN;
+        }
         args.remove(k, 2);
         return v;
     };
@@ -329,6 +344,7 @@ int main(int argc, char **argv) {
         const bool resistor = args.removeAll(QStringLiteral("--resistor")) > 0;
         const double electrons = option(QStringLiteral("--electrons")), conc = option(QStringLiteral("--conc")),
                      mass = option(QStringLiteral("--mass"));
+        if (invalidOption) return 2;
         int worst = 0;
         for (const QString &p : args) {
             try {
@@ -373,6 +389,7 @@ int main(int argc, char **argv) {
                      temp = option(QStringLiteral("--temp")), poro = option(QStringLiteral("--porosity")),
                      standard = option(QStringLiteral("--standard")), ohm = option(QStringLiteral("--ohm")),
                      tol = option(QStringLiteral("--tolerance"));
+        if (invalidOption) return 2;
         if (args.isEmpty()) {
             out << "no files\n";
             return 2;
@@ -421,7 +438,9 @@ int main(int argc, char **argv) {
                "       text exports (what the file does not say): --scan-rate MV_S, --export-curve iv|it|et (current-potential,\n"
                "         current-time, potential-time), --set-current MA; with --bv: --dv MV\n"
                "       echemcheck --thermometers   (the USB thermometers and three readings of each)\n"
-               "       echemcheck --simulate KEY DIR   (tafel, lpr, cycpol, corpot, rde, mottschottky, kinetics, or a page topic)\n";
+               "       echemcheck --simulate KEY DIR   (tafel, lpr, cycpol, corpot, rde, mottschottky, kinetics, or a page topic)\n"
+               "       numbers: a point or one comma as the decimal sign (0.05 or 0,05); lists (--concs, --temps): separated by\n"
+               "         commas, or by semicolons when the numbers have decimal commas (0,5;1,5); anything else stops (exit 2)\n";
         return 2;
     }
     for (const QString &path : args) {

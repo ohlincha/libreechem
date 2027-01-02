@@ -8,7 +8,10 @@
 //                                                            CONC otherwise)
 //   echemcheck --gitt --geometry slab|sphere --mass MG --molar-mass G_MOL --molar-volume CM3_MOL [--area CM2 | --length CM]  (LENGTH: a film thickness or a sphere radius) FILE...
 //   echemcheck --arrhenius --thickness UM --area CM2 | --cell-constant CM_INV [--temps T1,T2,...] [--bulk-arc] FILE...
+//   Numbers: a point or one comma as the decimal sign. Lists: commas between the numbers, or semicolons when the
+//   numbers have decimal commas (--concs "0,5;1,5"). A value that is not a number stops the command (exit 2).
 #include "core/arrhenius.h"
+#include "core/clinumber.h"
 #include "core/coulometry.h"
 #include "core/cv.h"
 #include "core/drt.h"
@@ -30,9 +33,14 @@ int extraModes(QStringList args, QTextStream &out) {
     auto option = [&args, &invalid](const QString &name) {
         const int k = int(args.indexOf(name));
         if (k < 0 || k + 1 >= args.size()) return kNaN;
-        bool ok = false;
-        const double v = args[k + 1].toDouble(&ok);
-        invalid |= !ok || !std::isfinite(v) || args[k + 1].startsWith(QStringLiteral("--"));
+        double v = kNaN;
+        QString why;
+        if (!args[k + 1].startsWith(QStringLiteral("--")) && !clinum::number(name, args[k + 1], &v, &why)) {
+            if (!invalid) QTextStream(stderr) << why << "\n";
+            v = kNaN;
+            invalid = true;
+        }
+        invalid |= args[k + 1].startsWith(QStringLiteral("--"));
         args.remove(k, 2);
         return v;
     };
@@ -40,10 +48,16 @@ int extraModes(QStringList args, QTextStream &out) {
         QVector<double> v;
         const int k = int(args.indexOf(name));
         if (k < 0 || k + 1 >= args.size()) return v;
-        for (const QString &t : args[k + 1].split(',')) {
-            bool ok = false;
-            const double value = t.toDouble(&ok);
-            invalid |= !ok || !std::isfinite(value);
+        // commas between the numbers, or semicolons when the numbers have decimal commas ("0,5;1,5")
+        const QChar sep = args[k + 1].contains(QLatin1Char(';')) ? QLatin1Char(';') : QLatin1Char(',');
+        for (const QString &t : args[k + 1].split(sep)) {
+            double value = kNaN;
+            QString why;
+            if (!clinum::number(name, t, &value, &why)) {
+                if (!invalid) QTextStream(stderr) << why << "\n";
+                value = kNaN;
+                invalid = true;
+            }
             v << value;
         }
         args.remove(k, 2);
