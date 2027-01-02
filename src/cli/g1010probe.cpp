@@ -301,6 +301,15 @@ int encodeOnly(const QString &json) {
 int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
     const QStringList a = app.arguments();
+    // options that take a value: missing (at the end or before another option) or given twice stops before any device is looked for
+    for (const QString name : {QStringLiteral("--encode"), QStringLiteral("--listen")}) {
+        const int i = int(a.indexOf(name));
+        if (i < 0) continue;
+        if (a.count(name) > 1 || i + 1 >= a.size() || a[i + 1].startsWith(QLatin1String("--"))) {
+            std::fprintf(stderr, "%s: %s\n", qPrintable(name), a.count(name) > 1 ? "given twice" : "the value is missing");
+            return 2;
+        }
+    }
     if (int i = int(a.indexOf(QStringLiteral("--encode"))); i > 0 && i + 1 < a.size()) return encodeOnly(a[i + 1]);
     if (a.contains(QStringLiteral("--eisz"))) return eisZ();
     if (a.contains(QStringLiteral("--eischoose"))) return eisChooseLines();

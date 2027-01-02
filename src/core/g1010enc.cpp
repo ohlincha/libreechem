@@ -1395,6 +1395,35 @@ bool cvPlan(const Calibration &c, const float v[4], float rate, float period, in
     return true;
 }
 
+bool stepLimits(const Step &s, QString *error) {
+    if (s.kind != Technique::Eis && s.kind != Technique::Sweep && !(s.interval > 0 && s.interval <= 600)) {
+        if (error) *error = QStringLiteral("The sample period must be above 0 and at most 600 s.");   // the vendor's limit
+        return false;
+    }
+    if (s.kind != Technique::Eis) return true;
+    const double vac = double(float(s.vacMv) * 0.001f);   // as Framework rounds it
+    if (!(vac > 0) || vac > double(kEisMaxAmplitude)) {
+        if (error) *error = QStringLiteral("The AC amplitude must be above 0 and at most 126 mV rms.");
+        return false;
+    }
+    if (s.fStart > kEisMaxFrequency * 1.000001 || s.fEnd > kEisMaxFrequency * 1.000001) {
+        if (error) *error = QStringLiteral("The highest frequency on this instrument is 100 kHz.");
+        return false;
+    }
+    if (eisTiming(s.fStart).perCycle == 0 || eisTiming(s.fEnd).perCycle == 0 || !(s.perDecade >= 1 && s.perDecade <= 100)) {
+        if (error) *error = QStringLiteral("Invalid frequency range or point density.");
+        return false;
+    }
+    const int n = int(std::lround(std::fabs(std::log10(s.fStart / s.fEnd)) * s.perDecade)) + 1;
+    const double dir = s.fEnd < s.fStart ? -1.0 : 1.0;
+    for (int k = 0; k < n; ++k)
+        if (std::pow(10.0, std::log10(s.fStart) + k * dir / s.perDecade) > kEisMaxFrequency * 1.000001) {   // rounded point count
+            if (error) *error = QStringLiteral("The highest frequency on this instrument is 100 kHz.");
+            return false;
+        }
+    return true;
+}
+
 bool planStep(const Step &s, double ocp, const Calibration &c, const PlanOptions &o, Plan *p, QString *error) {
     if (o.firstTag < 3 || o.firstTag > 254 || (s.vsOcp && s.kind != Technique::Current && !std::isfinite(ocp))) {
         if (error) *error = QStringLiteral("Invalid acquisition settings.");
@@ -1405,10 +1434,7 @@ bool planStep(const Step &s, double ocp, const Calibration &c, const PlanOptions
         if (error) *error = QStringLiteral("The instrument's converter steps are not known (connect first).");
         return false;
     }
-    if (s.kind != Technique::Eis && s.kind != Technique::Sweep && !(s.interval > 0 && s.interval <= 600)) {
-        if (error) *error = QStringLiteral("The sample period must be above 0 and at most 600 s.");   // the vendor's limit
-        return false;
-    }
+    if (!stepLimits(s, error)) return false;
     if (((s.kind == Technique::Ocp || s.kind == Technique::Hold || (s.kind == Technique::Current && s.reverseS <= 0)) &&
          !(s.duration > 0 && std::isfinite(s.duration))) ||
         (s.kind == Technique::Sweep && !(s.rate > 0 && s.vStep > 0 && std::isfinite(s.rate) && std::isfinite(s.vStep)))) {

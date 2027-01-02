@@ -3,6 +3,7 @@
 #include "core/clinumber.h"
 
 #include <QProcess>
+#include <QTemporaryDir>
 #include <QtTest>
 
 class TestCliNumber : public QObject {
@@ -99,6 +100,56 @@ private slots:
             QVERIFY2(!r.err.trimmed().isEmpty() && !r.err.startsWith("usage"), qPrintable(a.join(' ') + ": " + r.err));
         }
         QVERIFY(!QFile::exists(out));
+        // the encoder's limits, checked before connecting, the value named
+        const QVector<QPair<QString, QStringList>> limits{
+            {"PERDECADE", {"eis", "100000", "1", "101", "10", out}},
+            {"FSTART", {"eis", "200000", "1", "10", "10", out}},
+            {"FEND", {"eis", "1000", "1e7", "10", "10", out}},
+            {"VACMV", {"eis", "100000", "1", "10", "200", out}},
+            {"eis:", {"eis", "20", "99000", "1", "10", out}},   // rounded point count: the last point past 100 kHz
+            {"INTERVAL", {"hold", "0.1", "3600", "601", out}},
+            {"INTERVAL", {"ocp", "3600", "601", out}},
+            {"INTERVAL", {"current", "0.001", "3600", "601", out}},
+            {"--reverse", {"current", "0.001", "10", "1", out, "--reverse", "5", "--reverse", "6"}},
+            {"--reverse", {"current", "0.001", "10", "1", out, "--reverse"}},
+            {"--zguess", {"eis", "1000", "1", "10", "10", out, "--zguess", "--vdc", "0"}}};
+        for (const auto &c : limits) {
+            const Run r = run(G1010RUN, c.second);
+            QVERIFY2(r.code == 2 && r.err.contains(c.first) && !r.out.contains("connected"), qPrintable(c.second.join(' ') + ": " + r.err + r.out));
+        }
+        QVERIFY(!QFile::exists(out));
+    }
+    void g1010probeValueMissing() {   // no device is looked for
+        for (const QStringList &a : {QStringList{"--listen"}, QStringList{"--listen", "--connect"}, QStringList{"--listen", "1", "--listen", "2"},
+                                     QStringList{"--encode"}}) {
+            const Run r = run(G1010PROBE, a);
+            QVERIFY2(r.code == 2 && r.err.contains(a[0]) && !r.out.contains("USB"), qPrintable(a.join(' ') + ": " + r.err + r.out));
+        }
+    }
+    void echemcheckOptionsFirst() {   // every option checked before a file is read or a folder made
+        QTemporaryDir dir;
+        const QString sim = dir.filePath("sim"), gcd = QStringLiteral(TEST_DATA "/ccd_data.dta"), ca = QStringLiteral(TEST_DATA "/chronoa_data.dta");
+        const QVector<QPair<QString, QStringList>> refused{
+            {"--scan-rate", {"--scan-rate", "", "--simulate", "tafel", sim}},
+            {"--set-current", {"--set-current", "", "--simulate", "tafel", sim}},
+            {"--dv", {"--dv", "", "--simulate", "tafel", sim}},
+            {"--scan-rate", {"--scan-rate", "1e-321", gcd}},
+            {"--electrons", {"--ca", "--electrons", "1,5", "--conc", "1", ca}},
+            {"--electrons", {"--ca", "--electrons", "1e300", "--conc", "1", ca}},
+            {"--mass", {"--gcd", "--mass", "-1", gcd}},
+            {"--mass", {"--gcd", "--mass", "0,5", "--mass", "0,6", gcd}},
+            {"--mass", {"--gcd", gcd, "--mass"}},
+            {"--mass", {"--gcd", "--mass", "--summary", gcd}},
+            {"--export-curve", {"--export-curve", "xy", gcd}},
+            {"--concs", {"--pulse", "--concs", "0.5,1e-321", gcd}}};
+        for (const auto &c : refused) {
+            const Run r = run(ECHEMCHECK, c.second);
+            QVERIFY2(r.code == 2 && r.out.isEmpty() && r.err.contains(c.first), qPrintable(c.second.join(' ') + ": " + r.err + r.out));
+        }
+        QVERIFY(!QFileInfo::exists(sim));
+        // --cell-constant is still the mode when it comes first, and an option of --conductivity
+        QVERIFY(!run(ECHEMCHECK, {"--cell-constant", "--standard", "1,413", "--temp", "25", QStringLiteral(TEST_DATA "/eispot_data.dta")}).err.contains("--cell-constant"));
+        QVERIFY(!run(ECHEMCHECK, {"--conductivity", "--cell-constant", "1,2", QStringLiteral(TEST_DATA "/eispot_data.dta")}).err.contains("--cell-constant"));
     }
 };
 

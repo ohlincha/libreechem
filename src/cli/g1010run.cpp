@@ -11,6 +11,7 @@
 #include "core/acquire.h"
 #include "core/clinumber.h"
 #include "core/g1010dev.h"
+#include "core/g1010enc.h"
 
 #include <QCoreApplication>
 #include <QDateTime>
@@ -66,6 +67,7 @@ int main(int argc, char **argv) {
     auto option = [&](const char *name, double def, double lo, double hi) {
         const int i = int(a.indexOf(QString::fromLatin1(name)));
         if (i < 0) return def;
+        if (a.count(QString::fromLatin1(name)) > 1 && bad.isEmpty()) bad = QStringLiteral("%1: given twice").arg(QString::fromLatin1(name));
         if (i + 1 >= a.size()) {
             if (bad.isEmpty()) bad = QStringLiteral("%1: the value is missing").arg(QString::fromLatin1(name));
             a.remove(i, 1);
@@ -74,6 +76,19 @@ int main(int argc, char **argv) {
         const double v = number(name, a[i + 1], lo, hi);
         a.remove(i, 2);
         return v;
+    };
+    // the sample period: above 0, at most 600 s (the vendor's limit, g1010::stepLimits)
+    auto interval = [&](const QString &text) {
+        const double v = positive("INTERVAL", text);
+        if (bad.isEmpty() && v > 600) bad = QStringLiteral("INTERVAL: %1 is above 600 s (the longest sample period)").arg(text);
+        return v;
+    };
+    // an EIS frequency the instrument runs (g1010::eisTiming; at most 100 kHz)
+    auto frequency = [&](const char *name, const QString &text) {
+        const double f = positive(name, text);
+        if (bad.isEmpty() && (f > g1010::kEisMaxFrequency * 1.000001 || g1010::eisTiming(f).perCycle == 0))
+            bad = QStringLiteral("%1: %2 Hz is not a frequency the instrument runs (at most 100 kHz)").arg(QString::fromLatin1(name), text);
+        return f;
     };
     auto flag = [&](const char *name) { return a.removeAll(QString::fromLatin1(name)) > 0; };
     const bool vsOcp = flag("--vs-ocp");
@@ -90,19 +105,21 @@ int main(int argc, char **argv) {
         ohms = positive("OHMS", a[1]);
     } else if (what == QLatin1String("ocp") && a.size() == 4) {
         s.kind = Technique::Ocp;
-        s.duration = positive("SECONDS", a[1]), s.interval = positive("INTERVAL", a[2]), file = a[3];
+        s.duration = positive("SECONDS", a[1]), s.interval = interval(a[2]), file = a[3];
     } else if (what == QLatin1String("hold") && a.size() == 5) {
         s.kind = Technique::Hold;
-        s.value = number("VOLTS", a[1]), s.duration = positive("SECONDS", a[2]), s.interval = positive("INTERVAL", a[3]), file = a[4];
+        s.value = number("VOLTS", a[1]), s.duration = positive("SECONDS", a[2]), s.interval = interval(a[3]), file = a[4];
         s.vsOcp = vsOcp;
     } else if (what == QLatin1String("current") && a.size() == 5) {
         s.kind = Technique::Current;
-        s.value = number("AMPS", a[1]), s.duration = positive("SECONDS", a[2]), s.interval = positive("INTERVAL", a[3]), file = a[4];
+        s.value = number("AMPS", a[1]), s.duration = positive("SECONDS", a[2]), s.interval = interval(a[3]), file = a[4];
         s.reverseS = reverse;
     } else if (what == QLatin1String("eis") && a.size() == 6) {
         s.kind = Technique::Eis;
-        s.fStart = positive("FSTART", a[1]), s.fEnd = positive("FEND", a[2]), s.perDecade = positive("PERDECADE", a[3]),
+        s.fStart = frequency("FSTART", a[1]), s.fEnd = frequency("FEND", a[2]), s.perDecade = number("PERDECADE", a[3], 1, 100),
         s.vacMv = positive("VACMV", a[4]);
+        if (bad.isEmpty() && double(float(s.vacMv) * 0.001f) > double(g1010::kEisMaxAmplitude))   // as planStep rounds it
+            bad = QStringLiteral("VACMV: %1 is above %2 mV rms").arg(a[4]).arg(double(g1010::kEisMaxAmplitude) * 1e3);
         file = a[5];
         s.vdc = vdc, s.zGuess = zguess, s.vsOcp = false;
     } else if (what == QLatin1String("cv") && a.size() == 8) {
@@ -115,6 +132,8 @@ int main(int argc, char **argv) {
     } else {
         return usage();
     }
+    // the rest of what the encoder refuses without an instrument (e.g. a point past 100 kHz after rounding): here, before connecting
+    if (bad.isEmpty() && what != QLatin1String("calibrate") && !g1010::stepLimits(s, &bad)) bad = what + QStringLiteral(": ") + bad;
     if (!bad.isEmpty()) {
         std::fprintf(stderr, "%s\n", qPrintable(bad));
         return 2;

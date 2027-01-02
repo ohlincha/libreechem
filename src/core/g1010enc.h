@@ -323,6 +323,9 @@ struct PlanOptions {
 // false with *error when the step cannot be run (values outside what the vendor software accepts, or a technique
 // not available yet); levels are absolute (the caller adds the open circuit for vsOcp steps)
 bool planStep(const Step &s, double ocp, const Calibration &c, const PlanOptions &o, Plan *p, QString *error);
+// the limits of planStep() that need no instrument (sample period, EIS amplitude, frequencies, points per decade):
+// checked before connecting (g1010run) and by planStep itself
+bool stepLimits(const Step &s, QString *error);
 // ---- the vendor software's run sequence (Framework, 2026-12-18 recording on the real 1010E) ----------------------
 // the duty cycle after InitSignal: the integration time duty × period cut to whole mains cycles (unchanged below one)
 float lineDuty(float duty, float period, double lineHz);

@@ -8,6 +8,10 @@ LibreEchem and DTA Converter share one version number.
   (`--mass 0,5`). A value that is not a number (`1,234.5`, `1,2,3`, a word) stops the command with a message naming
   the option (exit 2). Before, it was read as 0 and the run went on; g1010run now checks every number before it
   connects. Lists (`--concs`, `--temps`) take semicolons when the numbers have decimal commas (`0,5;1,5`).
+  All options are checked before a file is read, a folder made or the instrument touched: an option without its value
+  (at the end, before another option, or empty) or given twice, `--electrons` that is not whole, a mass not above 0,
+  a value too small for its unit conversion. g1010run checks the instrument's limits first (sample period at most
+  600 s, EIS points per decade 1–100, frequencies up to 100 kHz, amplitude up to 126.6 mV rms).
 
 ## 0.8.8
 

@@ -44,6 +44,8 @@
 #include <QTextStream>
 #include <QThread>
 
+#include <cmath>
+
 using namespace echem;
 
 // the modes of the analyses in extrapages (checkextra.cpp): returns the exit status, or −1 when args name none of them
@@ -94,9 +96,63 @@ static int thermometers(QTextStream &out) {
     return read ? 0 : 1;
 }
 
+// Every option of the command line, checked before anything is read, created or opened: an option that takes a value
+// and has none (at the end, before another option, or empty), one given twice, a number that is not one, too small
+// to survive the unit conversion (mV -> V, um -> cm ...), a whole number that is not whole, or a mass that is not
+// above 0 stops the command (exit 2) with the option named. The modes then read their options as before.
+static bool checkOptions(const QStringList &args, QString *why) {
+    static const QStringList numbers{"--scan-rate", "--set-current", "--dv", "--ru", "--ba", "--bc", "--b", "--electrons", "--conc",
+                                     "--d", "--D", "--eps", "--area", "--thickness", "--sigma0", "--temp", "--porosity", "--standard",
+                                     "--ohm", "--tolerance", "--mass", "--cs", "--qdl", "--molar-mass", "--molar-volume", "--length",
+                                     "--cell-constant"};
+    static const QStringList lists{"--concs", "--temps"};   // numbers separated by commas (or semicolons)
+    static const QStringList texts{"--fit-export", "--export-curve", "--blank", "--geometry"};
+    // read by every mode before its own options (their place does not decide the mode)
+    static const QStringList globalFlags{"--summary", "--fit", "--symmetric-cell", "--lithium", "--intercept"};
+    static const QStringList globalValues{"--fit-export", "--scan-rate", "--set-current", "--export-curve", "--dv"};
+    QStringList seen;
+    bool modeSeen = false;
+    for (int k = 0; k < args.size(); ++k) {
+        const QString &a = args[k];
+        // --cell-constant as the first word (after the options every mode reads) is the mode, otherwise an option
+        const bool isValue = numbers.contains(a) || lists.contains(a) || texts.contains(a);
+        const bool mode = !modeSeen && !globalFlags.contains(a) && !globalValues.contains(a);
+        if (mode) modeSeen = true;
+        if (!isValue || (mode && a == QLatin1String("--cell-constant"))) continue;
+        if (seen.contains(a)) return *why = a + QStringLiteral(": given twice"), false;
+        seen << a;
+        if (k + 1 >= args.size() || args[k + 1].trimmed().isEmpty() || args[k + 1].startsWith(QLatin1String("--")))
+            return *why = a + QStringLiteral(": the value is missing"), false;
+        const QString v = args[++k];
+        QStringList parts{v};
+        if (lists.contains(a)) parts = v.split(v.contains(QLatin1Char(';')) ? QLatin1Char(';') : QLatin1Char(','));
+        else if (texts.contains(a)) {
+            if (a == QLatin1String("--export-curve") && v != QLatin1String("iv") && v != QLatin1String("it") && v != QLatin1String("et"))
+                return *why = QStringLiteral("--export-curve takes iv, it or et, not \"%1\"").arg(v), false;
+            if (a == QLatin1String("--geometry") && v != QLatin1String("slab") && v != QLatin1String("sphere"))
+                return *why = QStringLiteral("--geometry takes slab or sphere, not \"%1\"").arg(v), false;
+            continue;
+        }
+        for (const QString &t : parts) {
+            double x = 0;
+            if (!clinum::number(a, t, &x, why)) return false;
+            if (x != 0 && !std::isnormal(x * 1e-6)) return *why = QStringLiteral("%1: %2 is too small to use").arg(a, t), false;
+        }
+        double x = 0;
+        int whole = 0;
+        if (a == QLatin1String("--electrons") && !clinum::integer(a, v, &whole, why, 0, 100)) return false;   // the modes' own limits
+        if (a == QLatin1String("--mass") && !clinum::positive(a, v, &x, why)) return false;
+    }
+    return true;
+}
+
 int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
     QStringList args = app.arguments().mid(1);
+    if (QString why; !checkOptions(args, &why)) {
+        QTextStream(stderr) << why << "\n";
+        return 2;
+    }
     const bool summary = args.removeAll(QStringLiteral("--summary")) > 0;
     const bool fitEach = args.removeAll(QStringLiteral("--fit")) > 0;   // suggest a circuit and fit it
     const bool symmetric = args.removeAll(QStringLiteral("--symmetric-cell")) > 0;
