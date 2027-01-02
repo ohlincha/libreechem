@@ -2,6 +2,18 @@
 
 LibreEchem and DTA Converter share one version number.
 
+## Not released
+
+- Files in UTF-16 without a byte-order mark (.DTA, CSV, text exports) are read; they were refused as holding no data.
+- A file that ends in the middle of a line (copied or saved incompletely) leaves that line out and says "cut short":
+  its last number could be cut ("-1.2" of -1.23E-004) and was read as it stood. The DTA Converter's settings sheet says so, too.
+- CSV: a second table with other column names after the first is no longer read under the first table's names; the first
+  table is read, with a note. A missing cycle number takes the cycle of the point before (points and cycles no longer
+  shift against each other), with a note; a file without a potential column says so.
+- Open-circuit records of time and potential only: times in ms, hours or days are converted (ms was read as s), an
+  unknown time unit is refused with the reason, a temperature column is no longer taken as the time, and tab-separated
+  files with decimal commas, Windows-1252 and UTF-16 files are read.
+
 ## 0.8.7
 
 - Impedance: the effective capacitance of each constant-phase element, by Brug et al. (1984; time constants spread over
