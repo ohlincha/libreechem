@@ -23,6 +23,7 @@ struct Panel {
 struct XyFile {
     QVector<Panel> panels;
     int unreadable = 0;     // rows with something else than numbers
+    bool cutShort = false;  // the file ends inside a row of numbers (not after the line that ends a panel): row left out
 };
 
 XyFile readXy(const QString &path) {
@@ -31,10 +32,13 @@ XyFile readXy(const QString &path) {
     static const QRegularExpression eol(QStringLiteral("\r\n|\n|\r"));
     static const QRegularExpression title(QStringLiteral("^(Y2\\s*-\\s*)?(\\S+)\\s*(?:\\((.*)\\))?$"));
     if (f.size() > 512LL * 1024 * 1024) throw LoadError(QStringLiteral("%1 is larger than 512 MB.").arg(QFileInfo(path).fileName()));
-    const QStringList lines = decode(f.readAll()).split(eol);
+    const QString text = decode(f.readAll());
+    const bool ended = text.endsWith('\n') || text.endsWith('\r');   // the last line is complete
+    const QStringList lines = text.split(eol);
     XyFile out;
     bool titles = false, in = false;
-    for (const QString &line : lines) {
+    for (qsizetype li = 0; li < lines.size(); ++li) {
+        const QString &line = lines[li];
         if (line.trimmed() == QLatin1String("XY")) {
             out.panels << Panel{};
             titles = in = true;
@@ -51,6 +55,10 @@ XyFile readXy(const QString &path) {
                 if (m.hasMatch()) c.second = !m.captured(1).isEmpty(), c.name = m.captured(2).toUpper(), c.source = m.captured(3).trimmed();
                 p.pairs << c;
             }
+            continue;
+        }
+        if (li == lines.size() - 1 && !ended) {   // its last number may be cut ("-1.9e-0" of -1.9e-004)
+            out.cutShort = true;
             continue;
         }
         bool bad = false;
@@ -82,10 +90,12 @@ struct Curves {
     bool cottrell = false;    // a current against t^-½ is there, too
     bool wave = false;        // a potential against (τ/t)^½ - 1 is there, too (a constant-current record)
     int unreadable = 0;
+    bool cutShort = false;
 };
 Curves curvesOf(const XyFile &f) {
     Curves c;
     c.unreadable = f.unreadable;
+    c.cutShort = f.cutShort;
     for (const Panel &p : f.panels)
         for (const Pair &q : p.pairs) {
             if (!isCurve(q)) continue;
@@ -302,6 +312,7 @@ EisData loadXyImpedance(const QString &path) {
     if (sources.size() > 1)
         e.meta.assumptions << QStringLiteral("%1 spectra in the export. Only the first read. Export one per file.").arg(sources.size());
     if (f.unreadable) e.meta.assumptions << QStringLiteral("%1 unreadable lines left out.").arg(f.unreadable);
+    if (f.cutShort) e.meta.assumptions << QStringLiteral("The file is cut short: it ends in the middle of a line, which was left out.");
     // Bode panel: every point with its frequency
     QVector<double> hz;
     QVector<cplx> bode;
@@ -410,6 +421,7 @@ Curve loadXyCurve(const QString &path) {
     if (in.sources.size() > 1)
         notes << QStringLiteral("%1 measurements in the export. Only the first read. Export one per file.").arg(in.sources.size());
     if (in.unreadable) notes << QStringLiteral("%1 unreadable lines left out.").arg(in.unreadable);
+    if (in.cutShort) notes << QStringLiteral("The file is cut short: it ends in the middle of a line, which was left out.");
     const bool numbered = in.parts.size() > 1;
     bool turns = false, restored = false;
     double offset = 0;

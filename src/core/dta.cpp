@@ -147,6 +147,20 @@ QString decode(const QByteArray &data) {
         QStringDecoder dec(QStringConverter::Utf16);   // the byte-order mark says which
         return dec.decode(data);
     }
+    {   // UTF-16 without a byte-order mark: text as UTF-8 or Latin-1 has no zero bytes; UTF-16 has one in nearly every
+        // other byte (the high byte of Latin letters, digits and tabs)
+        const qsizetype n = std::min<qsizetype>(data.size() & ~qsizetype(1), 4096);
+        qsizetype zeroEven = 0, zeroOdd = 0;
+        for (qsizetype k = 0; k < n; k += 2) {
+            zeroEven += data[k] == 0;
+            zeroOdd += data[k + 1] == 0;
+        }
+        const qsizetype half = n / 2;
+        if (half >= 2 && (zeroEven + zeroOdd) * 5 >= half * 2 && std::min(zeroEven, zeroOdd) * 20 <= half) {
+            QStringDecoder dec(zeroOdd > zeroEven ? QStringConverter::Utf16LE : QStringConverter::Utf16BE);
+            return dec.decode(data);
+        }
+    }
     {
         QStringDecoder dec(QStringConverter::Utf8, QStringConverter::Flag::Stateless);
         QString s = dec.decode(data);
@@ -230,6 +244,7 @@ static bool blank(const QString &s) { return s.trimmed().isEmpty(); }
 
 DtaFile parse(const QString &text, const QString &path) {
     QStringList lines = splitLines(text);
+    const bool ended = text.endsWith('\n') || text.endsWith('\r');   // the last line is complete
     qsizetype i = 0;
     while (i < lines.size() && blank(lines[i])) ++i;
     if (i == lines.size()) throw DtaError(QStringLiteral("the file is empty"));
@@ -291,6 +306,11 @@ DtaFile parse(const QString &text, const QString &path) {
             while (i < n) {
                 if (lines[i].startsWith('\t')) {
                     const QStringList cells = lines[i].split('\t');
+                    if (i == n - 1 && !ended && cells.size() - 1 < t.columns.size()) {
+                        out.cutShort = true;   // the file stops inside this row: its last number may be cut ("-1.2" of -1.23E-004)
+                        ++i;
+                        break;
+                    }
                     Row r;
                     r.reserve(cells.size() - 1);
                     for (qsizetype j = 1; j < cells.size(); ++j) r << number(cells[j]);

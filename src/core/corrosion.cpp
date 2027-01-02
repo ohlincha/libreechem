@@ -352,7 +352,7 @@ namespace {
 Curve loadTimePotentialCsv(const QString &path) {
     QFile f(path);
     if (!f.open(QIODevice::ReadOnly)) throw LoadError(QStringLiteral("cannot open %1").arg(path));
-    const QStringList lines = QString::fromUtf8(f.readAll()).split(QRegularExpression(QStringLiteral("\r\n|\n|\r")));
+    const QStringList lines = decode(f.readAll()).split(QRegularExpression(QStringLiteral("\r\n|\n|\r")));
     Curve c;
     c.meta.path = path;
     c.meta.experiment = QStringLiteral("CSV");
@@ -367,7 +367,7 @@ Curve loadTimePotentialCsv(const QString &path) {
         bool allNum = true;
         for (QString x : fields) {
             bool ok = false;
-            if (sep == ';') x.replace(',', '.');
+            if (sep != ',') x.replace(',', '.');   // a decimal comma
             const double d = x.trimmed().toDouble(&ok);
             allNum &= ok;
             vals << d;
@@ -377,12 +377,25 @@ Curve loadTimePotentialCsv(const QString &path) {
             continue;
         }
         if (kt < 0) {
+            for (int k = 0; k < header.size() && kt < 0; ++k) {   // the time (not a temperature)
+                const QString h = header[k].trimmed().toLower();
+                if (h.contains(QLatin1String("time")) || (h.startsWith('t') && !h.startsWith(QLatin1String("temp")))) kt = k;
+            }
+            if (kt >= 0) {   // its unit, in brackets or after a slash: "Time (min)", "t/h"; none: s
+                static const QRegularExpression unitRe(QStringLiteral("(?:[\\(\\[]\\s*([^\\)\\]]*?)\\s*[\\)\\]]|/\\s*(\\S+))\\s*$"));
+                const auto m = unitRe.match(header[kt].trimmed());
+                const QString u = m.hasMatch() ? (m.captured(1).isEmpty() ? m.captured(2) : m.captured(1)).toLower() : QString();
+                static const QHash<QString, double> secs{{"", 1},      {"s", 1},        {"sec", 1},      {"secs", 1},  {"second", 1},
+                                                         {"seconds", 1}, {"ms", 1e-3},  {"min", 60},     {"mins", 60}, {"minute", 60},
+                                                         {"minutes", 60}, {"h", 3600},  {"hr", 3600},    {"hrs", 3600}, {"hour", 3600},
+                                                         {"hours", 3600}, {"d", 86400}, {"day", 86400}, {"days", 86400}};
+                if (!secs.contains(u))
+                    throw LoadError(QStringLiteral("%1: the unit \"%2\" of column \"%3\" is not understood").arg(path, u, header[kt].trimmed()));
+                ft = secs.value(u);
+            }
             for (int k = 0; k < header.size(); ++k) {
                 const QString h = header[k].trimmed().toLower();
-                if (kt < 0 && (h.startsWith(QLatin1String("t")) || h.contains(QLatin1String("time")))) {
-                    kt = k;
-                    if (h.contains(QLatin1String("(min")) || h.contains(QLatin1String("/min"))) ft = 60;
-                    if (h.contains(QLatin1String("(h)")) || h.contains(QLatin1String("/h"))) ft = 3600;
+                if (k == kt) {
                 } else if (kv < 0 && (h.startsWith('e') || h.startsWith('v') || h.contains(QLatin1String("potential")) ||
                                       h.contains(QLatin1String("ocp")))) {
                     kv = k;

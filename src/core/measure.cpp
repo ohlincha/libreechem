@@ -80,6 +80,8 @@ Meta metaOf(const DtaFile &d) {
     m.experiment = d.experiment;
     m.gamry = true;
     m.aborted = d.aborted;
+    if (d.cutShort)
+        m.assumptions << QStringLiteral("The file is cut short: it ends in the middle of a line, which was left out.");
     for (const Setting &s : d.settings) m.settings.insert(s.name, s.text());
     // our header's numbers are made again from the column the plot shows
     for (const TemperatureCurve &c : temperatureCurves(d))
@@ -106,6 +108,7 @@ namespace {
 struct Csv {
     QStringList header;            // as written
     QVector<QVector<double>> rows;
+    QStringList notes;             // how it was read where the file was incomplete or held more than one table
 };
 
 QStringList splitLine(const QString &line, QChar sep) {
@@ -136,7 +139,9 @@ Csv readCsv(const QString &path) {
     QFile f(path);
     if (!f.open(QIODevice::ReadOnly)) throw LoadError(QStringLiteral("cannot open %1").arg(path));
     const QByteArray raw = f.read(512LL * 1024 * 1024);
-    const QStringList lines = decode(raw).split(QRegularExpression(QStringLiteral("\r\n|\n|\r")));
+    const QString text = decode(raw);
+    const bool ended = text.endsWith('\n') || text.endsWith('\r');   // the last line is complete
+    const QStringList lines = text.split(QRegularExpression(QStringLiteral("\r\n|\n|\r")));
     // the separator: the one that splits the most lines (outside quotes) into the most common field count (> 1);
     // ties go to tab, then semicolon, then comma (a comma may be a decimal comma)
     QChar sep = ',';
@@ -157,7 +162,10 @@ Csv readCsv(const QString &path) {
     }
     Csv csv;
     QStringList lastText;
-    for (const QString &line : lines) {
+    QStringList other;   // a line of column names after the first table's rows, not the first table's
+    qsizetype lastFields = 0;
+    for (qsizetype li = 0; li < lines.size(); ++li) {
+        const QString &line = lines[li];
         if (line.trimmed().isEmpty()) continue;
         const QStringList fields = splitLine(line, sep);
         // a data row: at least two numbers and most fields numeric (text columns such as a time stamp or an
@@ -176,10 +184,23 @@ Csv readCsv(const QString &path) {
         }
         const bool allNum = nums >= 2 && nums >= texts;
         if (allNum && fields.size() >= 2) {
+            if (!other.isEmpty()) {   // a second table: its columns may be others, or in another order
+                csv.notes << QStringLiteral("The file holds more than one table; the first table was read (columns: %1).")
+                                 .arg(csv.header.join(", "));
+                break;
+            }
+            if (li == lines.size() - 1 && !ended && !csv.rows.isEmpty() && fields.size() < lastFields) {
+                // the file stops inside this row: its last number may be cut ("1.2" of 1.2345e-3)
+                csv.notes << QStringLiteral("The file is cut short: it ends in the middle of a line, which was left out.");
+                break;
+            }
             if (csv.rows.isEmpty()) csv.header = lastText;
             csv.rows << vals;
+            lastFields = fields.size();
         } else if (csv.rows.isEmpty()) {
             lastText = fields;
+        } else if (nums == 0 && texts >= 2) {   // column names again: the same as the first (files put together) or others
+            other = fields == csv.header ? QStringList() : fields;
         }
     }
     if (csv.rows.isEmpty()) throw LoadError(QStringLiteral("no rows of numbers in %1").arg(path));
@@ -331,6 +352,7 @@ EisData loadImpedance(const QString &path, Frequencies need) {
     const Csv c = readCsv(path);
     e.meta.path = path;
     e.meta.experiment = QStringLiteral("CSV");
+    e.meta.assumptions << c.notes;
     QStringList names, units;
     for (const QString &h : c.header) {
         QString n, u;
@@ -428,6 +450,7 @@ Curve loadCurve(const QString &path) {
     const Csv csv = readCsv(path);
     c.meta.path = path;
     c.meta.experiment = QStringLiteral("CSV");
+    c.meta.assumptions << csv.notes;
     QStringList names, units;
     for (const QString &h : csv.header) {
         QString n, u;
@@ -443,14 +466,26 @@ Curve loadCurve(const QString &path) {
     const double ft = factorOf(units, csv.header, kt, path), fv = kv >= 0 ? factorOf(units, csv.header, kv, path) : 1,
                  fi = factorOf(units, csv.header, ki, path);
     if (units.value(ki).isEmpty()) c.meta.assumptions << QStringLiteral("The current column has no unit: read as A.");
+    if (kv < 0) c.meta.assumptions << QStringLiteral("No potential column found (columns: %1): read without potentials.").arg(csv.header.join(", "));
+    int noCycle = 0;
     for (const QVector<double> &r : csv.rows) {
         if (std::max({kt, ki, kv}) >= r.size()) continue;
         if (!std::isfinite(r[kt]) || !std::isfinite(r[ki])) continue;
         c.t << r[kt] * ft;
         c.v << (kv >= 0 ? r[kv] * fv : kNaN);
         c.i << r[ki] * fi;
-        if (kc >= 0 && kc < r.size()) c.cycle << int(r[kc]);
+        if (kc >= 0) {   // one cycle number per point; a missing one: the cycle of the point before
+            const double n = kc < r.size() ? r[kc] : kNaN;
+            if (std::isfinite(n) && std::abs(n) < 1e9) {
+                c.cycle << int(n);
+            } else {
+                c.cycle << (c.cycle.isEmpty() ? 1 : c.cycle.last());
+                ++noCycle;
+            }
+        }
     }
+    if (noCycle > 0)
+        c.meta.assumptions << QStringLiteral("%1 point(s) without a cycle number: given the cycle of the point before.").arg(noCycle);
     if (c.t.isEmpty()) throw LoadError(QStringLiteral("%1: no points").arg(path));
     return c;
 }

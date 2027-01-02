@@ -46,6 +46,7 @@ QVector<Row> settingsRows(const DtaFile &d) {
                       {"Time", d.time(), ""}};
     if (!d.notes.isEmpty()) rows.append({"Notes", d.notes, ""});
     if (d.aborted) rows.append({"Aborted", "yes", "the experiment was stopped before the end"});
+    if (d.cutShort) rows.append({"Cut short", "yes", "the file ends in the middle of a line, which was left out"});
     rows.append({"File", QFileInfo(d.path).fileName(), ""});
     rows.append(Row());
     rows.append({"Setting", "Value", "Description"});

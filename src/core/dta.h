@@ -70,6 +70,7 @@ struct DtaFile {
     QString notes;
     QVector<Table> tables;       // in file order
     bool aborted = false;
+    bool cutShort = false;       // the file ends in the middle of a line (copied or saved incompletely): that line left out
 
     const Setting *setting(const QString &name) const;
     QString title() const;
