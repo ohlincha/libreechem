@@ -2,7 +2,7 @@
 
 LibreEchem and DTA Converter share one version number.
 
-## Not released
+## 0.8.9
 
 - Command line (echemcheck, g1010run, g1010probe): numbers take a point or one comma as the decimal sign
   (`--mass 0,5`). A value that is not a number (`1,234.5`, `1,2,3`, a word) stops the command with a message naming
